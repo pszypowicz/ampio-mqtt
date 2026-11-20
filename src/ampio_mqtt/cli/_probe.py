@@ -99,6 +99,38 @@ def main(args: argparse.Namespace) -> int:
     return asyncio.run(run(args, connection(args, sys.stdin, os.environ)))
 
 
+# A payload decoded with surrogateescape carries each byte that is not UTF-8
+# as U+DC80..U+DCFF. The table escapes those bytes and the characters that
+# would break a printed line or an outfile field.
+_PAYLOAD_ESCAPES = {
+    ord("\\"): "\\\\",
+    ord("\n"): "\\n",
+    ord("\r"): "\\r",
+    ord("\t"): "\\t",
+    **{0xDC00 + byte: f"\\x{byte:02x}" for byte in range(0x80, 0x100)},
+}
+
+
+def _payload_text(payload: bytes) -> str:
+    """The payload as one line of text that maps back to its bytes."""
+    return payload.decode("utf-8", "surrogateescape").translate(_PAYLOAD_ESCAPES)
+
+
+def _check_topics(args: argparse.Namespace) -> None:
+    """Refuse a filter or a request topic the MQTT client would reject."""
+    try:
+        aiomqtt.Wildcard(args.topic)
+    except ValueError:
+        raise UsageError(
+            f"--topic is not a valid topic filter: {args.topic!r}"
+        ) from None
+    for request in args.request or ():
+        try:
+            aiomqtt.Topic(request)
+        except ValueError:
+            raise UsageError(f"--request is not a valid topic: {request!r}") from None
+
+
 def client_id() -> str:
     """A client id unique per run, so two captures at once do not kick each other."""
     return f"ampio_mqtt_probe_{uuid.uuid4().hex[:8]}"
@@ -133,6 +165,7 @@ async def run(
     client_factory: Callable[[], aiomqtt.Client] | None = None,
 ) -> int:
     """Drive one probe. ``client_factory`` is the test seam for the session."""
+    _check_topics(args)
     factory = client_factory or (
         lambda: aiomqtt.Client(
             hostname=conn.host,
@@ -165,7 +198,7 @@ async def run(
                         count += 1
                         retained += message.retain
                         flag = "R" if message.retain else " "
-                        payload = message.payload.decode("utf-8", "replace")
+                        payload = _payload_text(message.payload)
                         topic = str(message.topic)
                         elapsed = time.monotonic() - started
                         shown = (

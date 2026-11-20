@@ -9,7 +9,12 @@ from pathlib import Path
 import pytest
 
 from ampio_mqtt.cli import build_parser
-from ampio_mqtt.cli._common import DEFAULT_PORT, ENVIRONMENT, EXIT_CODES
+from ampio_mqtt.cli._common import (
+    DEFAULT_PORT,
+    ENVIRONMENT,
+    EXIT_CODES,
+    add_connection_arguments,
+)
 
 _PAGE = Path(__file__).resolve().parents[1] / "docs" / "command-line.md"
 _PROBE = "## `ampio-mqtt probe`"
@@ -17,6 +22,7 @@ _NAME = re.compile(r"`([^`]+)`")
 
 
 def _section(text: str, heading: str) -> str:
+    assert f"\n{heading}\n" in text, f"no section {heading}"
     start = text.index(f"\n{heading}\n")
     end = text.find("\n## ", start + len(heading) + 2)
     return text[start : end if end != -1 else len(text)]
@@ -51,9 +57,20 @@ def _flags(parser: argparse.ArgumentParser) -> dict[tuple[str, ...], argparse.Ac
     }
 
 
-def _commands(parser: argparse.ArgumentParser) -> dict[str, argparse.ArgumentParser]:
-    (sub,) = [a for a in parser._actions if isinstance(a, argparse._SubParsersAction)]
-    return dict(sub.choices)
+def _parsers(
+    parser: argparse.ArgumentParser, path: tuple[str, ...] = ()
+) -> dict[tuple[str, ...], argparse.ArgumentParser]:
+    """Every parser in the tree by its command path. The root is ()."""
+    found = {path: parser}
+    for action in parser._actions:
+        if isinstance(action, argparse._SubParsersAction):
+            for name, child in action.choices.items():
+                found.update(_parsers(child, (*path, name)))
+    return found
+
+
+def _heading(path: tuple[str, ...]) -> str:
+    return "## `" + " ".join(("ampio-mqtt", *path)) + "`"
 
 
 def _expected_default(action: argparse.Action) -> str:
@@ -84,20 +101,17 @@ def _check(heading: str, parser: argparse.ArgumentParser) -> None:
             assert cell == _expected_default(action), names
 
 
-def test_the_root_table_pins_the_root_flags() -> None:
-    _check("## `ampio-mqtt`", build_parser())
+def test_every_parser_table_pins_its_flags() -> None:
+    for path, parser in _parsers(build_parser()).items():
+        _check(_heading(path), parser)
 
 
-def test_each_command_table_pins_its_flags() -> None:
-    for name, command in _commands(build_parser()).items():
-        _check(f"## `ampio-mqtt {name}`", command)
-
-
-def test_every_command_has_one_section() -> None:
-    headings = re.findall(
-        r"^## `ampio-mqtt ([a-z-]+)`$", _PAGE.read_text(), re.MULTILINE
+def test_every_parser_has_one_section() -> None:
+    headings = re.compile(r"^## `(ampio-mqtt(?: [a-z-]+)*)`$", re.MULTILINE).findall(
+        _PAGE.read_text()
     )
-    assert sorted(headings) == sorted(_commands(build_parser()))
+    expected = [" ".join(("ampio-mqtt", *path)) for path in _parsers(build_parser())]
+    assert sorted(headings) == sorted(expected)
 
 
 def test_the_port_cell_names_the_default_port() -> None:
@@ -117,14 +131,14 @@ def test_the_exit_code_table_pins_the_exit_codes() -> None:
     ("dest", "value"), [("topic", "x"), ("password_stdin", True), ("port", 9999)]
 )
 def test_the_check_fails_on_a_changed_default(dest: str, value: object) -> None:
-    probe = _commands(build_parser())["probe"]
+    probe = _parsers(build_parser())[("probe",)]
     probe.set_defaults(**{dest: value})
     with pytest.raises(AssertionError):
         _check(_PROBE, probe)
 
 
 def test_the_check_fails_on_an_added_flag() -> None:
-    probe = _commands(build_parser())["probe"]
+    probe = _parsers(build_parser())[("probe",)]
     probe.add_argument("--extra")
     with pytest.raises(AssertionError):
         _check(_PROBE, probe)
@@ -134,3 +148,23 @@ def test_a_repeated_row_fails() -> None:
     text = "\n## X\n\n| Flag | Default |\n| `--a` | `1` |\n| `--a` | `1` |\n"
     with pytest.raises(AssertionError, match="twice"):
         _rows(text, "## X")
+
+
+def test_the_check_fails_on_an_undocumented_nested_command() -> None:
+    parser = build_parser()
+    (commands,) = [
+        a for a in parser._actions if isinstance(a, argparse._SubParsersAction)
+    ]
+    logic = commands.add_parser("logic")
+    hidden = logic.add_subparsers().add_parser("hidden")
+    hidden.add_argument("--undocumented")
+    with pytest.raises(AssertionError):
+        for path, found in _parsers(parser).items():
+            _check(_heading(path), found)
+
+
+def test_the_check_fails_on_a_removed_flag() -> None:
+    bare = argparse.ArgumentParser()
+    add_connection_arguments(bare)
+    with pytest.raises(AssertionError):
+        _check(_PROBE, bare)

@@ -283,3 +283,58 @@ def test_probe_main_builds_its_client_from_the_resolved_connection(
     assert (seen["hostname"], seen["port"]) == ("env-host", 1883)
     assert (seen["username"], seen["password"]) == (None, "env-pass")
     assert seen["identifier"].startswith("ampio_mqtt_probe_")
+
+
+@pytest.mark.parametrize(
+    ("argv", "flag"),
+    [
+        (("--topic", ""), "--topic"),
+        (("--topic", "a/#/b"), "--topic"),
+        (("--request", "a/#"), "--request"),
+    ],
+)
+async def test_probe_refuses_an_invalid_topic_before_connecting(
+    argv: tuple[str, ...], flag: str
+) -> None:
+    broker = FakeBroker()
+    with pytest.raises(UsageError, match=flag):
+        await _probe.run(_probe_args(*argv), _CONN, client_factory=broker.factory)
+    assert broker.log == []
+
+
+async def test_probe_prints_and_writes_one_escaped_line_per_message(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    broker = FakeBroker()
+    broker.scripted_messages = [Message("t/1", b"a\nb\tc\\d")]
+    outfile = tmp_path / "out.tsv"
+    a = _probe_args("--topic", "t/#", "--max", "1", "--outfile", str(outfile))
+    assert await _probe.run(a, _CONN, client_factory=broker.factory) == 0
+    assert "t/1  =  a\\nb\\tc\\\\d\n" in capsys.readouterr().out
+    assert outfile.read_text().splitlines() == [" \tt/1\ta\\nb\\tc\\\\d"]
+
+
+async def test_probe_shows_a_non_utf8_byte_apart_from_a_real_backslash(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    broker = FakeBroker()
+    broker.scripted_messages = [Message("t/1", b"ok\xff"), Message("t/2", b"\\xff")]
+    a = _probe_args("--topic", "t/#", "--max", "2")
+    assert await _probe.run(a, _CONN, client_factory=broker.factory) == 0
+    out = capsys.readouterr().out
+    assert "t/1  =  ok\\xff\n" in out
+    assert "t/2  =  \\\\xff\n" in out
+
+
+@pytest.mark.parametrize("text", ["plain ascii 123", "zażółć"])
+def test_payload_text_keeps_valid_text_unchanged(text: str) -> None:
+    assert _probe._payload_text(text.encode()) == text
+
+
+def test_main_exits_130_on_an_interrupt(monkeypatch: pytest.MonkeyPatch) -> None:
+    def interrupted(_args: argparse.Namespace) -> int:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(_probe, "main", interrupted)
+    monkeypatch.setenv("AMPIO_HOST", "h")
+    assert main(["probe"]) == 130

@@ -26,7 +26,9 @@ EXIT_OK = 0
 EXIT_CONNECTION = 1
 # argparse exits with this code on a usage error, and so does UsageError.
 EXIT_USAGE = 2
-EXIT_CODES = (EXIT_OK, EXIT_CONNECTION, EXIT_USAGE)
+# The run was interrupted, for example with Ctrl-C.
+EXIT_INTERRUPTED = 130
+EXIT_CODES = (EXIT_OK, EXIT_CONNECTION, EXIT_USAGE, EXIT_INTERRUPTED)
 
 
 class UsageError(Exception):

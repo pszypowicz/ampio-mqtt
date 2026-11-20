@@ -11,7 +11,7 @@ from collections.abc import Callable, Sequence
 
 from ampio_mqtt import __version__
 from ampio_mqtt.cli import _probe
-from ampio_mqtt.cli._common import UsageError
+from ampio_mqtt.cli._common import EXIT_INTERRUPTED, UsageError
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -37,3 +37,5 @@ def main(argv: Sequence[str] | None = None) -> int:
     except UsageError as err:
         command: argparse.ArgumentParser = args.command_parser
         command.error(str(err))
+    except KeyboardInterrupt:
+        return EXIT_INTERRUPTED

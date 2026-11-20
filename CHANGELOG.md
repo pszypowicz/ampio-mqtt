@@ -18,10 +18,14 @@ explicit beta posture above and is no longer the supported upgrade path.
 
 - **The `ampio-mqtt` command, and `ampio-mqtt probe` (#336).** The wheel now
   installs a console script, so the tools run without a clone. `probe` takes
-  over from `tools/dump.py` with the same flags, defaults and output lines. The
-  password comes from `AMPIO_PASSWORD` or `--password-stdin`, and a broker error
-  prints on stderr. `docs/command-line.md` lists the commands and the rule that
-  the command line changes only by addition.
+  over from `tools/dump.py`. It keeps the flags other than `--password`, the
+  defaults and the output lines. The password comes from `AMPIO_PASSWORD` or
+  `--password-stdin`. A broker error prints on stderr. A topic that is not valid
+  MQTT, or an output file that cannot be opened, stops the run before it
+  connects, with exit code 2. A payload always prints on one line, with its line
+  breaks, tabs, backslashes and non-UTF-8 bytes escaped. Ctrl-C ends the run
+  with exit code 130. `docs/command-line.md` lists the commands and the rule
+  that the command line changes only by addition.
 
 ### Removed
 
