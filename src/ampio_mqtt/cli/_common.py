@@ -1,0 +1,103 @@
+"""What every ampio-mqtt command shares: connection settings and exit codes."""
+
+from __future__ import annotations
+
+import argparse
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import TextIO
+
+HOST_ENV = "AMPIO_HOST"
+PORT_ENV = "AMPIO_PORT"
+USERNAME_ENV = "AMPIO_USERNAME"
+PASSWORD_ENV = "AMPIO_PASSWORD"
+DEFAULT_PORT = 1883
+
+# The flag each environment variable stands in for. docs/command-line.md
+# lists the same pairs, and a test pins the two to each other.
+ENVIRONMENT: Mapping[str, str] = {
+    "--host": HOST_ENV,
+    "--port": PORT_ENV,
+    "--username": USERNAME_ENV,
+}
+
+EXIT_OK = 0
+# The broker refused, dropped or never answered the connection.
+EXIT_CONNECTION = 1
+# argparse exits with this code on a usage error, and so does UsageError.
+EXIT_USAGE = 2
+EXIT_CODES = (EXIT_OK, EXIT_CONNECTION, EXIT_USAGE)
+
+
+class UsageError(Exception):
+    """A setting the command needs is missing or malformed."""
+
+
+@dataclass(frozen=True, slots=True)
+class Connection:
+    """The broker settings one command run connects with."""
+
+    host: str
+    port: int
+    username: str | None
+    password: str | None
+
+
+def add_connection_arguments(parser: argparse.ArgumentParser) -> None:
+    """The broker flags. Each one falls back to its environment variable."""
+    parser.add_argument("--host", help=f"Broker host (default: ${HOST_ENV})")
+    parser.add_argument(
+        "--port",
+        type=int,
+        help=f"Broker port (default: ${PORT_ENV}, else {DEFAULT_PORT})",
+    )
+    parser.add_argument("--username", help=f"Account name (default: ${USERNAME_ENV})")
+    parser.add_argument(
+        "--password-stdin",
+        action="store_true",
+        help=f"Read the password from the first line of stdin instead of "
+        f"${PASSWORD_ENV}",
+    )
+
+
+def connection(
+    args: argparse.Namespace, stdin: TextIO, environ: Mapping[str, str]
+) -> Connection:
+    """The settings from the flags, else the environment, else the defaults.
+
+    A flag given with an empty value still wins over its variable.
+    """
+    host = args.host if args.host is not None else environ.get(HOST_ENV)
+    if not host:
+        raise UsageError(f"missing --host (or {HOST_ENV})")
+    if args.port is not None:
+        port = _checked_port(args.port, "--port")
+    else:
+        port = _env_port(environ)
+    if args.password_stdin:
+        password: str | None = stdin.readline().rstrip("\r\n")
+        if not password:
+            raise UsageError("--password-stdin read no password from stdin")
+    else:
+        password = environ.get(PASSWORD_ENV)
+    username = args.username if args.username is not None else environ.get(USERNAME_ENV)
+    return Connection(host=host, port=port, username=username, password=password)
+
+
+def _env_port(environ: Mapping[str, str]) -> int:
+    raw = environ.get(PORT_ENV)
+    if raw is None:
+        return DEFAULT_PORT
+    try:
+        value = int(raw)
+    except ValueError:
+        raise UsageError(f"{PORT_ENV} is not a port number: {raw!r}") from None
+    return _checked_port(value, PORT_ENV)
+
+
+def _checked_port(port: int, source: str) -> int:
+    """The port, refused outside 1-65535. The MQTT client raises a ValueError
+    for such a port, and no MQTT error handler catches that."""
+    if not 1 <= port <= 65535:
+        raise UsageError(f"{source} must be between 1 and 65535, got {port}")
+    return port
