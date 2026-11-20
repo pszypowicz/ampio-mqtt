@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import io
 from importlib.metadata import entry_points
+from pathlib import Path
+from typing import Any
 
+import aiomqtt
 import pytest
+from conftest import FakeBroker, Message
 
 from ampio_mqtt import __version__
-from ampio_mqtt.cli import build_parser, main
+from ampio_mqtt.cli import _probe, build_parser, main
 from ampio_mqtt.cli._common import Connection, UsageError, connection
 
 _ENV = {
@@ -112,3 +117,169 @@ def test_a_port_flag_outside_the_range_is_a_usage_error() -> None:
 def test_an_environment_port_outside_the_range_is_a_usage_error() -> None:
     with pytest.raises(UsageError, match="AMPIO_PORT"):
         connection(_probe_args("--host", "h"), io.StringIO(), {"AMPIO_PORT": "70000"})
+
+
+# --- probe -----------------------------------------------------------------
+
+_CONN = Connection(host="h", port=1883, username="u", password="p")
+
+
+def test_probe_client_ids_differ_per_run() -> None:
+    """Two captures at once must not share a client id: the broker kicks one."""
+    first, second = _probe.client_id(), _probe.client_id()
+    assert first != second
+    assert first.startswith("ampio_mqtt_probe_")
+    assert len(first) == len("ampio_mqtt_probe_") + 8
+
+
+def test_probe_defaults() -> None:
+    a = _probe_args()
+    assert (a.topic, a.qos, a.request, a.request_payload) == ("#", 1, None, "")
+    assert (a.duration, a.max, a.outfile, a.max_payload) == (15.0, 0, None, 200)
+
+
+async def test_probe_subscribes_before_it_publishes_the_request() -> None:
+    broker = FakeBroker()
+    broker.scripted_messages = [Message("device_api/from/list", b"[]")]
+    a = _probe_args(
+        "--topic",
+        "device_api/from/list",
+        "--request",
+        "device_api/to/list",
+        "--request-payload",
+        "0",
+        "--max",
+        "1",
+    )
+    assert await _probe.run(a, _CONN, client_factory=broker.factory) == 0
+    assert broker.log == [
+        ("subscribe", "device_api/from/list"),
+        ("publish", "device_api/to/list"),
+    ]
+    assert broker.published == [("device_api/to/list", b"0")]
+    assert broker.subscribed_qos == [1]
+
+
+async def test_probe_max_zero_means_no_limit(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    broker = FakeBroker()
+    broker.scripted_messages = [Message(f"t/{n}", b"x") for n in range(3)]
+    a = _probe_args("--topic", "t/#", "--duration", "0.05")
+    assert await _probe.run(a, _CONN, client_factory=broker.factory) == 0
+    assert "Total messages received: 3 (0 retained)" in capsys.readouterr().out
+
+
+async def test_probe_max_payload_zero_prints_the_whole_payload(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    broker = FakeBroker()
+    payload = "x" * 300
+    broker.scripted_messages = [Message("t/1", payload.encode())]
+    a = _probe_args("--topic", "t/#", "--max", "1", "--max-payload", "0")
+    assert await _probe.run(a, _CONN, client_factory=broker.factory) == 0
+    assert f"t/1  =  {payload}" in capsys.readouterr().out
+
+
+async def test_probe_cuts_the_printed_payload_at_max_payload(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    broker = FakeBroker()
+    broker.scripted_messages = [Message("t/1", b"y" * 300)]
+    a = _probe_args("--topic", "t/#", "--max", "1")
+    assert await _probe.run(a, _CONN, client_factory=broker.factory) == 0
+    out = capsys.readouterr().out
+    assert f"t/1  =  {'y' * 200}\n" in out
+
+
+async def test_probe_stops_at_max_before_the_duration_ends(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    broker = FakeBroker()
+    broker.scripted_messages = [Message(f"t/{n}", b"x") for n in range(3)]
+    a = _probe_args("--topic", "t/#", "--duration", "30", "--max", "2")
+    async with asyncio.timeout(1.0):
+        assert await _probe.run(a, _CONN, client_factory=broker.factory) == 0
+    assert "Total messages received: 2 (0 retained)" in capsys.readouterr().out
+
+
+async def test_probe_marks_retained_replays_and_writes_the_outfile(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    broker = FakeBroker()
+    broker.retained = {"ampio/from/CAFE/state/f/3": b"1"}
+    broker.scripted_messages = [Message("ampio/from/CAFE/state/f/4", b"0")]
+    outfile = tmp_path / "sweep.tsv"
+    a = _probe_args(
+        "--topic",
+        "ampio/from/+/state/f/+",
+        "--qos",
+        "0",
+        "--max",
+        "2",
+        "--outfile",
+        str(outfile),
+    )
+    assert await _probe.run(a, _CONN, client_factory=broker.factory) == 0
+    assert broker.subscribed_qos == [0]
+    printed = capsys.readouterr().out
+    assert " R ampio/from/CAFE/state/f/3  =  1" in printed
+    assert "   ampio/from/CAFE/state/f/4  =  0" in printed
+    assert "Total messages received: 2 (1 retained)" in printed
+    assert sorted(outfile.read_text().splitlines()) == [
+        " \tampio/from/CAFE/state/f/4\t0",
+        "R\tampio/from/CAFE/state/f/3\t1",
+    ]
+
+
+async def test_probe_refuses_an_unwritable_outfile_before_connecting(
+    tmp_path: Path,
+) -> None:
+    broker = FakeBroker()
+    a = _probe_args("--outfile", str(tmp_path / "missing-dir" / "sweep.tsv"))
+    with pytest.raises(UsageError, match="--outfile"):
+        await _probe.run(a, _CONN, client_factory=broker.factory)
+    assert broker.log == []
+
+
+async def test_probe_reports_a_broker_error_on_stderr(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    broker = FakeBroker()
+    broker.enter_errors = [aiomqtt.MqttError("boom")]
+    a = _probe_args("--topic", "t/#")
+    assert await _probe.run(a, _CONN, client_factory=broker.factory) == 1
+    assert "MQTT error: boom" in capsys.readouterr().err
+
+
+def test_main_turns_a_usage_error_into_exit_2(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for name in _ENV:
+        monkeypatch.delenv(name, raising=False)
+    with pytest.raises(SystemExit) as exc:
+        main(["probe"])
+    assert exc.value.code == 2
+    assert "missing --host" in capsys.readouterr().err
+
+
+def test_probe_main_builds_its_client_from_the_resolved_connection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    broker = FakeBroker()
+    broker.scripted_messages = [Message("t/1", b"x")]
+    seen: dict[str, Any] = {}
+
+    def client(**kwargs: Any) -> Any:
+        seen.update(kwargs)
+        return broker.factory()
+
+    monkeypatch.setattr(_probe.aiomqtt, "Client", client)
+    for name in _ENV:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("AMPIO_HOST", "env-host")
+    monkeypatch.setenv("AMPIO_PASSWORD", "env-pass")
+    assert main(["probe", "--topic", "t/#", "--max", "1"]) == 0
+    assert (seen["hostname"], seen["port"]) == ("env-host", 1883)
+    assert (seen["username"], seen["password"]) == (None, "env-pass")
+    assert seen["identifier"].startswith("ampio_mqtt_probe_")

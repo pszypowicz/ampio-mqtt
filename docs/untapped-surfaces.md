@@ -72,11 +72,11 @@ Picking one up takes three steps.
 1. Find the topic. The M-SERV serves the Designer at its own root. That bundle
    contains the literal topic string for every surface the vendor's own app
    uses. Read the topics out of the bundle instead of guessing keywords.
-2. Verify the wire shape live. `tools/dump.py` subscribes to a filter, publishes
-   one request, and prints the replies:
+2. Verify the wire shape live. `ampio-mqtt probe` subscribes to a filter,
+   publishes one request, and prints the replies:
 
    ```sh
-   uv run python tools/dump.py --topic 'ampio/fromDB/admin/config/#' \
+   uv run ampio-mqtt probe --topic 'ampio/fromDB/admin/config/#' \
        --request ampio/control/admin/config --request-payload devices
    ```
 

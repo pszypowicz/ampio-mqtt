@@ -12,11 +12,8 @@ import asyncio
 import base64
 import json
 import sys
-from pathlib import Path
 from types import ModuleType
 
-import aiomqtt
-import dump
 import modules
 import pytest
 import set_object
@@ -81,122 +78,6 @@ def _discovery(*rows: dict) -> list[Message]:
         Message(STATES_TOPIC, snapshot().encode()),
         Message(INFO_TOPIC, info(mac=1, userId="7").encode()),
     ]
-
-
-# --- dump.py ----------------------------------------------------------------
-
-
-def test_dump_client_ids_differ_per_run() -> None:
-    """Two captures at once must not share a client id: the broker kicks one."""
-    first, second = dump.client_id(), dump.client_id()
-    assert first != second
-    assert first.startswith("ampio_mqtt_dump")
-
-
-async def test_dump_subscribes_before_it_publishes_the_request(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    broker = FakeBroker()
-    broker.scripted_messages = [Message("device_api/from/list", b"[]")]
-    a = _parse(
-        monkeypatch,
-        dump,
-        "--topic",
-        "device_api/from/list",
-        "--request",
-        "device_api/to/list",
-        "--request-payload",
-        "0",
-        "--max",
-        "1",
-    )
-    assert await dump.run(a, client_factory=broker.factory) == 0
-    assert broker.log == [
-        ("subscribe", "device_api/from/list"),
-        ("publish", "device_api/to/list"),
-    ]
-    assert broker.published == [("device_api/to/list", b"0")]
-    assert broker.subscribed_qos == [1]
-
-
-async def test_dump_max_zero_means_no_limit(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    broker = FakeBroker()
-    broker.scripted_messages = [Message(f"t/{n}", b"x") for n in range(3)]
-    a = _parse(monkeypatch, dump, "--topic", "t/#", "--duration", "0.05")
-    assert a.max == 0
-    assert await dump.run(a, client_factory=broker.factory) == 0
-    assert "Total messages received: 3 (0 retained)" in capsys.readouterr().out
-
-
-async def test_dump_max_payload_zero_prints_the_whole_payload(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """The printed line cuts a payload at 200 characters unless
-    `--max-payload 0` lifts the cut."""
-    broker = FakeBroker()
-    payload = "x" * 300
-    broker.scripted_messages = [Message("t/1", payload.encode())]
-    a = _parse(monkeypatch, dump, "--topic", "t/#", "--max", "1")
-    assert a.max_payload == 200
-    a = _parse(monkeypatch, dump, "--topic", "t/#", "--max", "1", "--max-payload", "0")
-    assert await dump.run(a, client_factory=broker.factory) == 0
-    assert f"t/1  =  {payload}" in capsys.readouterr().out
-
-
-async def test_dump_stops_at_max_before_the_duration_ends(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    broker = FakeBroker()
-    broker.scripted_messages = [Message(f"t/{n}", b"x") for n in range(3)]
-    a = _parse(monkeypatch, dump, "--topic", "t/#", "--duration", "30", "--max", "2")
-    async with asyncio.timeout(1.0):
-        assert await dump.run(a, client_factory=broker.factory) == 0
-    assert "Total messages received: 2 (0 retained)" in capsys.readouterr().out
-
-
-async def test_dump_marks_retained_replays_and_writes_the_outfile(
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    tmp_path: Path,
-) -> None:
-    broker = FakeBroker()
-    broker.retained = {"ampio/from/CAFE/state/f/3": b"1"}
-    broker.scripted_messages = [Message("ampio/from/CAFE/state/f/4", b"0")]
-    outfile = tmp_path / "sweep.tsv"
-    a = _parse(
-        monkeypatch,
-        dump,
-        "--topic",
-        "ampio/from/+/state/f/+",
-        "--qos",
-        "0",
-        "--max",
-        "2",
-        "--outfile",
-        str(outfile),
-    )
-    assert await dump.run(a, client_factory=broker.factory) == 0
-    assert broker.subscribed_qos == [0]
-    printed = capsys.readouterr().out
-    assert " R ampio/from/CAFE/state/f/3  =  1" in printed
-    assert "   ampio/from/CAFE/state/f/4  =  0" in printed
-    assert "Total messages received: 2 (1 retained)" in printed
-    assert sorted(outfile.read_text().splitlines()) == [
-        " \tampio/from/CAFE/state/f/4\t0",
-        "R\tampio/from/CAFE/state/f/3\t1",
-    ]
-
-
-async def test_dump_reports_a_broker_error(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    broker = FakeBroker()
-    broker.enter_errors = [aiomqtt.MqttError("boom")]
-    a = _parse(monkeypatch, dump, "--topic", "t/#")
-    assert await dump.run(a, client_factory=broker.factory) == 1
-    assert "MQTT error: boom" in capsys.readouterr().out
 
 
 # --- set_object.py ----------------------------------------------------------
