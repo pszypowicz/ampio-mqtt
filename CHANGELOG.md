@@ -12,6 +12,21 @@ The prior 1.x.x stream (`1.0.0` through `1.7.0`) was a development series cut
 while the HA integration was taking shape; it has been retired in favour of the
 explicit beta posture above and is no longer the supported upgrade path.
 
+## Unreleased
+
+### Added
+
+- **The `ampio-mqtt` command, and `ampio-mqtt probe` (#336).** The wheel now
+  installs a console script, so the tools run without a clone. `probe` takes
+  over from `tools/dump.py` with the same flags, defaults and output lines. The
+  password comes from `AMPIO_PASSWORD` or `--password-stdin`, and a broker error
+  prints on stderr. `docs/command-line.md` lists the commands and the rule that
+  the command line changes only by addition.
+
+### Removed
+
+- **`tools/dump.py` and its `--password` flag.** Use `ampio-mqtt probe`.
+
 ## 0.80.1
 
 This release lets a tool that reads annotations at runtime resolve `classify()`.

@@ -9,6 +9,9 @@ staying Home Assistant agnostic itself.
 > that accompanies the
 > [home-assistant/core](https://github.com/home-assistant/core) integration
 > being accepted upstream.
+>
+> The `ampio-mqtt` command line is the exception. It changes only by addition,
+> as [`docs/command-line.md`](docs/command-line.md) states.
 
 ## Installation
 
@@ -118,6 +121,15 @@ assert store.objects.keys() == {193}
 events the reply produced, as a list of `StoreEvent` values. Use
 `parse_module_address` to derive the `ModuleAddress` of a `leafId` token rather
 than to build one by hand.
+
+## Command line
+
+The wheel installs the `ampio-mqtt` command. `ampio-mqtt probe` subscribes to a
+topic filter, publishes requests, and prints every message. Without a clone, run
+`uvx ampio-mqtt probe --help`. The command line changes only by addition, so a
+consumer that only runs it can pin a version floor instead of an exact version.
+[`docs/command-line.md`](docs/command-line.md) lists every command, flag,
+default and exit code.
 
 ## Supported M-SERV versions
 
