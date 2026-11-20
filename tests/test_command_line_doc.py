@@ -13,6 +13,7 @@ from ampio_mqtt.cli._common import (
     DEFAULT_PORT,
     ENVIRONMENT,
     EXIT_CODES,
+    PASSWORD_ENV,
     add_connection_arguments,
 )
 
@@ -106,6 +107,76 @@ def test_every_parser_table_pins_its_flags() -> None:
         _check(_heading(path), parser)
 
 
+Shape = tuple[str, str | None, object, tuple[object, ...] | None, bool]
+
+
+def _shape(action: argparse.Action) -> Shape:
+    """The parts of a flag that a caller depends on besides its name."""
+    return (
+        type(action).__name__,
+        getattr(action.type, "__name__", None),
+        action.nargs,
+        None if action.choices is None else tuple(action.choices),
+        action.required,
+    )
+
+
+def _shapes(
+    parser: argparse.ArgumentParser,
+) -> dict[tuple[tuple[str, ...], tuple[str, ...]], Shape]:
+    return {
+        (path, names): _shape(action)
+        for path, found in _parsers(parser).items()
+        for names, action in _flags(found).items()
+    }
+
+
+_STORE = "_StoreAction"
+_GOLDEN: dict[tuple[tuple[str, ...], tuple[str, ...]], Shape] = {
+    ((), ("--version",)): ("_VersionAction", None, 0, None, False),
+    (("probe",), ("--host",)): (_STORE, None, None, None, False),
+    (("probe",), ("--port",)): (_STORE, "int", None, None, False),
+    (("probe",), ("--username",)): (_STORE, None, None, None, False),
+    (("probe",), ("--password-stdin",)): ("_StoreTrueAction", None, 0, None, False),
+    (("probe",), ("--topic",)): (_STORE, None, None, None, False),
+    (("probe",), ("--qos",)): (_STORE, "int", None, (0, 1, 2), False),
+    (("probe",), ("--request",)): ("_AppendAction", None, None, None, False),
+    (("probe",), ("--request-payload",)): (_STORE, None, None, None, False),
+    (("probe",), ("--duration",)): (_STORE, "_positive_seconds", None, None, False),
+    (("probe",), ("--max",)): (_STORE, "_count", None, None, False),
+    (("probe",), ("--outfile",)): (_STORE, None, None, None, False),
+    (("probe",), ("--max-payload",)): (_STORE, "_count", None, None, False),
+}
+
+
+def test_every_flag_keeps_its_shape() -> None:
+    assert _shapes(build_parser()) == _GOLDEN
+
+
+def test_the_shape_check_fails_on_a_changed_choice() -> None:
+    probe = _parsers(build_parser())[("probe",)]
+    qos = _flags(probe)[("--qos",)]
+    qos.choices = (0, 1)
+    assert _shape(qos) != _GOLDEN[(("probe",), ("--qos",))]
+
+
+def test_every_parser_refuses_abbreviations() -> None:
+    for parser in _parsers(build_parser()).values():
+        assert parser.allow_abbrev is False
+
+
+def test_the_credentials_table_pins_the_environment_variables() -> None:
+    rows: dict[str, str] = {}
+    for line in _section(_PAGE.read_text(), "## Credentials").splitlines():
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        if len(cells) < 3 or not cells[1].startswith("`"):
+            continue
+        flag = _NAME.findall(cells[1])[0]
+        assert flag not in rows, f"{flag} is listed twice"
+        rows[flag] = _NAME.findall(cells[2])[0]
+    assert rows == {**ENVIRONMENT, "--password-stdin": PASSWORD_ENV}
+
+
 def test_every_parser_has_one_section() -> None:
     headings = re.compile(r"^## `(ampio-mqtt(?: [a-z-]+)*)`$", re.MULTILINE).findall(
         _PAGE.read_text()
@@ -155,9 +226,10 @@ def test_the_check_fails_on_an_undocumented_nested_command() -> None:
     (commands,) = [
         a for a in parser._actions if isinstance(a, argparse._SubParsersAction)
     ]
-    logic = commands.add_parser("logic")
-    hidden = logic.add_subparsers().add_parser("hidden")
+    probe = commands.choices["probe"]
+    hidden = probe.add_subparsers().add_parser("hidden")
     hidden.add_argument("--undocumented")
+    assert ("probe", "hidden") in _parsers(parser)
     with pytest.raises(AssertionError):
         for path, found in _parsers(parser).items():
             _check(_heading(path), found)

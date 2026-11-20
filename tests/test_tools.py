@@ -1,4 +1,4 @@
-"""Tests for the probe scripts in tools/.
+"""Tests for the scripts in tools/.
 
 Each script's ``run()`` takes a client factory, so the shared FakeBroker
 drives it end to end without a broker. The scripts import as top-level

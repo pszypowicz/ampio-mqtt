@@ -13,8 +13,9 @@ USERNAME_ENV = "AMPIO_USERNAME"
 PASSWORD_ENV = "AMPIO_PASSWORD"
 DEFAULT_PORT = 1883
 
-# The flag each environment variable stands in for. docs/command-line.md
-# lists the same pairs, and a test pins the two to each other.
+# The flag each environment variable stands in for. The Credentials table in
+# docs/command-line.md lists the same pairs, and a test pins the two to each
+# other.
 ENVIRONMENT: Mapping[str, str] = {
     "--host": HOST_ENV,
     "--port": PORT_ENV,
@@ -22,11 +23,13 @@ ENVIRONMENT: Mapping[str, str] = {
 }
 
 EXIT_OK = 0
-# The broker refused, dropped or never answered the connection.
+# The broker refused or dropped the connection, or another error stopped the
+# command.
 EXIT_CONNECTION = 1
-# argparse exits with this code on a usage error, and so does UsageError.
+# A flag, a setting or a topic is missing or wrong, or an output file cannot be
+# opened. argparse exits with this code on a usage error, and so does UsageError.
 EXIT_USAGE = 2
-# The run was interrupted, for example with Ctrl-C.
+# Ctrl-C or another interrupt stopped the command.
 EXIT_INTERRUPTED = 130
 EXIT_CODES = (EXIT_OK, EXIT_CONNECTION, EXIT_USAGE, EXIT_INTERRUPTED)
 
@@ -98,8 +101,7 @@ def _env_port(environ: Mapping[str, str]) -> int:
 
 
 def _checked_port(port: int, source: str) -> int:
-    """The port, refused outside 1-65535. The MQTT client raises a ValueError
-    for such a port, and no MQTT error handler catches that."""
+    """The port, or a UsageError when it is outside 1 to 65535."""
     if not 1 <= port <= 65535:
         raise UsageError(f"{source} must be between 1 and 65535, got {port}")
     return port

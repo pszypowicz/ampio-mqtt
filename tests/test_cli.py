@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import io
+import math
 from importlib.metadata import entry_points
 from pathlib import Path
 from typing import Any
@@ -232,14 +233,16 @@ async def test_probe_marks_retained_replays_and_writes_the_outfile(
     ]
 
 
+def _no_connection() -> aiomqtt.Client:
+    pytest.fail("the probe connected before it refused the usage error")
+
+
 async def test_probe_refuses_an_unwritable_outfile_before_connecting(
     tmp_path: Path,
 ) -> None:
-    broker = FakeBroker()
     a = _probe_args("--outfile", str(tmp_path / "missing-dir" / "sweep.tsv"))
     with pytest.raises(UsageError, match="--outfile"):
-        await _probe.run(a, _CONN, client_factory=broker.factory)
-    assert broker.log == []
+        await _probe.run(a, _CONN, client_factory=_no_connection)
 
 
 async def test_probe_reports_a_broker_error_on_stderr(
@@ -296,10 +299,65 @@ def test_probe_main_builds_its_client_from_the_resolved_connection(
 async def test_probe_refuses_an_invalid_topic_before_connecting(
     argv: tuple[str, ...], flag: str
 ) -> None:
-    broker = FakeBroker()
     with pytest.raises(UsageError, match=flag):
-        await _probe.run(_probe_args(*argv), _CONN, client_factory=broker.factory)
-    assert broker.log == []
+        await _probe.run(_probe_args(*argv), _CONN, client_factory=_no_connection)
+
+
+def _forbid_client(monkeypatch: pytest.MonkeyPatch) -> None:
+    def client(**_kwargs: Any) -> None:
+        pytest.fail("the command connected before it refused the usage error")
+
+    monkeypatch.setattr(aiomqtt, "Client", client)
+    monkeypatch.setenv("AMPIO_HOST", "h")
+
+
+def test_main_refuses_an_invalid_topic_without_connecting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _forbid_client(monkeypatch)
+    with pytest.raises(SystemExit) as exc:
+        main(["probe", "--topic", "a/#/b"])
+    assert exc.value.code == 2
+
+
+def test_main_refuses_an_unwritable_outfile_without_connecting(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _forbid_client(monkeypatch)
+    with pytest.raises(SystemExit) as exc:
+        main(["probe", "--outfile", str(tmp_path / "missing-dir" / "sweep.tsv")])
+    assert exc.value.code == 2
+
+
+# --- flag syntax and values ------------------------------------------------
+
+
+def test_a_flag_abbreviation_is_refused() -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(["probe", "--dur", "3"])
+    assert exc.value.code == 2
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ("--max", "-1"),
+        ("--max-payload", "-5"),
+        ("--duration", "0"),
+        ("--duration", "-1"),
+        ("--duration", "nan"),
+        ("--duration", "x"),
+        ("--max", "x"),
+    ],
+)
+def test_a_numeric_flag_without_a_use_is_refused(argv: tuple[str, ...]) -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(["probe", *argv])
+    assert exc.value.code == 2
+
+
+def test_duration_accepts_inf() -> None:
+    assert _probe_args("--duration", "inf").duration == math.inf
 
 
 async def test_probe_prints_and_writes_one_escaped_line_per_message(
@@ -331,10 +389,55 @@ def test_payload_text_keeps_valid_text_unchanged(text: str) -> None:
     assert _probe._payload_text(text.encode()) == text
 
 
+@pytest.mark.parametrize(
+    ("char", "shown"),
+    [
+        ("\x1b", "\\x1b"),
+        ("\x00", "\\x00"),
+        ("\x0b", "\\x0b"),
+        ("\x7f", "\\x7f"),
+        ("\x85", "\\xc2\\x85"),
+        ("\u2028", "\\xe2\\x80\\xa8"),
+        ("\u2029", "\\xe2\\x80\\xa9"),
+    ],
+)
+def test_payload_text_escapes_a_control_character(char: str, shown: str) -> None:
+    assert _probe._payload_text(char.encode()) == shown
+
+
+def test_payload_text_with_every_line_break_stays_on_one_line() -> None:
+    text = "".join(
+        chr(code) for code in (*range(0x20), *range(0x7F, 0xA0), 0x2028, 0x2029)
+    )
+    assert len(_probe._payload_text(text.encode()).splitlines()) == 1
+
+
+def _unescape(text: str) -> bytes:
+    short = {"\\": b"\\", "n": b"\n", "r": b"\r", "t": b"\t"}
+    out = bytearray()
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if char != "\\":
+            out += char.encode()
+            index += 1
+        elif text[index + 1] == "x":
+            out.append(int(text[index + 2 : index + 4], 16))
+            index += 4
+        else:
+            out += short[text[index + 1]]
+            index += 2
+    return bytes(out)
+
+
+def test_payload_text_gives_back_the_exact_payload() -> None:
+    payload = b'a\\b"c\\"\nd\x1be\xc2\x85f\xe2\x80\xa8g\xc3\xa9h\xffi'
+    assert _unescape(_probe._payload_text(payload)) == payload
+
+
 def test_main_exits_130_on_an_interrupt(monkeypatch: pytest.MonkeyPatch) -> None:
     def interrupted(_args: argparse.Namespace) -> int:
         raise KeyboardInterrupt
 
     monkeypatch.setattr(_probe, "main", interrupted)
-    monkeypatch.setenv("AMPIO_HOST", "h")
     assert main(["probe"]) == 130

@@ -37,6 +37,28 @@ examples:
 """
 
 
+def _count(text: str) -> int:
+    """A whole number of 0 or more."""
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a whole number: {text!r}") from None
+    if value < 0:
+        raise argparse.ArgumentTypeError(f"must be 0 or more, got {value}")
+    return value
+
+
+def _positive_seconds(text: str) -> float:
+    """A number of seconds above 0. ``inf`` is accepted."""
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a number: {text!r}") from None
+    if not value > 0:
+        raise argparse.ArgumentTypeError(f"must be more than 0, got {text}")
+    return value
+
+
 def add_parser(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     """Attach the probe command."""
     parser = commands.add_parser(
@@ -46,6 +68,7 @@ def add_parser(commands: argparse._SubParsersAction[argparse.ArgumentParser]) ->
         "the subscription, and print every message that arrives.",
         epilog=_EXAMPLES,
         formatter_class=argparse.RawDescriptionHelpFormatter,
+        allow_abbrev=False,
     )
     add_connection_arguments(parser)
     parser.add_argument("--topic", default="#", help="Topic filter (default '#')")
@@ -70,13 +93,13 @@ def add_parser(commands: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     )
     parser.add_argument(
         "--duration",
-        type=float,
+        type=_positive_seconds,
         default=15.0,
         help="Seconds to listen after subscribing (default 15)",
     )
     parser.add_argument(
         "--max",
-        type=int,
+        type=_count,
         default=0,
         help="Stop after this many messages. 0 means no limit (default)",
     )
@@ -86,7 +109,7 @@ def add_parser(commands: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     )
     parser.add_argument(
         "--max-payload",
-        type=int,
+        type=_count,
         default=200,
         help="Print at most this many payload characters per line. 0 prints "
         "the whole payload (default 200)",
@@ -100,9 +123,15 @@ def main(args: argparse.Namespace) -> int:
 
 
 # A payload decoded with surrogateescape carries each byte that is not UTF-8
-# as U+DC80..U+DCFF. The table escapes those bytes and the characters that
-# would break a printed line or an outfile field.
+# as U+DC80..U+DCFF. The table escapes those bytes, the backslash, and every
+# control character: U+0000..U+001F, U+007F..U+009F, U+2028 and U+2029. A
+# control character shows as the \xNN form of each of its UTF-8 bytes, except
+# line feed, carriage return and tab, which have short escapes.
 _PAYLOAD_ESCAPES = {
+    **{
+        code: "".join(f"\\x{byte:02x}" for byte in chr(code).encode())
+        for code in (*range(0x20), *range(0x7F, 0xA0), 0x2028, 0x2029)
+    },
     ord("\\"): "\\\\",
     ord("\n"): "\\n",
     ord("\r"): "\\r",
