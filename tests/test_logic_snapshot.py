@@ -1,0 +1,326 @@
+"""LogicSnapshot and its JSON form."""
+
+from __future__ import annotations
+
+import ast
+import json
+import sys
+from datetime import UTC, datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from ampio_mqtt import AmpioError
+from ampio_mqtt.logic import (
+    SNAPSHOT_FORMAT,
+    BundleRef,
+    LogicSnapshot,
+    SnapshotError,
+    SnapshotObject,
+    dump_snapshot,
+    load_snapshot,
+)
+
+_NAME = "\u0141azienka"  # a name that is not ASCII
+_TIME = datetime(2026, 11, 19, 10, 0, 0, tzinfo=UTC)
+
+
+def _snapshot(**changes: Any) -> LogicSnapshot:
+    fields: dict[str, Any] = {
+        "captured_at": _TIME,
+        "library": "0.80.0",
+        "server_version": "4.1.2",
+        "bundle": None,
+        "device_list": {
+            "devices": [{"macProd": 1, "macUser": 1, "conditions": "AA=="}]
+        },
+        "data": {
+            "List": [{"id": 1, "key": "k", "type": 0, "value": "v"}],
+            "Status": "OK",
+            "Time": 1,
+        },
+        "flag_conditions": {"List": [], "Status": "OK", "Time": 1},
+        "scenes": {"List": []},
+        "objects": (
+            SnapshotObject(
+                id=64, name=_NAME, kind="przekaznik", leaf="leaf_0_1_257_2_0"
+            ),
+        ),
+    }
+    fields.update(changes)
+    return LogicSnapshot(**fields)
+
+
+def _document(snapshot: LogicSnapshot | None = None) -> dict[str, Any]:
+    document: dict[str, Any] = json.loads(dump_snapshot(snapshot or _snapshot()))
+    return document
+
+
+def test_the_format_name() -> None:
+    assert SNAPSHOT_FORMAT == "ampio-logic-snapshot/1"
+
+
+def test_a_snapshot_error_is_a_library_error_and_a_value_error() -> None:
+    assert issubclass(SnapshotError, AmpioError)
+    assert issubclass(SnapshotError, ValueError)
+
+
+def test_the_json_form_has_the_documented_shape() -> None:
+    bundle = BundleRef(asset="index-abc.js", sha256="0" * 64)
+    document = _document(_snapshot(bundle=bundle))
+    assert list(document) == [
+        "format",
+        "captured_at",
+        "library",
+        "server_version",
+        "bundle",
+        "replies",
+        "objects",
+    ]
+    assert document["format"] == "ampio-logic-snapshot/1"
+    assert document["captured_at"] == "2026-11-19T10:00:00Z"
+    assert document["library"] == "0.80.0"
+    assert document["server_version"] == "4.1.2"
+    assert document["bundle"] == {"asset": "index-abc.js", "sha256": "0" * 64}
+    assert list(document["replies"]) == [
+        "device_list",
+        "data",
+        "flag_conditions",
+        "scenes",
+    ]
+    assert document["replies"]["data"] == _snapshot().data
+    assert document["objects"] == [
+        {"id": 64, "name": _NAME, "kind": "przekaznik", "leaf": "leaf_0_1_257_2_0"}
+    ]
+
+
+def test_the_json_form_is_indented_unescaped_text_with_a_final_newline() -> None:
+    text = dump_snapshot(_snapshot())
+    assert _NAME in text
+    assert text.startswith('{\n  "format": ')
+    assert text.endswith("}\n")
+
+
+def test_a_snapshot_without_a_bundle_writes_null() -> None:
+    assert _document()["bundle"] is None
+
+
+@pytest.mark.parametrize(
+    "snapshot",
+    [
+        _snapshot(),
+        _snapshot(
+            bundle=BundleRef(asset="index-abc.js", sha256="f" * 64),
+            server_version=None,
+        ),
+        _snapshot(
+            objects=(
+                SnapshotObject(id=1, name=None, kind="flaga", leaf="leaf_x"),
+                SnapshotObject(id=2, name="", kind="", leaf=""),
+            )
+        ),
+    ],
+)
+def test_a_snapshot_survives_a_round_trip(snapshot: LogicSnapshot) -> None:
+    text = dump_snapshot(snapshot)
+    assert load_snapshot(text) == snapshot
+    assert dump_snapshot(load_snapshot(text)) == text
+
+
+def test_the_capture_time_is_written_in_utc() -> None:
+    local = datetime(2026, 11, 19, 11, 0, 0, tzinfo=timezone(timedelta(hours=1)))
+    assert _document(_snapshot(captured_at=local))["captured_at"] == (
+        "2026-11-19T10:00:00Z"
+    )
+
+
+@pytest.mark.parametrize(
+    "moment",
+    [datetime(2026, 11, 19, 10, 0, 0), _TIME.replace(microsecond=1)],
+)
+def test_a_snapshot_refuses_a_time_the_json_form_cannot_keep(
+    moment: datetime,
+) -> None:
+    with pytest.raises(SnapshotError):
+        _snapshot(captured_at=moment)
+
+
+@pytest.mark.parametrize(
+    ("asset", "sha256"),
+    [("", "0" * 64), ("index-abc.js", "0" * 63), ("index-abc.js", "F" * 64)],
+)
+def test_a_bundle_reference_refuses_a_malformed_value(asset: str, sha256: str) -> None:
+    with pytest.raises(SnapshotError):
+        BundleRef(asset=asset, sha256=sha256)
+
+
+def test_load_reads_the_capture_time_as_utc() -> None:
+    document = _document()
+    document["captured_at"] = "2026-11-19T11:00:00+01:00"
+    loaded = load_snapshot(json.dumps(document)).captured_at
+    assert loaded == _TIME
+    assert loaded.tzinfo is UTC
+
+
+def test_load_ignores_a_field_it_does_not_know() -> None:
+    document = _document()
+    document["added_later"] = 1
+    document["replies"]["added_later"] = {}
+    document["objects"][0]["added_later"] = 2
+    assert load_snapshot(json.dumps(document)) == _snapshot()
+
+
+def test_load_refuses_another_format() -> None:
+    document = _document()
+    document["format"] = "ampio-logic-snapshot/2"
+    with pytest.raises(SnapshotError, match="ampio-logic-snapshot/2"):
+        load_snapshot(json.dumps(document))
+
+
+@pytest.mark.parametrize("text", ["not json", "[]", "null", '"text"'])
+def test_load_refuses_text_that_is_no_snapshot(text: str) -> None:
+    with pytest.raises(SnapshotError):
+        load_snapshot(text)
+
+
+_MISSING = object()
+
+
+@pytest.mark.parametrize(
+    ("path", "value"),
+    [
+        (("format",), _MISSING),
+        (("captured_at",), _MISSING),
+        (("captured_at",), 5),
+        (("captured_at",), "yesterday"),
+        (("captured_at",), "2026-11-19T10:00:00"),
+        (("captured_at",), "2026-11-19T10:00:00.5Z"),
+        (("library",), _MISSING),
+        (("library",), 5),
+        (("server_version",), _MISSING),
+        (("server_version",), 5),
+        (("bundle",), _MISSING),
+        (("bundle",), "index-abc.js"),
+        (("bundle",), {"asset": "index-abc.js"}),
+        (("bundle",), {"asset": 1, "sha256": "0" * 64}),
+        (("bundle",), {"asset": "index-abc.js", "sha256": "not-a-digest"}),
+        (("replies",), _MISSING),
+        (("replies",), []),
+        (("replies", "device_list"), _MISSING),
+        (("replies", "device_list"), {}),
+        (("replies", "device_list", "devices"), {}),
+        (("replies", "data"), []),
+        (("replies", "data"), {}),
+        (("replies", "flag_conditions", "List"), [1]),
+        (("replies", "scenes"), _MISSING),
+        (("replies", "scenes", "List"), 5),
+        (("objects",), _MISSING),
+        (("objects",), {}),
+        (("objects", 0), "64"),
+        (("objects", 0, "id"), _MISSING),
+        (("objects", 0, "id"), "64"),
+        (("objects", 0, "id"), True),
+        (("objects", 0, "name"), _MISSING),
+        (("objects", 0, "name"), 5),
+        (("objects", 0, "kind"), None),
+        (("objects", 0, "leaf"), _MISSING),
+    ],
+)
+def test_load_refuses_a_malformed_snapshot(
+    path: tuple[str | int, ...], value: object
+) -> None:
+    document = _document()
+    *parents, last = path
+    target: Any = document
+    for key in parents:
+        target = target[key]
+    if value is _MISSING:
+        del target[last]
+    else:
+        target[last] = value
+    with pytest.raises(SnapshotError):
+        load_snapshot(json.dumps(document))
+
+
+# What the logic package may import besides the standard library. The
+# package is pure: nothing from the connection, the store or the client.
+_ALLOWED_OWN = ("ampio_mqtt.logic", "ampio_mqtt.errors")
+
+
+def _import_candidates(source: str, package: str) -> list[tuple[str, ...]]:
+    """Each import of a source, as the absolute names it can refer to.
+
+    ``from X import Y`` names either the module ``X.Y`` or a name in ``X``,
+    so it yields both.
+    """
+    found: list[tuple[str, ...]] = []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            found.extend((alias.name,) for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            if node.level:
+                base = package.rsplit(".", node.level - 1)[0]
+                module = f"{base}.{node.module}" if node.module else base
+            else:
+                module = node.module or ""
+            found.extend((module, f"{module}.{alias.name}") for alias in node.names)
+    return found
+
+
+def _allowed(name: str) -> bool:
+    top = name.split(".")[0]
+    if top == "__future__" or top in sys.stdlib_module_names:
+        return True
+    return any(name == own or name.startswith(f"{own}.") for own in _ALLOWED_OWN)
+
+
+def _refused(source: str, package: str) -> list[tuple[str, ...]]:
+    return [
+        names
+        for names in _import_candidates(source, package)
+        if not any(_allowed(name) for name in names)
+    ]
+
+
+def test_the_logic_package_imports_only_the_standard_library_and_itself() -> None:
+    src = Path(__file__).resolve().parents[1] / "src"
+    files = sorted((src / "ampio_mqtt" / "logic").rglob("*.py"))
+    assert files
+    for path in files:
+        package = ".".join(path.parent.relative_to(src).parts)
+        assert _refused(path.read_text(), package) == [], path.name
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import aiomqtt",
+        "import ampio_mqtt.client",
+        "from ampio_mqtt import client",
+        "from ampio_mqtt import AmpioClient",
+        "from ampio_mqtt._store import AdminStore",
+        "from .. import _connection",
+        "from ..client import AmpioAdminClient",
+    ],
+)
+def test_the_import_check_refuses_a_session_import(source: str) -> None:
+    assert _refused(source, "ampio_mqtt.logic")
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "from __future__ import annotations",
+        "import json",
+        "from collections.abc import Mapping",
+        "from ._snapshot import LogicSnapshot",
+        "from ..errors import AmpioError",
+        "from .. import errors",
+        "from ampio_mqtt.logic import load_snapshot",
+    ],
+)
+def test_the_import_check_accepts_the_standard_library_and_the_package(
+    source: str,
+) -> None:
+    assert _refused(source, "ampio_mqtt.logic") == []
