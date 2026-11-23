@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import json
 import sys
+import types
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -184,6 +185,29 @@ def test_load_refuses_text_that_is_no_snapshot(text: str) -> None:
         load_snapshot(text)
 
 
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("device_list", {}),
+        ("device_list", {"devices": {}}),
+        ("data", {}),
+        ("flag_conditions", {"List": [1]}),
+        ("scenes", {"List": 5}),
+        ("scenes", types.MappingProxyType({"List": []})),
+    ],
+)
+def test_a_snapshot_refuses_a_reply_without_its_envelope(
+    field: str, value: object
+) -> None:
+    with pytest.raises(SnapshotError):
+        _snapshot(**{field: value})
+
+
+def test_a_snapshot_object_refuses_a_bool_id() -> None:
+    with pytest.raises(SnapshotError):
+        SnapshotObject(id=True, name=None, kind="flaga", leaf="leaf_x")
+
+
 _MISSING = object()
 
 
@@ -196,6 +220,7 @@ _MISSING = object()
         (("captured_at",), "yesterday"),
         (("captured_at",), "2026-11-19T10:00:00"),
         (("captured_at",), "2026-11-19T10:00:00.5Z"),
+        (("captured_at",), "0001-01-01T00:00:00+01:00"),
         (("library",), _MISSING),
         (("library",), 5),
         (("server_version",), _MISSING),

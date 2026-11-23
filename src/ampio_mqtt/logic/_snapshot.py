@@ -20,6 +20,19 @@ class SnapshotError(AmpioError, ValueError):
     """Raised when a snapshot breaks the ``ampio-logic-snapshot/1`` format."""
 
 
+def _check_reply(
+    name: str, reply: object, rows: str, *, rows_are_objects: bool
+) -> None:
+    """Refuse a reply that lacks the envelope its capture always carries."""
+    if not isinstance(reply, dict):
+        raise SnapshotError(f"the snapshot reply {name!r} is not a JSON object")
+    found = reply.get(rows)
+    if not isinstance(found, list):
+        raise SnapshotError(f"the snapshot reply {name!r} has no {rows!r} list")
+    if rows_are_objects and not all(isinstance(row, dict) for row in found):
+        raise SnapshotError(f"a row of the snapshot reply {name!r} is not an object")
+
+
 @dataclass(frozen=True, slots=True)
 class BundleRef:
     """The web bundle a snapshot was captured under.
@@ -41,12 +54,20 @@ class BundleRef:
 
 @dataclass(frozen=True, slots=True)
 class SnapshotObject:
-    """One object of the catalogue the capturing client held."""
+    """One object of the catalogue the capturing client held.
+
+    Raises :class:`SnapshotError` for a bool ``id``.
+    """
 
     id: int
     name: str | None
     kind: str  # the object's `typ_komponentu`
     leaf: str  # the object's `leaf_key`
+
+    def __post_init__(self) -> None:
+        # JSON true reads as a Python bool, which is an int subclass.
+        if isinstance(self.id, bool):
+            raise SnapshotError("the snapshot object id is not an int")
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,8 +77,9 @@ class LogicSnapshot:
     ``device_list`` is the device-list reply, ``data`` the Designer
     key-value table, ``flag_conditions`` the integrations and ``scenes`` the
     scene table. Each is the decoded JSON reply and is otherwise untouched,
-    and each holds secrets verbatim. ``bundle`` is None when the capture did
-    not fetch the web bundle.
+    and each holds secrets verbatim. The device list must carry a ``devices``
+    list and each table a ``List`` of objects, else :class:`SnapshotError`.
+    ``bundle`` is None when the capture did not fetch the web bundle.
 
     ``captured_at`` is a timezone-aware time in whole seconds, the precision
     the JSON form keeps. Raises :class:`SnapshotError` otherwise.
@@ -67,10 +89,10 @@ class LogicSnapshot:
     library: str
     server_version: str | None
     bundle: BundleRef | None
-    device_list: Mapping[str, Any]
-    data: Mapping[str, Any]
-    flag_conditions: Mapping[str, Any]
-    scenes: Mapping[str, Any]
+    device_list: dict[str, Any]
+    data: dict[str, Any]
+    flag_conditions: dict[str, Any]
+    scenes: dict[str, Any]
     objects: tuple[SnapshotObject, ...]
 
     def __post_init__(self) -> None:
@@ -78,6 +100,12 @@ class LogicSnapshot:
             raise SnapshotError(
                 "captured_at must be a timezone-aware time in whole seconds"
             )
+        _check_reply("device_list", self.device_list, "devices", rows_are_objects=False)
+        _check_reply("data", self.data, "List", rows_are_objects=True)
+        _check_reply(
+            "flag_conditions", self.flag_conditions, "List", rows_are_objects=True
+        )
+        _check_reply("scenes", self.scenes, "List", rows_are_objects=True)
 
 
 def dump_snapshot(snapshot: LogicSnapshot) -> str:
@@ -132,10 +160,10 @@ def load_snapshot(text: str) -> LogicSnapshot:
         library=_field(document, "library", str),
         server_version=_optional_text(document, "server_version"),
         bundle=_bundle(document),
-        device_list=_device_list(replies),
-        data=_table(replies, "data"),
-        flag_conditions=_table(replies, "flag_conditions"),
-        scenes=_table(replies, "scenes"),
+        device_list=_field(replies, "device_list", dict),
+        data=_field(replies, "data", dict),
+        flag_conditions=_field(replies, "flag_conditions", dict),
+        scenes=_field(replies, "scenes", dict),
         objects=tuple(_object(item) for item in _field(document, "objects", list)),
     )
 
@@ -164,9 +192,9 @@ def _timestamp(text: str) -> datetime:
     """The time ``text`` names, in UTC when it carries an offset."""
     try:
         moment = datetime.fromisoformat(text)
-    except ValueError as err:
+        return moment if moment.tzinfo is None else moment.astimezone(UTC)
+    except (ValueError, OverflowError) as err:
         raise SnapshotError(f"the snapshot time {text!r} is not a time") from err
-    return moment if moment.tzinfo is None else moment.astimezone(UTC)
 
 
 def _bundle(document: Mapping[str, Any]) -> BundleRef | None:
@@ -178,28 +206,11 @@ def _bundle(document: Mapping[str, Any]) -> BundleRef | None:
     return BundleRef(asset=_field(raw, "asset", str), sha256=_field(raw, "sha256", str))
 
 
-def _device_list(replies: Mapping[str, Any]) -> dict[str, Any]:
-    reply = _field(replies, "device_list", dict)
-    _field(reply, "devices", list)
-    return reply
-
-
-def _table(replies: Mapping[str, Any], name: str) -> dict[str, Any]:
-    reply = _field(replies, name, dict)
-    if not all(isinstance(row, dict) for row in _field(reply, "List", list)):
-        raise SnapshotError(f"a row of the snapshot table {name!r} is not an object")
-    return reply
-
-
 def _object(item: object) -> SnapshotObject:
     if not isinstance(item, dict):
         raise SnapshotError("a snapshot object is not a JSON object")
-    object_id = _field(item, "id", int)
-    # JSON true reads as a Python bool, which is an int subclass.
-    if isinstance(object_id, bool):
-        raise SnapshotError("the snapshot field 'id' is not an int")
     return SnapshotObject(
-        id=object_id,
+        id=_field(item, "id", int),
         name=_optional_text(item, "name"),
         kind=_field(item, "kind", str),
         leaf=_field(item, "leaf", str),
