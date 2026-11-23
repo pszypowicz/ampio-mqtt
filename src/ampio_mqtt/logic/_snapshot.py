@@ -81,8 +81,9 @@ class LogicSnapshot:
     list and each table a ``List`` of objects, else :class:`SnapshotError`.
     ``bundle`` is None when the capture did not fetch the web bundle.
 
-    ``captured_at`` is a timezone-aware time in whole seconds, the precision
-    the JSON form keeps. Raises :class:`SnapshotError` otherwise.
+    ``captured_at`` is a timezone-aware time that falls on a whole second in
+    UTC, the precision the JSON form keeps. Raises :class:`SnapshotError`
+    otherwise.
     """
 
     captured_at: datetime
@@ -96,10 +97,14 @@ class LogicSnapshot:
     objects: tuple[SnapshotObject, ...]
 
     def __post_init__(self) -> None:
-        if self.captured_at.tzinfo is None or self.captured_at.microsecond:
-            raise SnapshotError(
-                "captured_at must be a timezone-aware time in whole seconds"
-            )
+        if self.captured_at.utcoffset() is None:
+            raise SnapshotError("captured_at must be a timezone-aware time")
+        try:
+            utc = self.captured_at.astimezone(UTC)
+        except OverflowError:
+            raise SnapshotError("captured_at is out of range in UTC") from None
+        if utc.microsecond:
+            raise SnapshotError("captured_at must be a whole second in UTC")
         _check_reply("device_list", self.device_list, "devices", rows_are_objects=False)
         _check_reply("data", self.data, "List", rows_are_objects=True)
         _check_reply(

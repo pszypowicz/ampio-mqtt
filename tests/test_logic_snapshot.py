@@ -121,6 +121,18 @@ def test_a_snapshot_without_a_bundle_writes_null() -> None:
                 SnapshotObject(id=2, name="", kind="", leaf=""),
             )
         ),
+        _snapshot(
+            captured_at=datetime(
+                2026,
+                1,
+                1,
+                10,
+                0,
+                0,
+                500000,
+                tzinfo=timezone(timedelta(microseconds=500000)),
+            )
+        ),
     ],
 )
 def test_a_snapshot_survives_a_round_trip(snapshot: LogicSnapshot) -> None:
@@ -138,7 +150,12 @@ def test_the_capture_time_is_written_in_utc() -> None:
 
 @pytest.mark.parametrize(
     "moment",
-    [datetime(2026, 11, 19, 10, 0, 0), _TIME.replace(microsecond=1)],
+    [
+        datetime(2026, 11, 19, 10, 0, 0),
+        _TIME.replace(microsecond=1),
+        datetime(2026, 1, 1, tzinfo=timezone(timedelta(microseconds=500000))),
+        datetime(1, 1, 1, tzinfo=timezone(timedelta(hours=1))),
+    ],
 )
 def test_a_snapshot_refuses_a_time_the_json_form_cannot_keep(
     moment: datetime,
