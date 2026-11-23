@@ -482,6 +482,19 @@ def parse_locations(data: Mapping[str, Any]) -> dict[int, str]:
     return out
 
 
+def verbatim_rows(surface: str) -> Callable[[Mapping[str, Any]], Mapping[str, Any]]:
+    """A parse gate that checks the ``List`` envelope and keeps the reply whole.
+
+    ``surface`` names the table in the refusal message.
+    """
+
+    def parse(data: Mapping[str, Any]) -> Mapping[str, Any]:
+        require_rows(data, surface)
+        return data
+
+    return parse
+
+
 @dataclass(slots=True, frozen=True)
 class OutputDescription:
     """One per-output entry of a module's CAN-resident description record."""
@@ -1293,6 +1306,36 @@ ENDPOINTS: tuple[Endpoint, ...] = (
         "locations",
         tier=AccessTier.ADMIN,
         parses=parse_locations,
+    ),
+    # The tables the logic capture keeps verbatim: Designer's key-value
+    # store (condition and group names), the integrations, and the scene
+    # table with every column. On-demand, never part of discovery.
+    Endpoint(
+        "config_data",
+        "config",
+        "data",
+        "config",
+        "data",
+        tier=AccessTier.ADMIN,
+        parses=verbatim_rows("Designer data table"),
+    ),
+    Endpoint(
+        "flag_conditions",
+        "config",
+        "flag_conditions",
+        "config",
+        "flag_conditions",
+        tier=AccessTier.ADMIN,
+        parses=verbatim_rows("integrations table"),
+    ),
+    Endpoint(
+        "config_scenes",
+        "config",
+        "scenes",
+        "config",
+        "scenes",
+        tier=AccessTier.ADMIN,
+        parses=verbatim_rows("scene table"),
     ),
 )
 

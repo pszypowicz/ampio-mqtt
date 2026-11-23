@@ -52,6 +52,8 @@ from ampio_mqtt._protocol import (
     raw_output_payload,
     raw_write_topic,
     redact_info_reply,
+    request_topic,
+    response_topic,
     server_below_baseline,
     to_int,
 )
@@ -944,7 +946,50 @@ def test_the_base_endpoint_set_is_every_endpoint_served_to_both_tiers() -> None:
     assert {ep.name for ep in ADMIN_ENDPOINTS} - {ep.name for ep in BASE_ENDPOINTS} == {
         "devices",
         "locations",
+        "config_data",
+        "flag_conditions",
+        "config_scenes",
     }
+
+
+_LOGIC_TABLES = [
+    ("config_data", "data"),
+    ("flag_conditions", "flag_conditions"),
+    ("config_scenes", "scenes"),
+]
+
+
+@pytest.mark.parametrize(("name", "keyword"), _LOGIC_TABLES)
+def test_a_logic_table_is_an_admin_config_endpoint(name: str, keyword: str) -> None:
+    ep = ENDPOINT_BY_NAME[name]
+    assert ep.tier is AccessTier.ADMIN
+    assert not ep.initial
+    assert ep.req_payload == keyword
+    assert request_topic(ep, "admin") == "ampio/control/admin/config"
+    assert response_topic(ep, "admin") == f"ampio/fromDB/admin/config/{keyword}"
+
+
+@pytest.mark.parametrize(("name", "keyword"), _LOGIC_TABLES)
+def test_a_logic_table_keeps_the_reply_whole(name: str, keyword: str) -> None:
+    data = {
+        "List": [{"id": 1, "nested": [1, {"x": None}]}],
+        "Status": "OK",
+        "Time": 5,
+    }
+    parses = ENDPOINT_BY_NAME[name].parses
+    assert parses is not None
+    assert parses(data) is data
+
+
+@pytest.mark.parametrize(("name", "keyword"), _LOGIC_TABLES)
+@pytest.mark.parametrize("data", [{}, {"List": 5}, {"List": [1]}])
+def test_a_logic_table_refuses_a_reply_without_rows(
+    name: str, keyword: str, data: dict[str, object]
+) -> None:
+    parses = ENDPOINT_BY_NAME[name].parses
+    assert parses is not None
+    with pytest.raises(AmpioProtocolError):
+        parses(data)
 
 
 @pytest.mark.parametrize(
