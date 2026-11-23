@@ -584,13 +584,14 @@ def parse_capability_blob(raw: object) -> dict[int, int]:
     return {blob[i]: blob[i + 1] for i in range(0, len(blob), 2)}
 
 
-def parse_device_list(payload: str) -> tuple[DeviceRecord, ...] | None:
-    """Every device of a ``device_api/from/list`` reply, with its record.
+def parse_device_list(payload: str) -> DeviceList | None:
+    """A ``device_api/from/list`` reply: the decoded reply and every record.
 
     None when the payload is not a JSON object with a ``devices`` list. A
     device without a ``descriptions`` field reads empty - no descriptions
     written. A device whose ids do not parse or whose ``descriptions``
-    blob is unreadable is left out, so it counts as unlisted.
+    blob is unreadable is left out of ``devices``, so it counts as
+    unlisted. ``envelope`` keeps every device and every field.
     """
     try:
         data = json.loads(payload)
@@ -616,7 +617,7 @@ def parse_device_list(payload: str) -> tuple[DeviceRecord, ...] | None:
                 params=_decode_blob(item.get("params")),
             )
         )
-    return tuple(out)
+    return DeviceList(devices=tuple(out), envelope=data)
 
 
 # Designer's cleared-entry form, live-proven: a clear never deletes the
@@ -1743,9 +1744,12 @@ class DiagnosticsReport:
 
 @dataclass(slots=True, frozen=True)
 class DeviceList:
-    """Every device's parsed record from a device_api list reply."""
+    """A device_api list reply: every device's parsed record and the reply."""
 
     devices: tuple[DeviceRecord, ...]
+    # The reply decoded from JSON and otherwise untouched. The logic
+    # capture keeps it verbatim.
+    envelope: Mapping[str, Any]
 
 
 @dataclass(slots=True, frozen=True)
@@ -1827,8 +1831,7 @@ class Router:
             # An empty payload is a retained clear, not a digest.
             return CatalogueDigest(keyword=parts[4], digest=digest) if digest else None
         if topic == DEVICE_API_LIST_TOPIC:
-            devices = parse_device_list(payload)
-            return None if devices is None else DeviceList(devices=devices)
+            return parse_device_list(payload)
         if len(parts) < 4 or parts[0] != "ampio" or parts[1] != "from":
             return None
         try:

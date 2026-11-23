@@ -39,6 +39,7 @@ from ampio_mqtt._protocol import (
     DEVICE_API_LIST_TOPIC,
     ENDPOINTS,
     DeviceList,
+    DeviceRecord,
     OutputDescription,
     Router,
     parse_descriptions_blob,
@@ -135,6 +136,13 @@ def _list(*devs: object) -> str:
     return json.dumps({"devices": list(devs)})
 
 
+def _records(payload: str) -> tuple[DeviceRecord, ...]:
+    """The parsed records of a device-list payload that must parse."""
+    reply = parse_device_list(payload)
+    assert reply is not None
+    return reply.devices
+
+
 def test_blob_decodes_frames_in_order() -> None:
     blob = frame(12, 0, 14, 256, "Lampa") + frame(26, 1, 19, 514, "Roleta")
     assert parse_descriptions_blob(blob) == (
@@ -174,26 +182,24 @@ def test_blob_decodes_zero_body_frame_at_length_boundary() -> None:
 
 
 def test_device_list_keys_each_device_by_both_ids() -> None:
-    devs = parse_device_list(
+    devs = _records(
         _list(
             _device(0xBAE6, 1, frame(12, 0, 1, 266, "kropelki")),
             _device(0xCB89, 0xCB89, frame(12, 0, 14, 256, "L")),
         )
     )
-    assert devs is not None
     assert [(d.mac, d.mac_global) for d in devs] == [(1, 0xBAE6), (0xCB89, 0xCB89)]
     assert devs[0].entries[0].out_loc == 1
     assert devs[1].entries[0].desc == "L"
 
 
 def test_device_list_without_descriptions_reads_empty() -> None:
-    devs = parse_device_list(_list(_device(1, 1), _device(2, 2, blob="")))
-    assert devs is not None
+    devs = _records(_list(_device(1, 1), _device(2, 2, blob="")))
     assert [d.entries for d in devs] == [(), ()]
 
 
 def test_device_list_skips_unreadable_devices() -> None:
-    devs = parse_device_list(
+    devs = _records(
         _list(
             _device(1, 1, blob="!!!not-base64"),
             {"macProd": 2, "descriptions": ""},
@@ -202,12 +208,11 @@ def test_device_list_skips_unreadable_devices() -> None:
             _device(4, 4, frame(12, 0, 14, 256, "L")),
         )
     )
-    assert devs is not None
     assert [(d.mac, d.mac_global) for d in devs] == [(4, 4)]
 
 
 def test_device_list_reads_the_capability_pairs() -> None:
-    devs = parse_device_list(
+    devs = _records(
         _list(
             _device(
                 1,
@@ -220,21 +225,19 @@ def test_device_list_reads_the_capability_pairs() -> None:
             )
         )
     )
-    assert devs is not None
     assert devs[0].capabilities == {
         ModuleFunction.IN_BIN: 18,
         ModuleFunction.BACKLIGHT_RGBW: 18,
         ModuleFunction.KEY_LOCK: 1,
     }
     # An id this library cannot name still reads through under its number.
-    devs = parse_device_list(_list(_device(1, 1, functions=caps((253, 4)))))
-    assert devs is not None
+    devs = _records(_list(_device(1, 1, functions=caps((253, 4)))))
     assert devs[0].capabilities == {253: 4}
 
 
 def test_device_list_unreadable_capabilities_keep_the_device() -> None:
     """Capabilities are additive, so a bad blob must not cost the record."""
-    devs = parse_device_list(
+    devs = _records(
         _list(
             _device(1, 1, frame(12, 0, 14, 256, "L")),  # field absent
             _device(2, 2, functions="!!!not-base64"),
@@ -242,7 +245,6 @@ def test_device_list_unreadable_capabilities_keep_the_device() -> None:
             _device(4, 4, functions=""),
         )
     )
-    assert devs is not None
     assert [(d.mac, d.capabilities) for d in devs] == [
         (1, {}),
         (2, {}),
@@ -254,14 +256,13 @@ def test_device_list_unreadable_capabilities_keep_the_device() -> None:
 
 def test_device_list_last_capability_pair_wins() -> None:
     """A repeated id is not expected on the wire; pick one rule and hold it."""
-    devs = parse_device_list(
+    devs = _records(
         _list(
             _device(
                 1, 1, functions=caps((ModuleFunction.OW, 6), (ModuleFunction.OW, 2))
             )
         )
     )
-    assert devs is not None
     assert devs[0].capabilities == {ModuleFunction.OW: 2}
 
 
@@ -272,14 +273,26 @@ def test_device_list_rejects_garbage() -> None:
     assert parse_device_list(json.dumps({})) is None
 
 
+def test_device_list_keeps_the_reply_it_decoded() -> None:
+    payload = _list(
+        _device(1, 1, blob="!!!not-base64"),
+        _device(4, 4, frame(12, 0, 14, 256, "L")),
+    )
+    reply = parse_device_list(payload)
+    assert reply is not None
+    assert reply.envelope == json.loads(payload)
+    # The records leave out the unreadable device, and the envelope keeps it.
+    assert [d.mac for d in reply.devices] == [4]
+
+
 def test_router_routes_the_list_reply() -> None:
     router = Router("admin", ENDPOINTS, admin=True)
-    msg = router.route(
-        DEVICE_API_LIST_TOPIC, _list(_device(0xCB89, 0xCB89, frame(12, 2, 3, 0, "x")))
-    )
+    payload = _list(_device(0xCB89, 0xCB89, frame(12, 2, 3, 0, "x")))
+    msg = router.route(DEVICE_API_LIST_TOPIC, payload)
     assert isinstance(msg, DeviceList)
     assert msg.devices[0].mac == 0xCB89
     assert msg.devices[0].entries[0].out_no == 2
+    assert msg.envelope == json.loads(payload)
     assert router.route(DEVICE_API_LIST_TOPIC, "not-json") is None
 
 

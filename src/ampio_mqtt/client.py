@@ -1524,9 +1524,7 @@ class AmpioAdminClient(AmpioClient):
     ) -> None:
         # Futures awaiting the next device_api list reply; every waiter
         # receives the same reply, exactly as endpoint fetches share one.
-        self._device_list_waiters: list[
-            asyncio.Future[tuple[_protocol.DeviceRecord, ...]]
-        ] = []
+        self._device_list_waiters: list[asyncio.Future[_protocol.DeviceList]] = []
         # Last digest per app-sync table from the retained `md5` topics;
         # the first value per table seeds. The tasks that answer a change
         # with the module-list request are held so a pending one is never
@@ -1586,7 +1584,7 @@ class AmpioAdminClient(AmpioClient):
             waiters, self._device_list_waiters = self._device_list_waiters, []
             for future in waiters:
                 if not future.done():
-                    future.set_result(msg.devices)
+                    future.set_result(msg)
             return Applied()
         if isinstance(msg, _protocol.CatalogueDigest):
             self._note_digest(msg)
@@ -1786,6 +1784,31 @@ class AmpioAdminClient(AmpioClient):
         )
         return dict(cast("dict[int, str]", replies["locations"]))
 
+    async def _fetch_device_list(
+        self, timeout: float, timeout_message: str
+    ) -> _protocol.DeviceList:
+        """Request the device list and return the next reply.
+
+        Every concurrent caller receives the same reply. Raises
+        ``AmpioTimeoutError`` with ``timeout_message`` when no reply
+        arrives within ``timeout``.
+        """
+        loop = asyncio.get_running_loop()
+        future: asyncio.Future[_protocol.DeviceList] = loop.create_future()
+        self._device_list_waiters.append(future)
+        try:
+            async with asyncio.timeout(timeout):
+                await self._connection.publish(
+                    _protocol.DEVICE_API_LIST_REQUEST,
+                    _protocol.DEVICE_API_LIST_PAYLOAD,
+                )
+                return await future
+        except TimeoutError as err:
+            raise AmpioTimeoutError(timeout_message) from err
+        finally:
+            if future in self._device_list_waiters:
+                self._device_list_waiters.remove(future)
+
     async def resolve_records(self, timeout: float = 10.0) -> RecordSweep:
         """Read every module's CAN description record and return what the pass covered.
 
@@ -1810,25 +1833,10 @@ class AmpioAdminClient(AmpioClient):
         ``AmpioTimeoutError`` if either reply does not arrive.
         """
         names = await self.fetch_locations(timeout=timeout)
-        loop = asyncio.get_running_loop()
-        future: asyncio.Future[tuple[_protocol.DeviceRecord, ...]] = (
-            loop.create_future()
+        reply = await self._fetch_device_list(
+            timeout, "Timed out fetching the module records from the Ampio broker"
         )
-        self._device_list_waiters.append(future)
-        try:
-            async with asyncio.timeout(timeout):
-                await self._connection.publish(
-                    _protocol.DEVICE_API_LIST_REQUEST,
-                    _protocol.DEVICE_API_LIST_PAYLOAD,
-                )
-                devices = await future
-        except TimeoutError as err:
-            raise AmpioTimeoutError(
-                "Timed out fetching the module records from the Ampio broker"
-            ) from err
-        finally:
-            if future in self._device_list_waiters:
-                self._device_list_waiters.remove(future)
+        devices = reply.devices
         # Keyed by the override mac the reply carries: the id every leaf
         # embeds, so the join needs no catalogue lookup.
         by_mac = {device.mac: device.entries for device in devices}
