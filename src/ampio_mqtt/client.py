@@ -8,13 +8,19 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import copy
 import logging
 import math
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict
+from datetime import UTC, datetime
 from types import MappingProxyType
 from typing import Any, Final, TypeVar, cast, overload
+
+# The package object itself, read for its version at call time: the
+# package imports this module before it defines `__version__`.
+import ampio_mqtt
 
 from . import _connection, _protocol
 from ._protocol import (
@@ -78,6 +84,7 @@ from .events import (
     ObjectUpdated,
     RecordSweepCompleted,
 )
+from .logic import LogicSnapshot, SnapshotObject
 from .models import (
     MSERV_MAC,
     AccessTier,
@@ -1880,6 +1887,53 @@ class AmpioAdminClient(AmpioClient):
         self._last_sweep = sweep
         self._dispatch(RecordSweepCompleted(sweep))
         return sweep
+
+    async def capture_logic(self, timeout: float = 10.0) -> LogicSnapshot:
+        """Capture the Designer logic of the installation, verbatim.
+
+        Reads the device list (every module's conditions and link table),
+        the Designer key-value table, the integrations table and the scene
+        table, and projects the object catalogue the client holds. The
+        replies stay as the M-SERV sent them and hold secrets verbatim.
+        ``bundle`` is None, because the call does not fetch the web bundle.
+
+        ``timeout`` bounds each of the two waits, the three tables and the
+        list, so the call ends within twice that.
+
+        Requires ``connect()`` to have completed. Raises
+        ``AmpioConnectionError`` if the broker is not connected and
+        ``AmpioTimeoutError`` if a reply does not arrive.
+        """
+        tables = await self._fetch(
+            ("config_data", "flag_conditions", "config_scenes"),
+            timeout,
+            "Timed out fetching the logic tables from the Ampio broker",
+        )
+        device_list = await self._fetch_device_list(
+            timeout, "Timed out fetching the device list from the Ampio broker"
+        )
+        info = self.server_info
+        # Every caller of one reply receives the same decoded objects, so
+        # each snapshot takes its own copy.
+        return LogicSnapshot(
+            captured_at=datetime.now(UTC).replace(microsecond=0),
+            library=ampio_mqtt.__version__,
+            server_version=None if info is None else info.server_version,
+            bundle=None,
+            device_list=copy.deepcopy(dict(device_list.envelope)),
+            data=copy.deepcopy(tables["config_data"]),
+            flag_conditions=copy.deepcopy(tables["flag_conditions"]),
+            scenes=copy.deepcopy(tables["config_scenes"]),
+            objects=tuple(
+                SnapshotObject(
+                    id=obj.id,
+                    name=obj.name,
+                    kind=obj.typ_komponentu,
+                    leaf=obj.leaf_key,
+                )
+                for obj in sorted(self.objects.values(), key=lambda obj: obj.id)
+            ),
+        )
 
     def _raw_output_address(self, object_id: int) -> tuple[int, int, int] | None:
         """The (module mac, frame channel, function byte) of an output the
