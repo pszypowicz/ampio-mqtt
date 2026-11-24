@@ -543,3 +543,22 @@ def test_an_entry_for_another_bundle_raises(tmp_path: Path) -> None:
     path.rename(tmp_path / f"{'f' * 64}.json")
     with pytest.raises(CatalogueError, match="another bundle"):
         cached_catalogue(tmp_path, "f" * 64)
+
+
+def test_a_failed_replace_leaves_no_file_and_raises(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(src: object, dst: object) -> None:
+        raise OSError("refused")
+
+    monkeypatch.setattr("ampio_mqtt.logic._cache.os.replace", refuse)
+    with pytest.raises(CatalogueError, match="cannot write"):
+        store_catalogue(tmp_path, extract_catalogue(_MINI))
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_file_in_place_of_the_cache_dir_raises(tmp_path: Path) -> None:
+    blocker = tmp_path / "cache"
+    blocker.write_text("", encoding="utf-8")
+    with pytest.raises(CatalogueError, match="cannot write"):
+        store_catalogue(blocker, extract_catalogue(_MINI))

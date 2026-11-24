@@ -47,12 +47,26 @@ def cached_catalogue(cache_dir: Path, sha256: str) -> Catalogue | None:
 
 
 def store_catalogue(cache_dir: Path, catalogue: Catalogue) -> Path:
-    """Write ``catalogue`` under its bundle sha256 and return the path."""
-    cache_dir.mkdir(parents=True, exist_ok=True)
+    """Write ``catalogue`` under its bundle sha256 and return the path.
+
+    Raises :class:`CatalogueError` when the file cannot be written, and leaves
+    no temporary file behind.
+    """
     path = cache_dir / f"{catalogue.bundle_sha256}.json"
-    with tempfile.NamedTemporaryFile(
-        "w", encoding="utf-8", dir=cache_dir, suffix=".tmp", delete=False
-    ) as handle:
-        handle.write(dump_catalogue(catalogue))
-    os.replace(handle.name, path)
+    try:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+            "w", encoding="utf-8", dir=cache_dir, suffix=".tmp", delete=False
+        ) as handle:
+            try:
+                handle.write(dump_catalogue(catalogue))
+                handle.close()
+                os.replace(handle.name, path)
+            except BaseException:
+                Path(handle.name).unlink(missing_ok=True)
+                raise
+    except OSError as err:
+        raise CatalogueError(
+            f"cannot write the cached catalogue {path}: {err}"
+        ) from err
     return path
