@@ -161,6 +161,22 @@ def test_a_bundle_cut_short_of_its_declared_length_is_refused() -> None:
         fetch_bundle(host)
 
 
+def test_an_unreadable_content_length_reads_by_the_cap() -> None:
+    class Odd(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            body = b'src="/assets/index-a.js"' if self.path == "/" else _BUNDLE
+            self.send_response(200)
+            self.send_header("Content-Length", "abc")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    with _serve(Odd) as host:
+        assert fetch_bundle(host).data == _BUNDLE
+
+
 def test_a_malformed_status_line_is_a_fetch_error() -> None:
     with _raw(b"NOT HTTP\r\n\r\n") as host, pytest.raises(BundleFetchError):
         fetch_bundle(host)

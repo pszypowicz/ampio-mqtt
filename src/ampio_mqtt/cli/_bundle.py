@@ -64,6 +64,14 @@ def _get(url: str, timeout: float, limit: int) -> bytes:
         raise BundleFetchError(f"cannot read {url}: {err}") from None
     # http.client returns a short read without an error when the peer closes
     # before Content-Length bytes arrive, so compare against the declared size.
-    if length is not None and len(data) < min(int(length), limit):
-        raise BundleFetchError(f"{url} ended after {len(data)} of {length} bytes")
+    declared = _declared_length(length)
+    if declared is not None and len(data) < min(declared, limit):
+        raise BundleFetchError(f"{url} ended after {len(data)} of {declared} bytes")
     return data
+
+
+def _declared_length(value: str | None) -> int | None:
+    """The Content-Length as an int, or None when it is absent or not a decimal."""
+    if value is None or not value.isascii() or not value.isdigit():
+        return None
+    return int(value)
