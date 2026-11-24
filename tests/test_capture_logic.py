@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import subprocess
+import sys
 from datetime import UTC
 from typing import Any
 
@@ -175,13 +177,13 @@ async def test_capture_logic_records_the_catalogue_and_the_metadata() -> None:
                 id=64,
                 name="Lamp",
                 kind="przekaznik",
-                leaf=client.objects[64].leaf_key,
+                leaf="leaf_0_cb89_257_2_0",
             ),
             SnapshotObject(
                 id=70,
                 name="Blind",
                 kind="roleta_procenty",
-                leaf=client.objects[70].leaf_key,
+                leaf="leaf_0_cb89_5_0_0",
             ),
         )
         assert snapshot.server_version == "4.1.2"
@@ -192,6 +194,39 @@ async def test_capture_logic_records_the_catalogue_and_the_metadata() -> None:
         assert load_snapshot(dump_snapshot(snapshot)) == snapshot
     finally:
         await client.disconnect()
+
+
+async def test_capture_logic_changes_nothing_the_client_holds() -> None:
+    client, broker = await _client()
+    try:
+        events: list[Any] = []
+        client.subscribe(events.append)
+        objects_before = dict(client.objects)
+        answer = asyncio.create_task(_answer(client, broker))
+        try:
+            await client.capture_logic(timeout=1.0)
+        finally:
+            await answer
+        assert events == []
+        assert client.last_sweep is None
+        assert client.records == {}
+        assert client.objects == objects_before
+    finally:
+        await client.disconnect()
+
+
+def test_importing_the_client_does_not_load_the_logic_package() -> None:
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys, ampio_mqtt; print('ampio_mqtt.logic' in sys.modules)",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert result.stdout.strip() == "False"
 
 
 async def test_capture_logic_without_server_info_records_no_version() -> None:

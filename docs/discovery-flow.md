@@ -200,7 +200,7 @@ Four classes separate whose fault a refusal is:
 
 ## What runs on demand, not automatically
 
-Four helpers are not part of the auto sequence, because the consumer decides
+Five helpers are not part of the auto sequence, because the consumer decides
 when - and whether - to call them:
 
 - **`fetch_rooms()`** - the `groups` + `group_devices` join. The HA integration
@@ -219,6 +219,11 @@ when - and whether - to call them:
   reads the five datasets is in
   [`description-records.md`](description-records.md). A consumer that does not
   expose records never pays for the read.
+- **`capture_logic()`** - captures the Designer logic verbatim,
+  `AmpioAdminClient` only. It reads the device list, the Designer key-value
+  table, the integrations table and the scene table, and returns a
+  `LogicSnapshot`. A consumer that does not analyze the logic never pays for the
+  read.
 
 ## Finding the M-SERV on the LAN
 

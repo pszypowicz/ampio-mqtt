@@ -16,7 +16,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict
 from datetime import UTC, datetime
 from types import MappingProxyType
-from typing import Any, Final, TypeVar, cast, overload
+from typing import TYPE_CHECKING, Any, Final, TypeVar, cast, overload
 
 # The package object itself, read for its version at call time: the
 # package imports this module before it defines `__version__`.
@@ -84,7 +84,6 @@ from .events import (
     ObjectUpdated,
     RecordSweepCompleted,
 )
-from .logic import LogicSnapshot, SnapshotObject
 from .models import (
     MSERV_MAC,
     AccessTier,
@@ -103,6 +102,9 @@ from .models import (
     RecordSweep,
     format_mac,
 )
+
+if TYPE_CHECKING:
+    from .logic import LogicSnapshot
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -1904,6 +1906,10 @@ class AmpioAdminClient(AmpioClient):
         ``AmpioConnectionError`` if the broker is not connected and
         ``AmpioTimeoutError`` if a reply does not arrive.
         """
+        # The logic package loads on the first capture, so importing the
+        # client stays light.
+        from .logic import LogicSnapshot, SnapshotObject
+
         tables = await self._fetch(
             ("config_data", "flag_conditions", "config_scenes"),
             timeout,
@@ -1920,7 +1926,7 @@ class AmpioAdminClient(AmpioClient):
             library=ampio_mqtt.__version__,
             server_version=None if info is None else info.server_version,
             bundle=None,
-            device_list=copy.deepcopy(dict(device_list.envelope)),
+            device_list=copy.deepcopy(device_list.envelope),
             data=copy.deepcopy(tables["config_data"]),
             flag_conditions=copy.deepcopy(tables["flag_conditions"]),
             scenes=copy.deepcopy(tables["config_scenes"]),

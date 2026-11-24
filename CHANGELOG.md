@@ -29,13 +29,14 @@ explicit beta posture above and is no longer the supported upgrade path.
   that the command line changes only by addition.
 - **`AmpioAdminClient.capture_logic()` and `ampio_mqtt.logic` (#336).** The call
   captures the logic an installer builds in Designer. It reads every module's
-  record from the device list, the Designer key-value table, the integrations
-  table and the scene table. It returns them as a `LogicSnapshot`, with the
-  objects the client holds and the server version. The replies stay as the
-  M-SERV sent them, so a later release can decode an old snapshot again. A
-  snapshot holds the integration secrets verbatim. `dump_snapshot()` and
-  `load_snapshot()` write and read the `ampio-logic-snapshot/1` JSON form, and
-  `load_snapshot()` raises `SnapshotError` for a file that breaks the format.
+  conditions and link table from the device list, the Designer key-value table,
+  the integrations table and the scene table. It returns them as a
+  `LogicSnapshot`, with the objects the client holds and the server version. The
+  replies stay as the M-SERV sent them, so a later release can decode an old
+  snapshot again. A snapshot holds the integration secrets verbatim.
+  `dump_snapshot()` and `load_snapshot()` write and read the
+  `ampio-logic-snapshot/1` JSON form, and `load_snapshot()` raises
+  `SnapshotError` for a file that breaks the format.
 
 ### Removed
 

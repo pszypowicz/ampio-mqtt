@@ -196,7 +196,13 @@ def test_load_refuses_another_format() -> None:
         load_snapshot(json.dumps(document))
 
 
-@pytest.mark.parametrize("text", ["not json", "[]", "null", '"text"'])
+def test_a_year_below_1000_is_written_with_four_digits() -> None:
+    snapshot = _snapshot(captured_at=datetime(999, 1, 1, tzinfo=UTC))
+    assert _document(snapshot)["captured_at"] == "0999-01-01T00:00:00Z"
+    assert load_snapshot(dump_snapshot(snapshot)) == snapshot
+
+
+@pytest.mark.parametrize("text", ["not json", "[]", "null", '"text"', "[" * 200000])
 def test_load_refuses_text_that_is_no_snapshot(text: str) -> None:
     with pytest.raises(SnapshotError):
         load_snapshot(text)
@@ -285,9 +291,11 @@ def test_load_refuses_a_malformed_snapshot(
         load_snapshot(json.dumps(document))
 
 
-# What the logic package may import besides the standard library. The
-# package is pure: nothing from the connection, the store or the client.
+# The logic package may import the standard library, itself and the error
+# base. It refuses the connection, the store, the client and the standard
+# network modules, because it is pure and synchronous.
 _ALLOWED_OWN = ("ampio_mqtt.logic", "ampio_mqtt.errors")
+_NETWORK = ("asyncio", "http", "socket", "ssl", "urllib")
 
 
 def _import_candidates(source: str, package: str) -> list[tuple[str, ...]]:
@@ -312,6 +320,8 @@ def _import_candidates(source: str, package: str) -> list[tuple[str, ...]]:
 
 def _allowed(name: str) -> bool:
     top = name.split(".")[0]
+    if top in _NETWORK:
+        return False
     if top == "__future__" or top in sys.stdlib_module_names:
         return True
     return any(name == own or name.startswith(f"{own}.") for own in _ALLOWED_OWN)
@@ -344,6 +354,9 @@ def test_the_logic_package_imports_only_the_standard_library_and_itself() -> Non
         "from ampio_mqtt._store import AdminStore",
         "from .. import _connection",
         "from ..client import AmpioAdminClient",
+        "import asyncio",
+        "from urllib.request import urlopen",
+        "import http.client",
     ],
 )
 def test_the_import_check_refuses_a_session_import(source: str) -> None:

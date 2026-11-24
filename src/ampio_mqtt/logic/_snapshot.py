@@ -118,9 +118,9 @@ def dump_snapshot(snapshot: LogicSnapshot) -> str:
     bundle = snapshot.bundle
     document = {
         "format": SNAPSHOT_FORMAT,
-        "captured_at": snapshot.captured_at.astimezone(UTC).strftime(
-            "%Y-%m-%dT%H:%M:%SZ"
-        ),
+        "captured_at": snapshot.captured_at.astimezone(UTC)
+        .isoformat(timespec="seconds")
+        .replace("+00:00", "Z"),
         "library": snapshot.library,
         "server_version": snapshot.server_version,
         "bundle": None
@@ -150,7 +150,7 @@ def load_snapshot(text: str) -> LogicSnapshot:
     """
     try:
         document = json.loads(text)
-    except ValueError as err:
+    except (ValueError, RecursionError) as err:
         raise SnapshotError("the snapshot is not JSON") from err
     if not isinstance(document, dict):
         raise SnapshotError("a logic snapshot is a JSON object")

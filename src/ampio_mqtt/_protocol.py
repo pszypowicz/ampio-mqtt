@@ -1792,7 +1792,7 @@ class DeviceList:
     devices: tuple[DeviceRecord, ...]
     # The reply decoded from JSON and otherwise untouched. The logic
     # capture keeps it verbatim.
-    envelope: Mapping[str, Any]
+    envelope: dict[str, Any]
 
 
 @dataclass(slots=True, frozen=True)
