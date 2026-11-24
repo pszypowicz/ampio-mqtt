@@ -163,6 +163,27 @@ _GOLDEN: dict[tuple[tuple[str, ...], tuple[str, ...]], Shape] = {
     (("probe",), ("--max",)): (_STORE, "_count", None, None, False),
     (("probe",), ("--outfile",)): (_STORE, None, None, None, False),
     (("probe",), ("--max-payload",)): (_STORE, "_count", None, None, False),
+    (("logic", "catalogue"), ("--host",)): (_STORE, None, None, None, False),
+    (("logic", "catalogue"), ("--bundle",)): (_STORE, None, None, None, False),
+    (("logic", "catalogue"), ("--refresh",)): (
+        "_StoreTrueAction",
+        None,
+        0,
+        None,
+        False,
+    ),
+    (("logic", "catalogue"), ("--out",)): (_STORE, None, None, None, False),
+    (("logic", "catalogue"), ("--cache-dir",)): (_STORE, None, None, None, False),
+    (("logic", "snapshot"), ("--host",)): (_STORE, None, None, None, False),
+    (("logic", "snapshot"), ("--port",)): (_STORE, "int", None, None, False),
+    (("logic", "snapshot"), ("--password-stdin",)): (
+        "_StoreTrueAction",
+        None,
+        0,
+        None,
+        False,
+    ),
+    (("logic", "snapshot"), ("--out",)): (_STORE, None, None, None, False),
 }
 
 

@@ -37,6 +37,13 @@ explicit beta posture above and is no longer the supported upgrade path.
   `dump_snapshot()` and `load_snapshot()` write and read the
   `ampio-logic-snapshot/1` JSON form, and `load_snapshot()` raises
   `SnapshotError` for a file that breaks the format.
+- **`ampio-mqtt logic catalogue` and `ampio-mqtt logic snapshot` (#336).**
+  `logic catalogue` reads the Designer bundle from the M-SERV or from a file,
+  extracts its function catalogue without running it, and keeps it in a cache
+  keyed by the bundle's hash. `logic snapshot` captures the Designer logic from
+  the live M-SERV as the administrator account, together with the bundle it was
+  captured under. The snapshot file holds integration secrets verbatim, so the
+  command creates it readable by its owner only.
 
 ### Removed
 

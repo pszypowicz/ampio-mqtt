@@ -4,18 +4,30 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import dataclasses
+import hashlib
 import io
 import math
+import stat
+from collections.abc import Callable
+from datetime import UTC, datetime
 from importlib.metadata import entry_points
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn, cast
 
 import aiomqtt
 import pytest
 from conftest import FakeBroker, Message
 
-from ampio_mqtt import __version__
-from ampio_mqtt.cli import _probe, build_parser, main
+from ampio_mqtt import (
+    AmpioAdminClient,
+    AmpioAuthError,
+    AmpioError,
+    AmpioTimeoutError,
+    __version__,
+)
+from ampio_mqtt.cli import _logic, _probe, build_parser, main
+from ampio_mqtt.cli._bundle import BundleFetchError, FetchedBundle
 from ampio_mqtt.cli._common import (
     EXIT_CATALOGUE,
     EXIT_CODES,
@@ -24,6 +36,16 @@ from ampio_mqtt.cli._common import (
     UsageError,
     add_connection_arguments,
     connection,
+)
+from ampio_mqtt.logic import (
+    BundleRef,
+    Catalogue,
+    LogicSnapshot,
+    SnapshotObject,
+    cached_catalogue,
+    extract_catalogue,
+    load_catalogue,
+    load_snapshot,
 )
 
 _ENV = {
@@ -495,3 +517,504 @@ def test_main_exits_130_on_an_interrupt(monkeypatch: pytest.MonkeyPatch) -> None
 
     monkeypatch.setattr(_probe, "main", interrupted)
     assert main(["probe"]) == 130
+
+
+# --- logic -----------------------------------------------------------------
+
+_MINI_PATH = Path(__file__).parent / "data" / "mini_bundle.js"
+_MINI = _MINI_PATH.read_bytes()
+_MINI_SHA256 = hashlib.sha256(_MINI).hexdigest()
+_FETCHED = FetchedBundle(asset="index-Ab12_c.js", data=_MINI, sha256=_MINI_SHA256)
+_REF = BundleRef(asset=_FETCHED.asset, sha256=_FETCHED.sha256)
+_ADMIN_CONN = Connection(host="h", port=1883, username=None, password="p")
+_CAPTURED = LogicSnapshot(
+    captured_at=datetime(2026, 11, 19, 10, 0, 0, tzinfo=UTC),
+    library="0.80.0",
+    server_version="4.1.2",
+    bundle=None,
+    device_list={"devices": [{"macProd": 1, "macUser": 1, "conditions": "AA=="}]},
+    data={"List": [{"id": 1, "key": "k", "type": 0, "value": "v"}]},
+    flag_conditions={"List": []},
+    scenes={"List": []},
+    objects=(
+        SnapshotObject(
+            id=64, name="\u0141azienka", kind="przekaznik", leaf="leaf_0_1_257_2_0"
+        ),
+    ),
+)
+
+
+def _logic_args(*argv: str) -> argparse.Namespace:
+    return build_parser().parse_args(["logic", *argv])
+
+
+def _catalogue_args(*argv: str) -> argparse.Namespace:
+    return _logic_args("catalogue", *argv)
+
+
+def _snapshot_args(*argv: str) -> argparse.Namespace:
+    return _logic_args("snapshot", *argv)
+
+
+def _logic_parser() -> argparse.ArgumentParser:
+    (commands,) = [
+        a for a in build_parser()._actions if isinstance(a, argparse._SubParsersAction)
+    ]
+    parser: argparse.ArgumentParser = commands.choices["logic"]
+    return parser
+
+
+def _forbidden(*_args: object) -> NoReturn:
+    pytest.fail("the command reached a step it must not reach")
+
+
+def _fetching(
+    result: FetchedBundle | BundleFetchError, hosts: list[str]
+) -> Callable[[str], FetchedBundle]:
+    def fetch(host: str) -> FetchedBundle:
+        hosts.append(host)
+        if isinstance(result, BundleFetchError):
+            raise result
+        return result
+
+    return fetch
+
+
+def _names(directory: Path) -> list[str]:
+    return sorted(path.name for path in directory.iterdir())
+
+
+def test_logic_needs_a_subcommand() -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(["logic"])
+    assert exc.value.code == 2
+
+
+@pytest.mark.parametrize("path", [(), ("catalogue",), ("snapshot",)])
+def test_every_logic_parser_shows_examples(path: tuple[str, ...]) -> None:
+    parser = _logic_args(*path).command_parser if path else _logic_parser()
+    assert "examples:" in parser.format_help()
+
+
+def test_logic_snapshot_takes_no_username() -> None:
+    parser = _snapshot_args().command_parser
+    assert "--username" not in {s for a in parser._actions for s in a.option_strings}
+    with pytest.raises(SystemExit) as exc:
+        main(["logic", "snapshot", "--username", "x"])
+    assert exc.value.code == 2
+
+
+def test_logic_catalogue_defaults() -> None:
+    a = _catalogue_args()
+    assert (a.host, a.bundle, a.refresh, a.out, a.cache_dir) == (
+        None,
+        None,
+        False,
+        None,
+        None,
+    )
+
+
+# --- logic catalogue -------------------------------------------------------
+
+
+def test_logic_catalogue_reads_a_bundle_file_and_caches_the_catalogue(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache = tmp_path / "cache"
+    out = tmp_path / "c.json"
+    args = _catalogue_args(
+        "--bundle", str(_MINI_PATH), "--cache-dir", str(cache), "--out", str(out)
+    )
+    expected = extract_catalogue(_MINI)
+    assert _logic.run_catalogue(args, {}, fetch=_forbidden) == 0
+    assert load_catalogue(out.read_text(encoding="utf-8")) == expected
+    assert (cache / f"{_MINI_SHA256}.json").is_file()
+
+    out.unlink()
+    monkeypatch.setattr(_logic, "extract_catalogue", _forbidden)
+    assert _logic.run_catalogue(args, {}, fetch=_forbidden) == 0
+    assert load_catalogue(out.read_text(encoding="utf-8")) == expected
+
+    extracted: list[bytes] = []
+
+    def counting(bundle: bytes) -> Catalogue:
+        extracted.append(bundle)
+        return extract_catalogue(bundle)
+
+    monkeypatch.setattr(_logic, "extract_catalogue", counting)
+    refresh = _catalogue_args(
+        "--bundle",
+        str(_MINI_PATH),
+        "--cache-dir",
+        str(cache),
+        "--out",
+        str(out),
+        "--refresh",
+    )
+    assert _logic.run_catalogue(refresh, {}, fetch=_forbidden) == 0
+    assert extracted == [_MINI]
+    assert load_catalogue(out.read_text(encoding="utf-8")) == expected
+
+
+@pytest.mark.parametrize(
+    ("argv", "host"), [((), "env-host"), (("--host", "flag-host"), "flag-host")]
+)
+def test_logic_catalogue_downloads_the_bundle_without_a_bundle_file(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    argv: tuple[str, ...],
+    host: str,
+) -> None:
+    hosts: list[str] = []
+    args = _catalogue_args(*argv, "--cache-dir", str(tmp_path))
+    fetch = _fetching(_FETCHED, hosts)
+    assert _logic.run_catalogue(args, {"AMPIO_HOST": "env-host"}, fetch=fetch) == 0
+    assert hosts == [host]
+    assert load_catalogue(capsys.readouterr().out) == extract_catalogue(_MINI)
+
+
+def test_logic_catalogue_caches_under_the_default_directory(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    args = _catalogue_args("--bundle", str(_MINI_PATH))
+    assert _logic.run_catalogue(args, {"XDG_CACHE_HOME": str(tmp_path)}) == 0
+    entry = tmp_path / "ampio-mqtt" / "catalogue" / f"{_MINI_SHA256}.json"
+    assert entry.is_file()
+    assert load_catalogue(capsys.readouterr().out).bundle_sha256 == _MINI_SHA256
+
+
+def test_logic_catalogue_without_a_bundle_or_a_host_exits_2(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.delenv("AMPIO_HOST", raising=False)
+    with pytest.raises(SystemExit) as exc:
+        main(["logic", "catalogue"])
+    assert exc.value.code == 2
+    assert "missing --bundle" in capsys.readouterr().err
+
+
+def test_logic_catalogue_exits_4_for_an_unreadable_bundle_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    missing = tmp_path / "missing.js"
+    args = _catalogue_args("--bundle", str(missing), "--cache-dir", str(tmp_path))
+    assert _logic.run_catalogue(args, {}, fetch=_forbidden) == EXIT_INPUT
+    err = capsys.readouterr().err
+    assert err.startswith("logic catalogue: cannot read --bundle ")
+    assert err.count("\n") == 1
+
+
+def test_logic_catalogue_exits_4_for_a_corrupt_cache_entry(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    entry = tmp_path / f"{_MINI_SHA256}.json"
+    entry.write_text("not json", encoding="utf-8")
+    argv = ("--bundle", str(_MINI_PATH), "--cache-dir", str(tmp_path))
+    assert _logic.run_catalogue(_catalogue_args(*argv), {}) == EXIT_INPUT
+    err = capsys.readouterr().err
+    assert err.startswith("logic catalogue: ")
+    assert "--refresh" in err
+    assert err.count("\n") == 1
+
+    assert _logic.run_catalogue(_catalogue_args(*argv, "--refresh"), {}) == 0
+    assert cached_catalogue(tmp_path, _MINI_SHA256) == extract_catalogue(_MINI)
+
+
+def test_logic_catalogue_exits_3_for_a_bundle_that_changed_shape(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    changed = tmp_path / "input" / "changed.js"
+    changed.parent.mkdir()
+    changed.write_bytes(_MINI.replace(b'name:"IO_TYPE_NAME"', b""))
+    work = tmp_path / "work"
+    work.mkdir()
+    out = work / "c.json"
+    out.write_text("old\n", encoding="utf-8")
+    args = _catalogue_args(
+        "--bundle", str(changed), "--cache-dir", str(work / "cache"), "--out", str(out)
+    )
+    assert _logic.run_catalogue(args, {}) == EXIT_CATALOGUE
+    assert capsys.readouterr().err.startswith("logic catalogue: ")
+    assert _names(work) == ["c.json"]
+    assert out.read_text(encoding="utf-8") == "old\n"
+
+
+def test_logic_catalogue_exits_1_when_the_download_fails(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    error = BundleFetchError("cannot read http://h/: refused")
+    args = _catalogue_args("--host", "h", "--cache-dir", str(tmp_path))
+    assert _logic.run_catalogue(args, {}, fetch=_fetching(error, [])) == 1
+    assert (
+        capsys.readouterr().err == "logic catalogue: cannot read http://h/: refused\n"
+    )
+
+
+def test_logic_catalogue_warns_and_succeeds_when_the_cache_cannot_be_written(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    not_a_directory = tmp_path / "cache"
+    not_a_directory.write_text("", encoding="utf-8")
+    args = _catalogue_args(
+        "--bundle", str(_MINI_PATH), "--cache-dir", str(not_a_directory), "--refresh"
+    )
+    assert _logic.run_catalogue(args, {}) == 0
+    captured = capsys.readouterr()
+    assert load_catalogue(captured.out) == extract_catalogue(_MINI)
+    assert captured.err.startswith("logic catalogue: cannot cache the catalogue: ")
+    assert captured.err.count("\n") == 1
+
+
+def test_logic_catalogue_refuses_an_unopenable_out_before_any_work(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_logic, "extract_catalogue", _forbidden)
+    out = tmp_path / "missing-dir" / "c.json"
+    args = _catalogue_args(
+        "--host", "h", "--cache-dir", str(tmp_path), "--out", str(out)
+    )
+    with pytest.raises(UsageError, match="--out"):
+        _logic.run_catalogue(args, {}, fetch=_forbidden)
+
+
+def test_logic_catalogue_refuses_an_out_it_cannot_replace(tmp_path: Path) -> None:
+    out = tmp_path / "work" / "c.json"
+    out.mkdir(parents=True)
+    args = _catalogue_args(
+        "--bundle", str(_MINI_PATH), "--cache-dir", str(tmp_path), "--out", str(out)
+    )
+    with pytest.raises(UsageError, match="cannot write --out"):
+        _logic.run_catalogue(args, {})
+    assert _names(out.parent) == ["c.json"]
+    assert out.is_dir()
+
+
+def test_an_interrupted_logic_catalogue_leaves_the_out_file_as_it_was(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def interrupted(_bundle: bytes) -> Catalogue:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(_logic, "extract_catalogue", interrupted)
+    work = tmp_path / "work"
+    work.mkdir()
+    out = work / "c.json"
+    out.write_text("old\n", encoding="utf-8")
+    argv = ["--bundle", str(_MINI_PATH), "--cache-dir", str(tmp_path / "cache")]
+    assert main(["logic", "catalogue", *argv, "--out", str(out)]) == 130
+    assert _names(work) == ["c.json"]
+    assert out.read_text(encoding="utf-8") == "old\n"
+
+
+# --- logic snapshot --------------------------------------------------------
+
+
+class _FakeAdmin:
+    """An admin client stand-in that records each call it receives."""
+
+    def __init__(
+        self,
+        *,
+        complete: bool = True,
+        connect_error: AmpioError | None = None,
+        capture_error: AmpioError | None = None,
+    ) -> None:
+        self.complete = complete
+        self.connect_error = connect_error
+        self.capture_error = capture_error
+        self.calls: list[str] = []
+        self.connections: list[Connection] = []
+
+    def factory(self, conn: Connection) -> AmpioAdminClient:
+        self.connections.append(conn)
+        return cast(AmpioAdminClient, self)
+
+    async def connect(self) -> bool:
+        self.calls.append("connect")
+        if self.connect_error is not None:
+            raise self.connect_error
+        return self.complete
+
+    async def capture_logic(self) -> LogicSnapshot:
+        self.calls.append("capture_logic")
+        if self.capture_error is not None:
+            raise self.capture_error
+        return _CAPTURED
+
+    async def disconnect(self) -> None:
+        self.calls.append("disconnect")
+
+
+async def test_logic_snapshot_writes_an_owner_only_file_with_the_bundle_reference(
+    tmp_path: Path,
+) -> None:
+    out = tmp_path / "snapshot.json"
+    fake = _FakeAdmin()
+    seen: list[list[str]] = []
+
+    def fetch(host: str) -> FetchedBundle:
+        assert host == "h"
+        seen.append(_names(tmp_path))
+        return _FETCHED
+
+    args = _snapshot_args("--out", str(out))
+    assert (
+        await _logic.run_snapshot(
+            args, _ADMIN_CONN, fetch=fetch, client_factory=fake.factory
+        )
+        == 0
+    )
+    ((temp,),) = seen
+    assert temp.startswith(".snapshot.json.")
+    assert temp.endswith(".tmp")
+    assert fake.connections == [_ADMIN_CONN]
+    assert fake.calls == ["connect", "capture_logic", "disconnect"]
+    assert stat.S_IMODE(out.stat().st_mode) == 0o600
+    loaded = load_snapshot(out.read_text(encoding="utf-8"))
+    assert loaded.bundle == _REF
+    assert loaded == dataclasses.replace(_CAPTURED, bundle=_REF)
+    assert _names(tmp_path) == ["snapshot.json"]
+
+
+async def test_logic_snapshot_replaces_a_readable_file_with_an_owner_only_one(
+    tmp_path: Path,
+) -> None:
+    out = tmp_path / "snapshot.json"
+    out.write_text("old\n", encoding="utf-8")
+    out.chmod(0o644)
+    args = _snapshot_args("--out", str(out))
+    fetch = _fetching(_FETCHED, [])
+    code = await _logic.run_snapshot(
+        args, _ADMIN_CONN, fetch=fetch, client_factory=_FakeAdmin().factory
+    )
+    assert code == 0
+    assert stat.S_IMODE(out.stat().st_mode) == 0o600
+    assert load_snapshot(out.read_text(encoding="utf-8")).bundle == _REF
+    assert _names(tmp_path) == ["snapshot.json"]
+
+
+async def test_logic_snapshot_exits_1_when_discovery_does_not_complete(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = tmp_path / "snapshot.json"
+    out.write_text("old\n", encoding="utf-8")
+    fake = _FakeAdmin(complete=False)
+    args = _snapshot_args("--out", str(out))
+    fetch = _fetching(_FETCHED, [])
+    code = await _logic.run_snapshot(
+        args, _ADMIN_CONN, fetch=fetch, client_factory=fake.factory
+    )
+    assert code == 1
+    assert capsys.readouterr().err == (
+        "logic snapshot: discovery did not complete, "
+        "so the catalogue of objects is partial\n"
+    )
+    assert fake.calls == ["connect", "disconnect"]
+    assert out.read_text(encoding="utf-8") == "old\n"
+    assert _names(tmp_path) == ["snapshot.json"]
+
+
+@pytest.mark.parametrize(
+    ("failing", "calls"),
+    [
+        (
+            lambda: _FakeAdmin(connect_error=AmpioAuthError("the broker refused it")),
+            ["connect", "disconnect"],
+        ),
+        (
+            lambda: _FakeAdmin(
+                capture_error=AmpioTimeoutError("the broker refused it")
+            ),
+            ["connect", "capture_logic", "disconnect"],
+        ),
+    ],
+)
+async def test_logic_snapshot_exits_1_when_the_broker_fails(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    failing: Callable[[], _FakeAdmin],
+    calls: list[str],
+) -> None:
+    fake = failing()
+    out = tmp_path / "snapshot.json"
+    out.write_text("old\n", encoding="utf-8")
+    args = _snapshot_args("--out", str(out))
+    fetch = _fetching(_FETCHED, [])
+    code = await _logic.run_snapshot(
+        args, _ADMIN_CONN, fetch=fetch, client_factory=fake.factory
+    )
+    assert code == 1
+    assert capsys.readouterr().err == "logic snapshot: the broker refused it\n"
+    assert fake.calls == calls
+    assert out.read_text(encoding="utf-8") == "old\n"
+    assert _names(tmp_path) == ["snapshot.json"]
+
+
+async def test_logic_snapshot_exits_1_when_the_download_fails(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake = _FakeAdmin()
+    error = BundleFetchError("cannot read http://h/: refused")
+    args = _snapshot_args("--out", str(tmp_path / "snapshot.json"))
+    code = await _logic.run_snapshot(
+        args, _ADMIN_CONN, fetch=_fetching(error, []), client_factory=fake.factory
+    )
+    assert code == 1
+    assert capsys.readouterr().err == "logic snapshot: cannot read http://h/: refused\n"
+    assert fake.connections == []
+    assert _names(tmp_path) == []
+
+
+async def test_logic_snapshot_prints_the_json_without_out(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    code = await _logic.run_snapshot(
+        _snapshot_args(),
+        _ADMIN_CONN,
+        fetch=_fetching(_FETCHED, []),
+        client_factory=_FakeAdmin().factory,
+    )
+    assert code == 0
+    assert load_snapshot(capsys.readouterr().out).bundle == _REF
+
+
+async def test_logic_snapshot_refuses_an_unopenable_out_before_connecting(
+    tmp_path: Path,
+) -> None:
+    args = _snapshot_args("--out", str(tmp_path / "missing-dir" / "snapshot.json"))
+    with pytest.raises(UsageError, match="--out"):
+        await _logic.run_snapshot(
+            args, _ADMIN_CONN, fetch=_forbidden, client_factory=_forbidden
+        )
+
+
+def test_logic_snapshot_main_resolves_the_connection_without_an_account(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[Connection] = []
+
+    async def run(_args: argparse.Namespace, conn: Connection) -> int:
+        seen.append(conn)
+        return 0
+
+    monkeypatch.setattr(_logic, "run_snapshot", run)
+    for name, value in _ENV.items():
+        monkeypatch.setenv(name, value)
+    assert main(["logic", "snapshot", "--host", "flag-host"]) == 0
+    assert seen == [Connection("flag-host", 1884, None, "env-pass")]
+
+
+def test_the_snapshot_client_is_the_admin_client(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    built: list[tuple[str, str | None, int]] = []
+    client = object()
+
+    def admin(host: str, password: str | None, *, port: int) -> object:
+        built.append((host, password, port))
+        return client
+
+    monkeypatch.setattr(_logic, "AmpioAdminClient", admin)
+    assert _logic._admin_client(Connection("h", 1884, None, "pw")) is client
+    assert built == [("h", "pw", 1884)]

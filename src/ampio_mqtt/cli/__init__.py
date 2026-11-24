@@ -10,7 +10,7 @@ import argparse
 from collections.abc import Callable, Sequence
 
 from ampio_mqtt import __version__
-from ampio_mqtt.cli import _probe
+from ampio_mqtt.cli import _logic, _probe
 from ampio_mqtt.cli._common import EXIT_INTERRUPTED, UsageError
 
 
@@ -26,6 +26,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
     _probe.add_parser(commands)
+    _logic.add_parser(commands)
     return parser
 
 

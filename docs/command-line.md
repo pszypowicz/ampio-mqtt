@@ -83,6 +83,76 @@ character or one byte, so the text gives back the exact payload. For example, a
 JSON payload that holds `\"` shows it as `\\"`. Before you parse a payload as
 JSON, undo the escapes. `--max-payload` counts the characters of this text.
 
+## `ampio-mqtt logic`
+
+The `logic` commands read the logic that an installer builds in Ampio Designer.
+`logic catalogue` prints the function catalogue of the Designer web bundle.
+`logic snapshot` captures the logic from the M-SERV.
+
+Each command writes JSON to standard output. To write the JSON to a file, give
+`--out`. Before the command reads a bundle or connects to the broker, it creates
+a temporary file in the directory of that path. If it cannot create the file, it
+stops with exit code `2`. When the command completes, it moves the temporary
+file to the path. The new file has mode `0600`, so only its owner can read and
+write it. If the command fails or you stop it, the command removes the temporary
+file. The file at the path then does not change.
+
+## `ampio-mqtt logic catalogue`
+
+`logic catalogue` prints the function catalogue of a Designer web bundle. The
+command reads the bundle as text and does not run it.
+
+To read the bundle from a file, give `--bundle`. If you do not give `--bundle`,
+the command downloads the bundle from the host that `--host` or `AMPIO_HOST`
+names. The download sends no credentials.
+
+The command keeps each catalogue in a cache. The SHA-256 hash of the bundle
+identifies its cache entry. If the cache has the entry, the command uses it and
+does not extract the catalogue again. To extract the catalogue again and replace
+the entry, give `--refresh`. If the command cannot write the cache, it prints a
+warning on standard error. It then prints the catalogue and completes with exit
+code `0`.
+
+If this release cannot read the bundle, the command stops with exit code `3`. If
+the command cannot use the `--bundle` file or the cache entry, it stops with
+exit code `4`. To replace an entry that the command cannot use, give
+`--refresh`.
+
+The catalogue JSON is an inspection format, and the compatibility rule does not
+apply to it.
+
+| Flag          | Default                                                                      | Meaning                                                                |
+| ------------- | ---------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| `--host`      | `AMPIO_HOST`                                                                 | M-SERV host. The command downloads the bundle from this host.          |
+| `--bundle`    | none                                                                         | Read the bundle from this file. The command then does not download it. |
+| `--refresh`   | off                                                                          | Extract the catalogue again and replace its cache entry.               |
+| `--out`       | none                                                                         | Write the catalogue to this file.                                      |
+| `--cache-dir` | `$XDG_CACHE_HOME/ampio-mqtt/catalogue`, else `~/.cache/ampio-mqtt/catalogue` | Directory of the catalogue cache.                                      |
+
+## `ampio-mqtt logic snapshot`
+
+`logic snapshot` captures the Designer logic from the live M-SERV. It connects
+to the broker as the administrator account. The snapshot holds the replies that
+contain the logic, as the M-SERV sent them, and the objects of the installation.
+
+The command also downloads the web bundle from the same host. The snapshot
+records the file name and the SHA-256 hash of that bundle. The hash identifies
+the catalogue that matches the snapshot.
+
+If the initial discovery does not complete, the command stops with exit code `1`
+and writes no snapshot. A partial discovery gives an incomplete list of objects.
+If the download, the connection or a reply fails, the command also stops with
+exit code `1`.
+
+The snapshot holds the integration secrets verbatim, so keep the file private.
+
+| Flag               | Default                        | Meaning                                                            |
+| ------------------ | ------------------------------ | ------------------------------------------------------------------ |
+| `--host`           | `AMPIO_HOST`                   | Broker host. The command also downloads the bundle from this host. |
+| `--port`           | `AMPIO_PORT`, else port `1883` | Broker port.                                                       |
+| `--password-stdin` | off                            | Read the password from standard input.                             |
+| `--out`            | none                           | Write the snapshot to this file.                                   |
+
 ## Exit codes
 
 | Code  | Meaning                                                                                                                                  |
