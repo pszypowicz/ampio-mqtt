@@ -1,0 +1,271 @@
+"""The no-eval literal reader over a bundle's text."""
+
+from __future__ import annotations
+
+import pytest
+
+from ampio_mqtt.logic._jsread import (
+    MAX_DEPTH,
+    MAX_REFERENCES,
+    BundleText,
+    EnumRef,
+    ReaderError,
+)
+
+_ENUMS = (
+    'var Me=(e=>(e[e.A=0]="A",e[e.B=5]="B",e[e.NEG=-1]="NEG",e))(Me||{}),'
+    'Dk=(e=>(e[e.u8=0]="u8",e[e.bin=1]="bin",e))(Dk||{}),'
+    'Ot=(e=>(e[e.u8=7]="u8",e))(Ot||{}),'
+    'St=(t=>(t.Trg="trg",t.GetVal="getVal",t))(St||{});'
+)
+
+
+def _read(literal: str, prefix: str = _ENUMS) -> object:
+    text = prefix + "const Zz=" + literal + ";"
+    bundle = BundleText(text)
+    value, end = bundle.read_literal(text.index("const Zz=") + len("const Zz="))
+    assert text[end] == ";"
+    return value
+
+
+def test_the_collector_reads_numeric_and_string_enums() -> None:
+    bundle = BundleText(_ENUMS)
+    assert bundle.enums["Me"] == {"A": 0, "B": 5, "NEG": -1}
+    assert bundle.enums["St"] == {"Trg": "trg", "GetVal": "getVal"}
+    assert set(bundle.enums) == {"Me", "Dk", "Ot", "St"}
+
+
+def test_the_collector_skips_a_false_start() -> None:
+    text = "function f(e){return(e=>(e[e.notAnEnum]))(e)}" + _ENUMS
+    assert set(BundleText(text).enums) == {"Me", "Dk", "Ot", "St"}
+
+
+def test_the_collector_refuses_a_reverse_string_that_is_not_the_name() -> None:
+    bundle = BundleText('var Bad=(e=>(e[e.A=0]="B",e))(Bad||{});')
+    assert "Bad" not in bundle.enums
+
+
+def test_the_collector_refuses_two_enums_on_one_variable() -> None:
+    text = 'var Me=(e=>(e[e.A=0]="A",e))(Me||{}),Me=(e=>(e[e.B=1]="B",e))(Me||{});'
+    with pytest.raises(ReaderError):
+        BundleText(text)
+
+
+def test_an_enum_is_found_by_a_member_only_one_enum_has() -> None:
+    bundle = BundleText(_ENUMS)
+    assert bundle.enum_with_member("B") == "Me"
+    with pytest.raises(ReaderError, match="u8"):
+        bundle.enum_with_member("u8")  # Dk and Ot both have it
+    with pytest.raises(ReaderError, match="Missing"):
+        bundle.enum_with_member("Missing")
+
+
+@pytest.mark.parametrize(
+    ("literal", "expected"),
+    [
+        ("{a:1,b:[1,2],c:{}}", {"a": 1, "b": [1, 2], "c": {}}),
+        ('{"0_0":{uuid:"0_0"}}', {"0_0": {"uuid": "0_0"}}),
+        ("{10:{12:3}}", {10: {12: 3}}),
+        ("{$q:1,_x:2}", {"$q": 1, "_x": 2}),
+        ("[!0,!1,void 0]", [True, False, None]),
+        ("[-99,99.9,1e3,.5,2.5e-1,-32768]", [-99, 99.9, 1000, 0.5, 0.25, -32768]),
+        ("[1*48,2+3,9-4,1<<4,8|1,1+2*3,(1+2)*3]", [48, 5, 5, 16, 9, 7, 9]),
+        ("[256|Me.B,256+Me.B,Me.B*2]", [261, 261, 10]),
+        (
+            '["\\u2103","a\\"b","\\\\","\\x41","\\n"]',
+            ["\u2103", 'a"b', "\\", "A", "\n"],
+        ),
+        ('"\u2103"', "\u2103"),
+        ("[ 1 ,\n 2 ]", [1, 2]),
+    ],
+)
+def test_the_reader_reads_the_literal_subset(literal: str, expected: object) -> None:
+    assert _read(literal) == expected
+
+
+def test_an_enum_member_reads_as_a_reference() -> None:
+    assert _read("{t:Dk.u8,o:Ot.u8,n:-Me.B}") == {
+        "t": EnumRef(enum="Dk", member="u8", value=0),
+        "o": EnumRef(enum="Ot", member="u8", value=7),
+        "n": -5,
+    }
+
+
+def test_a_computed_key_takes_the_member_value() -> None:
+    assert _read("{[Me.A]:1,[Me.B]:2}") == {0: 1, 5: 2}
+
+
+def test_a_constant_reference_resolves_once() -> None:
+    prefix = _ENUMS + "const Ref={name:Dk.bin},Two=[Ref,Ref];"
+    assert _read("{x:Ref,y:Two}", prefix) == {
+        "x": {"name": EnumRef("Dk", "bin", 1)},
+        "y": [{"name": EnumRef("Dk", "bin", 1)}] * 2,
+    }
+
+
+def test_the_constant_index_records_every_definition_form() -> None:
+    text = "var a={},b=[1];const c={k:1};let d=[];x=1,e={};"
+    bundle = BundleText(text)
+    for name in "abcde":
+        assert len(bundle.constant_sites(name)) == 1, name
+    assert bundle.constant_sites("x") == ()  # its value is not an object or array
+    start = bundle.constant_sites("c")[0]
+    assert bundle.constant_at(start + 3) == ("c", start)
+    with pytest.raises(ReaderError):
+        bundle.constant_at(0)
+
+
+@pytest.mark.parametrize(
+    ("literal", "prefix", "reason"),
+    [
+        ("{a:f(1)}", _ENUMS, "call"),
+        ("{a:()=>1}", _ENUMS, ""),
+        ("{a:function(){}}", _ENUMS, ""),
+        ("{...a}", _ENUMS, ""),
+        ("{a:`x`}", _ENUMS, ""),
+        ("{a:'x'}", _ENUMS, ""),
+        ("{a:/x/}", _ENUMS, ""),
+        ("{a:true}", _ENUMS, ""),
+        ("{a:null}", _ENUMS, ""),
+        ("{a:0x10}", _ENUMS, ""),
+        ('{a:"\\q"}', _ENUMS, ""),
+        ('{a:"open', _ENUMS, ""),
+        ("{a:1,a:2}", _ENUMS, "repeated"),
+        ("{a:Nope.X}", _ENUMS, "unresolved enum"),
+        ("{a:Me.Nope}", _ENUMS, "unresolved member"),
+        ("{a:St.Trg*2}", _ENUMS, ""),
+        ("{a:1.5|1}", _ENUMS, ""),
+        ("{a:Dup}", _ENUMS + "var Dup={},q=1;const Dup={};", "defined 2 times"),
+        ("{a:Cy1}", _ENUMS + "const Cy1={b:Cy2},Cy2={c:Cy1};", "reference cycle"),
+        ("{a:Missing}", _ENUMS, ""),
+        ("{a:1 /* c */}", _ENUMS, ""),
+    ],
+)
+def test_the_reader_refuses_what_is_not_a_literal(
+    literal: str, prefix: str, reason: str
+) -> None:
+    with pytest.raises(ReaderError, match=reason or None):
+        _read(literal, prefix)
+
+
+def test_the_reader_bounds_nesting() -> None:
+    assert _read("[" * MAX_DEPTH + "]" * MAX_DEPTH) is not None
+    with pytest.raises(ReaderError, match="nesting"):
+        _read("[" * (MAX_DEPTH + 1) + "]" * (MAX_DEPTH + 1))
+
+
+def test_the_reader_bounds_the_reference_chain() -> None:
+    names = [f"C{i}" for i in range(MAX_REFERENCES + 2)]
+    chain = ",".join(
+        f"{name}={{n:{names[i + 1]}}}" for i, name in enumerate(names[:-1])
+    )
+    prefix = _ENUMS + f"const {chain},{names[-1]}={{}};"
+    with pytest.raises(ReaderError, match="reference"):
+        _read(f"{{a:{names[0]}}}", prefix)
+    short = names[: MAX_REFERENCES - 1]
+    chain = ",".join(
+        f"{name}={{n:{short[i + 1]}}}" for i, name in enumerate(short[:-1])
+    )
+    prefix = _ENUMS + f"const {chain},{short[-1]}={{}};"
+    assert _read(f"{{a:{short[0]}}}", prefix) is not None
+
+
+def test_a_reader_error_names_its_offset() -> None:
+    err = ReaderError(42, "unexpected token")
+    assert err.offset == 42
+    assert str(err) == "unexpected token at character 42"
+
+
+def test_the_collector_skips_an_enum_outside_its_grammar() -> None:
+    text = (
+        'var Rep=(e=>(e[e.A=0]="A",e[e.A=1]="A",e))(Rep||{}),'
+        'Big=(e=>(e[e.A=9007199254740992]="A",e))(Big||{}),'
+        'Str=(t=>(t.A="a",t.A="b",t))(Str||{}),'
+        'Mix=(e=>(e[e.A=0]="A",e.B="b",e))(Mix||{}),'
+        'Deg=(t=>(t.C="\\u2103",t))(Deg||{});'
+    )
+    assert BundleText(text).enums == {"Deg": {"C": "\u2103"}}
+
+
+def test_read_constant_gives_one_object_per_constant() -> None:
+    bundle = BundleText(_ENUMS + "const Ref={name:Dk.bin},Two=[Ref,Ref];")
+    two = bundle.read_constant("Two")
+    assert two == [{"name": EnumRef("Dk", "bin", 1)}] * 2
+    assert two[0] is two[1] is bundle.read_constant("Ref")
+    with pytest.raises(ReaderError, match="defined 0 times"):
+        bundle.read_constant("Missing")
+
+
+@pytest.mark.parametrize("warm", [False, True])
+def test_a_constant_read_before_keeps_the_bounds(warm: bool) -> None:
+    deep = "[" * (MAX_DEPTH - 1) + "]" * (MAX_DEPTH - 1)
+    names = [f"C{i}" for i in range(MAX_REFERENCES + 1)]
+    chain = ",".join(
+        f"{name}={{n:{names[i + 1]}}}" for i, name in enumerate(names[:-1])
+    )
+    bundle = BundleText(
+        f"const Deep={deep},Fits=[Deep],Outer=[[Deep]],{chain},{names[-1]}={{}};"
+    )
+    if warm:
+        bundle.read_constant("Deep")
+        bundle.read_constant(names[1])
+    with pytest.raises(ReaderError, match="nesting"):
+        bundle.read_constant("Outer")
+    with pytest.raises(ReaderError, match="reference chain"):
+        bundle.read_constant(names[0])
+    assert bundle.read_constant("Fits")[0] is bundle.read_constant("Deep")
+
+
+@pytest.mark.parametrize(
+    ("literal", "expected"),
+    [
+        ("[1+2*3-4,9- -4,-Me.B*2]", [3, 13, -10]),
+        ("[1<<31,1<<32,-1|0,4294967297|0]", [-2147483648, 1, -1, 1]),
+        ("[(Me.B),Me . B]", [EnumRef("Me", "B", 5)] * 2),
+        ('["\\ud83d\\ude00","\\ud83d"]', ["\U0001f600", "\ud83d"]),
+        ("{default:1,in:Me.B}", {"default": 1, "in": EnumRef("Me", "B", 5)}),
+    ],
+)
+def test_the_reader_follows_javascript_values(literal: str, expected: object) -> None:
+    assert _read(literal) == expected
+
+
+@pytest.mark.parametrize(
+    ("literal", "reason"),
+    [
+        ("[9--4]", "unexpected token '-'"),
+        ("[--4]", "unexpected token '-'"),
+        ("[01]", "leading zero"),
+        ("{a:-St.Trg}", "minus before a string"),
+        ("[!2]", "unexpected token '!'"),
+        ("{a:Me.1}", "unexpected token '1'"),
+        ("{a 1}", "unexpected token '1'"),
+        ("[1,]", "unexpected token ']'"),
+        ("{a:Me.B(1)}", "call of B"),
+        ("{a:this.x}", "unsupported word this"),
+        ("{a:undefined}", "unsupported word undefined"),
+        ("{a:1+Ref}", "unexpected token '}'"),
+        ('{10:1,"10":2}', "repeated key"),
+        ("{9007199254740992:1}", "integer key outside the safe range"),
+        ("[4503599627370496*2]", "outside the safe range"),
+        ("[1e3|1.5]", "not an integer"),
+    ],
+)
+def test_the_reader_refuses_what_javascript_reads_otherwise(
+    literal: str, reason: str
+) -> None:
+    with pytest.raises(ReaderError, match=reason):
+        _read(literal)
+
+
+def test_the_reader_reports_the_text_boundaries() -> None:
+    with pytest.raises(ReaderError, match="unexpected end of text at character 3"):
+        BundleText("[1,").read_literal(0)
+    with pytest.raises(ReaderError, match="offset outside the text"):
+        BundleText("[]").read_literal(-1)
+
+
+def test_an_ambiguous_member_names_the_second_enum() -> None:
+    with pytest.raises(ReaderError) as caught:
+        BundleText(_ENUMS).enum_with_member("u8")
+    assert caught.value.offset == _ENUMS.index("(e=>(e[e.u8=7]")
