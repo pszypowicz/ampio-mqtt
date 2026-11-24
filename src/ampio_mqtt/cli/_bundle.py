@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
 import re
 import urllib.error
 import urllib.request
@@ -11,7 +12,8 @@ from dataclasses import dataclass
 FETCH_TIMEOUT = 30.0
 MAX_BUNDLE_BYTES = 64 * 1024 * 1024
 _MAX_PAGE_BYTES = 1024 * 1024
-_ASSET = re.compile(r"/assets/index-[A-Za-z0-9_-]+\.js")
+_ASSET = re.compile(r"/assets/index-[A-Za-z0-9_-]+\.js(?![A-Za-z0-9_.-])")
+_MAX_NAMED_BUNDLES = 3
 
 
 class BundleFetchError(Exception):
@@ -34,8 +36,12 @@ def fetch_bundle(
     if not paths:
         raise BundleFetchError(f"the page at http://{host}/ names no Designer bundle")
     if len(paths) > 1:
+        shown = ", ".join(paths[:_MAX_NAMED_BUNDLES])
+        if len(paths) > _MAX_NAMED_BUNDLES:
+            shown += ", ..."
         raise BundleFetchError(
-            f"the page at http://{host}/ names more than one bundle: {', '.join(paths)}"
+            f"the page at http://{host}/ names more than one bundle, "
+            f"{len(paths)} in all: {shown}"
         )
     data = _get(f"http://{host}{paths[0]}", timeout, max_bytes + 1)
     if len(data) > max_bytes:
@@ -50,8 +56,14 @@ def fetch_bundle(
 def _get(url: str, timeout: float, limit: int) -> bytes:
     try:
         with urllib.request.urlopen(url, timeout=timeout) as response:
-            return bytes(response.read(limit))
+            length = response.headers.get("Content-Length")
+            data = bytes(response.read(limit))
     except urllib.error.HTTPError as err:
         raise BundleFetchError(f"{url} answered HTTP {err.code}") from None
-    except (urllib.error.URLError, OSError) as err:
+    except (urllib.error.URLError, OSError, http.client.HTTPException) as err:
         raise BundleFetchError(f"cannot read {url}: {err}") from None
+    # http.client returns a short read without an error when the peer closes
+    # before Content-Length bytes arrive, so compare against the declared size.
+    if length is not None and len(data) < min(int(length), limit):
+        raise BundleFetchError(f"{url} ended after {len(data)} of {length} bytes")
+    return data
