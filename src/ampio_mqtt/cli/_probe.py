@@ -70,7 +70,7 @@ def add_parser(commands: argparse._SubParsersAction[argparse.ArgumentParser]) ->
         formatter_class=argparse.RawDescriptionHelpFormatter,
         allow_abbrev=False,
     )
-    add_connection_arguments(parser)
+    add_connection_arguments(parser, username=True)
     parser.add_argument("--topic", default="#", help="Topic filter (default '#')")
     parser.add_argument(
         "--qos",
@@ -119,7 +119,9 @@ def add_parser(commands: argparse._SubParsersAction[argparse.ArgumentParser]) ->
 
 def main(args: argparse.Namespace) -> int:
     """Resolve the connection and run the probe."""
-    return asyncio.run(run(args, connection(args, sys.stdin, os.environ)))
+    return asyncio.run(
+        run(args, connection(args, sys.stdin, os.environ, username=True))
+    )
 
 
 # A payload decoded with surrogateescape carries each byte that is not UTF-8

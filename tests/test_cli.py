@@ -16,7 +16,15 @@ from conftest import FakeBroker, Message
 
 from ampio_mqtt import __version__
 from ampio_mqtt.cli import _probe, build_parser, main
-from ampio_mqtt.cli._common import Connection, UsageError, connection
+from ampio_mqtt.cli._common import (
+    EXIT_CATALOGUE,
+    EXIT_CODES,
+    EXIT_INPUT,
+    Connection,
+    UsageError,
+    add_connection_arguments,
+    connection,
+)
 
 _ENV = {
     "AMPIO_HOST": "env-host",
@@ -56,8 +64,32 @@ def test_a_command_is_required() -> None:
 # --- connection settings ---------------------------------------------------
 
 
+def test_a_command_without_an_account_setting_reads_no_username() -> None:
+    parser = argparse.ArgumentParser()
+    add_connection_arguments(parser, username=False)
+    assert "--username" not in {s for a in parser._actions for s in a.option_strings}
+    args = parser.parse_args(["--host", "h"])
+    env = {**_ENV, "AMPIO_USERNAME": "user"}
+    conn = connection(args, io.StringIO(), env, username=False)
+    assert conn.username is None
+
+
+def test_a_command_with_an_account_setting_reads_it() -> None:
+    parser = argparse.ArgumentParser()
+    add_connection_arguments(parser, username=True)
+    args = parser.parse_args(["--host", "h"])
+    env = {**_ENV, "AMPIO_USERNAME": "user"}
+    conn = connection(args, io.StringIO(), env, username=True)
+    assert conn.username == "user"
+
+
+def test_the_exit_codes_cover_the_catalogue_and_input_failures() -> None:
+    assert (EXIT_CATALOGUE, EXIT_INPUT) == (3, 4)
+    assert EXIT_CODES == (0, 1, 2, 3, 4, 130)
+
+
 def test_connection_reads_the_environment() -> None:
-    conn = connection(_probe_args(), io.StringIO(), _ENV)
+    conn = connection(_probe_args(), io.StringIO(), _ENV, username=True)
     assert conn == Connection("env-host", 1884, "env-user", "env-pass")
 
 
@@ -65,59 +97,81 @@ def test_flags_win_over_the_environment() -> None:
     args = _probe_args(
         "--host", "flag-host", "--port", "1999", "--username", "flag-user"
     )
-    assert connection(args, io.StringIO(), _ENV) == Connection(
+    assert connection(args, io.StringIO(), _ENV, username=True) == Connection(
         "flag-host", 1999, "flag-user", "env-pass"
     )
 
 
 def test_the_port_defaults_to_1883() -> None:
-    assert connection(_probe_args("--host", "h"), io.StringIO(), {}).port == 1883
+    assert (
+        connection(_probe_args("--host", "h"), io.StringIO(), {}, username=True).port
+        == 1883
+    )
 
 
 def test_no_password_anywhere_reads_none() -> None:
-    assert connection(_probe_args("--host", "h"), io.StringIO(), {}).password is None
+    assert (
+        connection(
+            _probe_args("--host", "h"), io.StringIO(), {}, username=True
+        ).password
+        is None
+    )
 
 
 def test_password_stdin_reads_the_first_line() -> None:
     args = _probe_args("--host", "h", "--password-stdin")
-    conn = connection(args, io.StringIO("s3cret\nnext\n"), {"AMPIO_PASSWORD": "env"})
+    conn = connection(
+        args, io.StringIO("s3cret\nnext\n"), {"AMPIO_PASSWORD": "env"}, username=True
+    )
     assert conn.password == "s3cret"
 
 
 def test_a_missing_host_is_a_usage_error() -> None:
     with pytest.raises(UsageError, match="--host"):
-        connection(_probe_args(), io.StringIO(), {})
+        connection(_probe_args(), io.StringIO(), {}, username=True)
 
 
 def test_a_non_numeric_port_in_the_environment_is_a_usage_error() -> None:
     with pytest.raises(UsageError, match="AMPIO_PORT"):
-        connection(_probe_args("--host", "h"), io.StringIO(), {"AMPIO_PORT": "x"})
+        connection(
+            _probe_args("--host", "h"),
+            io.StringIO(),
+            {"AMPIO_PORT": "x"},
+            username=True,
+        )
 
 
 def test_password_stdin_without_a_line_is_a_usage_error() -> None:
     args = _probe_args("--host", "h", "--password-stdin")
     with pytest.raises(UsageError, match="password"):
-        connection(args, io.StringIO(""), {})
+        connection(args, io.StringIO(""), {}, username=True)
 
 
 def test_an_empty_host_flag_wins_over_the_environment() -> None:
     with pytest.raises(UsageError, match="--host"):
-        connection(_probe_args("--host", ""), io.StringIO(), _ENV)
+        connection(_probe_args("--host", ""), io.StringIO(), _ENV, username=True)
 
 
 def test_an_empty_username_flag_wins_over_the_environment() -> None:
     args = _probe_args("--username", "")
-    assert connection(args, io.StringIO(), _ENV).username == ""
+    assert connection(args, io.StringIO(), _ENV, username=True).username == ""
 
 
 def test_a_port_flag_outside_the_range_is_a_usage_error() -> None:
     with pytest.raises(UsageError, match="--port"):
-        connection(_probe_args("--host", "h", "--port", "0"), io.StringIO(), {})
+        connection(
+            _probe_args("--host", "h", "--port", "0"), io.StringIO(), {}, username=True
+        )
 
 
 def test_an_environment_port_outside_the_range_is_a_usage_error() -> None:
     with pytest.raises(UsageError, match="AMPIO_PORT"):
-        connection(_probe_args("--host", "h"), io.StringIO(), {"AMPIO_PORT": "70000"})
+        connection(
+            _probe_args("--host", "h"),
+            io.StringIO(),
+            {"AMPIO_PORT": "70000"},
+            username=True,
+        )
 
 
 # --- probe -----------------------------------------------------------------

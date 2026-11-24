@@ -20,8 +20,9 @@ A consumer that only runs the command line can pin a floor, for example
 
 ## Credentials
 
-Each command that connects to the broker reads the same settings. A flag wins
-over its environment variable.
+A command that connects to the broker reads these settings. Its own table lists
+the flags it takes. The `logic` commands connect as the administrator account,
+so they take no account setting. A flag wins over its environment variable.
 
 | Setting  | Flag               | Environment                    |
 | -------- | ------------------ | ------------------------------ |
@@ -84,9 +85,11 @@ JSON, undo the escapes. `--max-payload` counts the characters of this text.
 
 ## Exit codes
 
-| Code  | Meaning                                                                               |
-| ----- | ------------------------------------------------------------------------------------- |
-| `0`   | The command completed.                                                                |
-| `1`   | The broker refused or dropped the connection, or another error stopped the command.   |
-| `2`   | A flag, a setting or a topic is missing or wrong, or an output file cannot be opened. |
-| `130` | Ctrl-C or another interrupt stopped the command.                                      |
+| Code  | Meaning                                                                                                                                  |
+| ----- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `0`   | The command completed.                                                                                                                   |
+| `1`   | The broker or the M-SERV refused, dropped or did not answer a connection, a request or a download, or another error stopped the command. |
+| `2`   | A flag, a setting or a topic is missing or wrong, or an output file cannot be opened.                                                    |
+| `3`   | The Designer bundle changed shape, so this release cannot read its catalogue. A later release can read it.                               |
+| `4`   | An input file cannot be used. It is unreadable, its format is unknown, or no catalogue matches it.                                       |
+| `130` | Ctrl-C or another interrupt stopped the command.                                                                                         |

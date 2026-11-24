@@ -12,6 +12,7 @@ PORT_ENV = "AMPIO_PORT"
 USERNAME_ENV = "AMPIO_USERNAME"
 PASSWORD_ENV = "AMPIO_PASSWORD"
 DEFAULT_PORT = 1883
+CACHE_ENV = "XDG_CACHE_HOME"
 
 # The flag each environment variable stands in for. The Credentials table in
 # docs/command-line.md lists the same pairs, and a test pins the two to each
@@ -22,6 +23,10 @@ ENVIRONMENT: Mapping[str, str] = {
     "--username": USERNAME_ENV,
 }
 
+# The flags whose default is computed from an environment variable. The doc
+# page names the variable in the flag's default cell.
+COMPUTED_DEFAULTS: Mapping[str, str] = {"--cache-dir": CACHE_ENV}
+
 EXIT_OK = 0
 # The broker refused or dropped the connection, or another error stopped the
 # command.
@@ -29,9 +34,20 @@ EXIT_CONNECTION = 1
 # A flag, a setting or a topic is missing or wrong, or an output file cannot be
 # opened. argparse exits with this code on a usage error, and so does UsageError.
 EXIT_USAGE = 2
+# The bundle changed shape, so the catalogue cannot be read.
+EXIT_CATALOGUE = 3
+# An input file cannot be used.
+EXIT_INPUT = 4
 # Ctrl-C or another interrupt stopped the command.
 EXIT_INTERRUPTED = 130
-EXIT_CODES = (EXIT_OK, EXIT_CONNECTION, EXIT_USAGE, EXIT_INTERRUPTED)
+EXIT_CODES = (
+    EXIT_OK,
+    EXIT_CONNECTION,
+    EXIT_USAGE,
+    EXIT_CATALOGUE,
+    EXIT_INPUT,
+    EXIT_INTERRUPTED,
+)
 
 
 class UsageError(Exception):
@@ -48,15 +64,20 @@ class Connection:
     password: str | None
 
 
-def add_connection_arguments(parser: argparse.ArgumentParser) -> None:
-    """The broker flags. Each one falls back to its environment variable."""
+def add_connection_arguments(
+    parser: argparse.ArgumentParser, *, username: bool
+) -> None:
+    """The broker flags, with `--username` only when `username` is True."""
     parser.add_argument("--host", help=f"Broker host (default: ${HOST_ENV})")
     parser.add_argument(
         "--port",
         type=int,
         help=f"Broker port (default: ${PORT_ENV}, else {DEFAULT_PORT})",
     )
-    parser.add_argument("--username", help=f"Account name (default: ${USERNAME_ENV})")
+    if username:
+        parser.add_argument(
+            "--username", help=f"Account name (default: ${USERNAME_ENV})"
+        )
     parser.add_argument(
         "--password-stdin",
         action="store_true",
@@ -66,9 +87,15 @@ def add_connection_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def connection(
-    args: argparse.Namespace, stdin: TextIO, environ: Mapping[str, str]
+    args: argparse.Namespace,
+    stdin: TextIO,
+    environ: Mapping[str, str],
+    *,
+    username: bool,
 ) -> Connection:
     """The settings from the flags, else the environment, else the defaults.
+
+    The account name is read only when `username` is True.
 
     A flag given with an empty value still wins over its variable.
     """
@@ -85,8 +112,12 @@ def connection(
             raise UsageError("--password-stdin read no password from stdin")
     else:
         password = environ.get(PASSWORD_ENV)
-    username = args.username if args.username is not None else environ.get(USERNAME_ENV)
-    return Connection(host=host, port=port, username=username, password=password)
+    account: str | None = None
+    if username:
+        account = (
+            args.username if args.username is not None else environ.get(USERNAME_ENV)
+        )
+    return Connection(host=host, port=port, username=account, password=password)
 
 
 def _env_port(environ: Mapping[str, str]) -> int:

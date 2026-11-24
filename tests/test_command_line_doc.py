@@ -10,6 +10,8 @@ import pytest
 
 from ampio_mqtt.cli import build_parser
 from ampio_mqtt.cli._common import (
+    CACHE_ENV,
+    COMPUTED_DEFAULTS,
     DEFAULT_PORT,
     ENVIRONMENT,
     EXIT_CODES,
@@ -75,6 +77,8 @@ def _heading(path: tuple[str, ...]) -> str:
 
 
 def _expected_default(action: argparse.Action) -> str:
+    if action.required:
+        return "required"
     if isinstance(action, argparse._VersionAction):
         return "off"
     if isinstance(action, argparse._StoreTrueAction):
@@ -95,9 +99,15 @@ def _check(heading: str, parser: argparse.ArgumentParser) -> None:
     for names, action in flags.items():
         cell = documented[names]
         env = next((ENVIRONMENT[n] for n in names if n in ENVIRONMENT), None)
+        computed = next(
+            (COMPUTED_DEFAULTS[n] for n in names if n in COMPUTED_DEFAULTS), None
+        )
         if env is not None:
             assert action.default is None, names
             assert f"`{env}`" in cell, names
+        elif computed is not None:
+            assert action.default is None, names
+            assert f"${computed}" in cell and "`$" not in cell, names
         else:
             assert cell == _expected_default(action), names
 
@@ -237,6 +247,17 @@ def test_the_check_fails_on_an_undocumented_nested_command() -> None:
 
 def test_the_check_fails_on_a_removed_flag() -> None:
     bare = argparse.ArgumentParser()
-    add_connection_arguments(bare)
+    add_connection_arguments(bare, username=True)
     with pytest.raises(AssertionError):
         _check(_PROBE, bare)
+
+
+def test_a_required_flag_renders_as_required() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--must", required=True)
+    assert _expected_default(_flags(parser)[("--must",)]) == "required"
+
+
+def test_computed_defaults_and_environment_share_no_flag() -> None:
+    assert not set(COMPUTED_DEFAULTS) & set(ENVIRONMENT)
+    assert COMPUTED_DEFAULTS == {"--cache-dir": CACHE_ENV}
