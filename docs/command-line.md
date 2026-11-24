@@ -21,8 +21,9 @@ A consumer that only runs the command line can pin a floor, for example
 ## Credentials
 
 A command that connects to the broker reads these settings. Its own table lists
-the flags it takes. The `logic` commands connect as the administrator account,
-so they take no account setting. A flag wins over its environment variable.
+the flags it takes. `logic snapshot` connects as the administrator account, so
+it takes no account setting. `logic catalogue` does not connect to the broker.
+It reads only the host. A flag wins over its environment variable.
 
 | Setting  | Flag               | Environment                    |
 | -------- | ------------------ | ------------------------------ |
@@ -86,20 +87,22 @@ JSON, undo the escapes. `--max-payload` counts the characters of this text.
 ## `ampio-mqtt logic`
 
 The `logic` commands read the logic that an installer builds in Ampio Designer.
-`logic catalogue` prints the function catalogue of the Designer web bundle.
+`logic catalogue` writes the function catalogue of the Designer web bundle.
 `logic snapshot` captures the logic from the M-SERV.
 
-Each command writes JSON to standard output. To write the JSON to a file, give
-`--out`. Before the command reads a bundle or connects to the broker, it creates
-a temporary file in the directory of that path. If it cannot create the file, it
-stops with exit code `2`. When the command completes, it moves the temporary
-file to the path. The new file has mode `0600`, so only its owner can read and
-write it. If the command fails or you stop it, the command removes the temporary
-file. The file at the path then does not change.
+Each command writes JSON to standard output as UTF-8. To write the JSON to a
+file, give `--out`. Before the command reads a bundle or connects to the broker,
+it creates a temporary file in the directory of that path. If the path is empty
+or names a directory, or the command cannot create the file, it stops with exit
+code `2`. If it cannot write the file or move it to the path, it also stops with
+exit code `2`. When the command completes, it moves the temporary file to the
+path. The new file has mode `0600`, so only its owner can read and write it. If
+the command fails or Ctrl-C stops it, the command removes the temporary file.
+The file at the path then does not change.
 
 ## `ampio-mqtt logic catalogue`
 
-`logic catalogue` prints the function catalogue of a Designer web bundle. The
+`logic catalogue` writes the function catalogue of a Designer web bundle. The
 command reads the bundle as text and does not run it.
 
 To read the bundle from a file, give `--bundle`. If you do not give `--bundle`,
@@ -110,13 +113,13 @@ The command keeps each catalogue in a cache. The SHA-256 hash of the bundle
 identifies its cache entry. If the cache has the entry, the command uses it and
 does not extract the catalogue again. To extract the catalogue again and replace
 the entry, give `--refresh`. If the command cannot write the cache, it prints a
-warning on standard error. It then prints the catalogue and completes with exit
+warning on standard error. It then writes the catalogue and completes with exit
 code `0`.
 
-If this release cannot read the bundle, the command stops with exit code `3`. If
-the command cannot use the `--bundle` file or the cache entry, it stops with
-exit code `4`. To replace an entry that the command cannot use, give
-`--refresh`.
+If this release cannot extract the catalogue from the bundle, the command stops
+with exit code `3`. If the command cannot use the `--bundle` file or the cache
+entry, it stops with exit code `4`. To replace an entry that the command cannot
+use, give `--refresh`.
 
 The catalogue JSON is an inspection format, and the compatibility rule does not
 apply to it.

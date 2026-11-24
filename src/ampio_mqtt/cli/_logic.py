@@ -1,8 +1,9 @@
 """ampio-mqtt logic: Designer's function catalogue and the logic snapshot.
 
-``logic catalogue`` prints the function catalogue of a Designer web bundle,
+``logic catalogue`` writes the function catalogue of a Designer web bundle,
 and ``logic snapshot`` captures the Designer logic from the live M-SERV. Both
-print JSON on stdout, or replace the ``--out`` file whole when they complete.
+write JSON to stdout as UTF-8, or replace the ``--out`` file whole when they
+complete.
 """
 
 from __future__ import annotations
@@ -36,6 +37,7 @@ from ampio_mqtt.logic import (
     BundleRef,
     Catalogue,
     CatalogueError,
+    LogicSnapshot,
     cached_catalogue,
     default_cache_dir,
     dump_catalogue,
@@ -90,8 +92,8 @@ def _add_catalogue(
 ) -> None:
     parser = commands.add_parser(
         "catalogue",
-        help="Print Designer's function catalogue for a web bundle",
-        description="Print Designer's function catalogue for a web bundle, read "
+        help="Write Designer's function catalogue for a web bundle",
+        description="Write Designer's function catalogue for a web bundle, read "
         "from a file\nor downloaded from the M-SERV. The catalogue of each bundle "
         "is cached under\nthe bundle's sha256.",
         epilog=_CATALOGUE_EXAMPLES,
@@ -155,9 +157,7 @@ def catalogue_main(args: argparse.Namespace) -> int:
 
 def snapshot_main(args: argparse.Namespace) -> int:
     """Resolve the connection and run ``logic snapshot``."""
-    return asyncio.run(
-        run_snapshot(args, connection(args, sys.stdin, os.environ, username=False))
-    )
+    return run_snapshot(args, connection(args, sys.stdin, os.environ, username=False))
 
 
 def _failed(command: str, message: str, code: int) -> int:
@@ -167,7 +167,8 @@ def _failed(command: str, message: str, code: int) -> int:
 
 
 def _to_stdout(text: str) -> None:
-    sys.stdout.write(text)
+    """Write ``text`` to stdout as UTF-8 bytes, whatever the locale's encoding."""
+    sys.stdout.buffer.write(text.encode("utf-8"))
 
 
 @contextlib.contextmanager
@@ -175,8 +176,9 @@ def _output(path: str | None) -> Iterator[Callable[[str], None]]:
     """A writer for the command's text: stdout, or ``path`` replaced whole.
 
     For a path, an owner-only temporary file is created next to it on entry,
-    so a path that cannot be written fails before any other work. The writer
-    fills it as UTF-8 and moves it over ``path``. When the writer does not
+    so a path that cannot be written fails before any other work. An empty
+    path, or one that names a directory, fails on entry too. The writer fills
+    the file as UTF-8 and moves it over ``path``. When the writer does not
     complete, the temporary file is removed and ``path`` stays as it was.
     Each failure to open or write the file raises :class:`UsageError`.
     """
@@ -184,6 +186,8 @@ def _output(path: str | None) -> Iterator[Callable[[str], None]]:
         yield _to_stdout
         return
     target = Path(path)
+    if not path or target.is_dir():
+        raise UsageError(f"--out must name a file, got {path!r}")
     try:
         fd, temp = tempfile.mkstemp(
             dir=target.parent, prefix=f".{target.name}.", suffix=".tmp"
@@ -279,33 +283,49 @@ def _admin_client(conn: Connection) -> AmpioAdminClient:
     return AmpioAdminClient(conn.host, conn.password, port=conn.port)
 
 
-async def run_snapshot(
+async def _capture(
+    conn: Connection, client_factory: Callable[[Connection], AmpioAdminClient]
+) -> LogicSnapshot | None:
+    """The captured logic, or None when the initial discovery did not complete.
+
+    The client disconnects in every path. An :class:`AmpioError` propagates.
+    """
+    client = client_factory(conn)
+    try:
+        if not await client.connect():
+            return None
+        return await client.capture_logic()
+    finally:
+        await client.disconnect()
+
+
+def run_snapshot(
     args: argparse.Namespace,
     conn: Connection,
     *,
     fetch: Callable[[str], FetchedBundle] = fetch_bundle,
     client_factory: Callable[[Connection], AmpioAdminClient] = _admin_client,
 ) -> int:
-    """Capture one snapshot. ``fetch`` and ``client_factory`` are the test seams."""
+    """Capture one snapshot. ``fetch`` and ``client_factory`` are the test seams.
+
+    The download runs in the calling thread outside the event loop, so a
+    Ctrl-C stops it at once.
+    """
     with _output(args.out) as write:
         try:
             fetched = fetch(conn.host)
         except BundleFetchError as err:
             return _failed(_SNAPSHOT, str(err), EXIT_CONNECTION)
-        client = client_factory(conn)
         try:
-            if not await client.connect():
-                return _failed(
-                    _SNAPSHOT,
-                    "discovery did not complete, so the catalogue of objects "
-                    "is partial",
-                    EXIT_CONNECTION,
-                )
-            snapshot = await client.capture_logic()
+            snapshot = asyncio.run(_capture(conn, client_factory))
         except AmpioError as err:
             return _failed(_SNAPSHOT, str(err), EXIT_CONNECTION)
-        finally:
-            await client.disconnect()
+        if snapshot is None:
+            return _failed(
+                _SNAPSHOT,
+                "discovery did not complete, so the catalogue of objects is partial",
+                EXIT_CONNECTION,
+            )
         bundle = BundleRef(asset=fetched.asset, sha256=fetched.sha256)
         write(dump_snapshot(dataclasses.replace(snapshot, bundle=bundle)))
     return EXIT_OK

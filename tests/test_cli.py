@@ -5,10 +5,13 @@ from __future__ import annotations
 import argparse
 import asyncio
 import dataclasses
+import functools
 import hashlib
 import io
 import math
+import signal
 import stat
+import sys
 from collections.abc import Callable
 from datetime import UTC, datetime
 from importlib.metadata import entry_points
@@ -735,7 +738,9 @@ def test_logic_catalogue_exits_3_for_a_bundle_that_changed_shape(
         "--bundle", str(changed), "--cache-dir", str(work / "cache"), "--out", str(out)
     )
     assert _logic.run_catalogue(args, {}) == EXIT_CATALOGUE
-    assert capsys.readouterr().err.startswith("logic catalogue: ")
+    err = capsys.readouterr().err
+    assert err.startswith("logic catalogue: ")
+    assert err.count("\n") == 1
     assert _names(work) == ["c.json"]
     assert out.read_text(encoding="utf-8") == "old\n"
 
@@ -779,15 +784,37 @@ def test_logic_catalogue_refuses_an_unopenable_out_before_any_work(
 
 
 def test_logic_catalogue_refuses_an_out_it_cannot_replace(tmp_path: Path) -> None:
-    out = tmp_path / "work" / "c.json"
-    out.mkdir(parents=True)
+    work = tmp_path / "work"
+    work.mkdir()
+    out = work / "c.json"
+
+    def fetch(_host: str) -> FetchedBundle:
+        out.mkdir()
+        return _FETCHED
+
     args = _catalogue_args(
-        "--bundle", str(_MINI_PATH), "--cache-dir", str(tmp_path), "--out", str(out)
+        "--host", "h", "--cache-dir", str(tmp_path / "cache"), "--out", str(out)
     )
     with pytest.raises(UsageError, match="cannot write --out"):
-        _logic.run_catalogue(args, {})
-    assert _names(out.parent) == ["c.json"]
+        _logic.run_catalogue(args, {}, fetch=fetch)
+    assert _names(work) == ["c.json"]
     assert out.is_dir()
+
+
+_NO_FILE: list[Callable[[Path], str]] = [lambda _tmp: "", lambda tmp: str(tmp)]
+
+
+@pytest.mark.parametrize("out", _NO_FILE, ids=["empty", "directory"])
+def test_logic_catalogue_refuses_an_out_that_names_no_file_before_any_work(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, out: Callable[[Path], str]
+) -> None:
+    monkeypatch.setattr(_logic, "extract_catalogue", _forbidden)
+    args = _catalogue_args(
+        "--host", "h", "--cache-dir", str(tmp_path / "cache"), "--out", out(tmp_path)
+    )
+    with pytest.raises(UsageError, match="--out must name a file"):
+        _logic.run_catalogue(args, {}, fetch=_forbidden)
+    assert _names(tmp_path) == []
 
 
 def test_an_interrupted_logic_catalogue_leaves_the_out_file_as_it_was(
@@ -846,7 +873,7 @@ class _FakeAdmin:
         self.calls.append("disconnect")
 
 
-async def test_logic_snapshot_writes_an_owner_only_file_with_the_bundle_reference(
+def test_logic_snapshot_writes_an_owner_only_file_with_the_bundle_reference(
     tmp_path: Path,
 ) -> None:
     out = tmp_path / "snapshot.json"
@@ -860,9 +887,7 @@ async def test_logic_snapshot_writes_an_owner_only_file_with_the_bundle_referenc
 
     args = _snapshot_args("--out", str(out))
     assert (
-        await _logic.run_snapshot(
-            args, _ADMIN_CONN, fetch=fetch, client_factory=fake.factory
-        )
+        _logic.run_snapshot(args, _ADMIN_CONN, fetch=fetch, client_factory=fake.factory)
         == 0
     )
     ((temp,),) = seen
@@ -877,7 +902,7 @@ async def test_logic_snapshot_writes_an_owner_only_file_with_the_bundle_referenc
     assert _names(tmp_path) == ["snapshot.json"]
 
 
-async def test_logic_snapshot_replaces_a_readable_file_with_an_owner_only_one(
+def test_logic_snapshot_replaces_a_readable_file_with_an_owner_only_one(
     tmp_path: Path,
 ) -> None:
     out = tmp_path / "snapshot.json"
@@ -885,7 +910,7 @@ async def test_logic_snapshot_replaces_a_readable_file_with_an_owner_only_one(
     out.chmod(0o644)
     args = _snapshot_args("--out", str(out))
     fetch = _fetching(_FETCHED, [])
-    code = await _logic.run_snapshot(
+    code = _logic.run_snapshot(
         args, _ADMIN_CONN, fetch=fetch, client_factory=_FakeAdmin().factory
     )
     assert code == 0
@@ -894,7 +919,7 @@ async def test_logic_snapshot_replaces_a_readable_file_with_an_owner_only_one(
     assert _names(tmp_path) == ["snapshot.json"]
 
 
-async def test_logic_snapshot_exits_1_when_discovery_does_not_complete(
+def test_logic_snapshot_exits_1_when_discovery_does_not_complete(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     out = tmp_path / "snapshot.json"
@@ -902,7 +927,7 @@ async def test_logic_snapshot_exits_1_when_discovery_does_not_complete(
     fake = _FakeAdmin(complete=False)
     args = _snapshot_args("--out", str(out))
     fetch = _fetching(_FETCHED, [])
-    code = await _logic.run_snapshot(
+    code = _logic.run_snapshot(
         args, _ADMIN_CONN, fetch=fetch, client_factory=fake.factory
     )
     assert code == 1
@@ -930,7 +955,7 @@ async def test_logic_snapshot_exits_1_when_discovery_does_not_complete(
         ),
     ],
 )
-async def test_logic_snapshot_exits_1_when_the_broker_fails(
+def test_logic_snapshot_exits_1_when_the_broker_fails(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     failing: Callable[[], _FakeAdmin],
@@ -941,7 +966,7 @@ async def test_logic_snapshot_exits_1_when_the_broker_fails(
     out.write_text("old\n", encoding="utf-8")
     args = _snapshot_args("--out", str(out))
     fetch = _fetching(_FETCHED, [])
-    code = await _logic.run_snapshot(
+    code = _logic.run_snapshot(
         args, _ADMIN_CONN, fetch=fetch, client_factory=fake.factory
     )
     assert code == 1
@@ -951,13 +976,13 @@ async def test_logic_snapshot_exits_1_when_the_broker_fails(
     assert _names(tmp_path) == ["snapshot.json"]
 
 
-async def test_logic_snapshot_exits_1_when_the_download_fails(
+def test_logic_snapshot_exits_1_when_the_download_fails(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     fake = _FakeAdmin()
     error = BundleFetchError("cannot read http://h/: refused")
     args = _snapshot_args("--out", str(tmp_path / "snapshot.json"))
-    code = await _logic.run_snapshot(
+    code = _logic.run_snapshot(
         args, _ADMIN_CONN, fetch=_fetching(error, []), client_factory=fake.factory
     )
     assert code == 1
@@ -966,10 +991,10 @@ async def test_logic_snapshot_exits_1_when_the_download_fails(
     assert _names(tmp_path) == []
 
 
-async def test_logic_snapshot_prints_the_json_without_out(
+def test_logic_snapshot_prints_the_json_without_out(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    code = await _logic.run_snapshot(
+    code = _logic.run_snapshot(
         _snapshot_args(),
         _ADMIN_CONN,
         fetch=_fetching(_FETCHED, []),
@@ -979,12 +1004,12 @@ async def test_logic_snapshot_prints_the_json_without_out(
     assert load_snapshot(capsys.readouterr().out).bundle == _REF
 
 
-async def test_logic_snapshot_refuses_an_unopenable_out_before_connecting(
+def test_logic_snapshot_refuses_an_unopenable_out_before_connecting(
     tmp_path: Path,
 ) -> None:
     args = _snapshot_args("--out", str(tmp_path / "missing-dir" / "snapshot.json"))
     with pytest.raises(UsageError, match="--out"):
-        await _logic.run_snapshot(
+        _logic.run_snapshot(
             args, _ADMIN_CONN, fetch=_forbidden, client_factory=_forbidden
         )
 
@@ -994,7 +1019,7 @@ def test_logic_snapshot_main_resolves_the_connection_without_an_account(
 ) -> None:
     seen: list[Connection] = []
 
-    async def run(_args: argparse.Namespace, conn: Connection) -> int:
+    def run(_args: argparse.Namespace, conn: Connection) -> int:
         seen.append(conn)
         return 0
 
@@ -1018,3 +1043,56 @@ def test_the_snapshot_client_is_the_admin_client(
     monkeypatch.setattr(_logic, "AmpioAdminClient", admin)
     assert _logic._admin_client(Connection("h", 1884, None, "pw")) is client
     assert built == [("h", "pw", 1884)]
+
+
+@pytest.mark.parametrize("out", _NO_FILE, ids=["empty", "directory"])
+def test_logic_snapshot_refuses_an_out_that_names_no_file_before_connecting(
+    tmp_path: Path, out: Callable[[Path], str]
+) -> None:
+    args = _snapshot_args("--out", out(tmp_path))
+    with pytest.raises(UsageError, match="--out must name a file"):
+        _logic.run_snapshot(
+            args, _ADMIN_CONN, fetch=_forbidden, client_factory=_forbidden
+        )
+    assert _names(tmp_path) == []
+
+
+def test_an_interrupted_snapshot_download_exits_130_before_any_client(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def interrupted(_host: str) -> FetchedBundle:
+        signal.raise_signal(signal.SIGINT)
+        pytest.fail("the interrupt did not stop the download")
+
+    fake = _FakeAdmin()
+    monkeypatch.setattr(
+        _logic,
+        "run_snapshot",
+        functools.partial(
+            _logic.run_snapshot, fetch=interrupted, client_factory=fake.factory
+        ),
+    )
+    for name in _ENV:
+        monkeypatch.delenv(name, raising=False)
+    out = tmp_path / "snapshot.json"
+    out.write_text("old\n", encoding="utf-8")
+    assert main(["logic", "snapshot", "--host", "h", "--out", str(out)]) == 130
+    assert fake.connections == []
+    assert _names(tmp_path) == ["snapshot.json"]
+    assert out.read_text(encoding="utf-8") == "old\n"
+
+
+def test_logic_snapshot_writes_utf8_bytes_to_stdout_under_an_ascii_locale(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    raw = io.BytesIO()
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(raw, encoding="ascii"))
+    code = _logic.run_snapshot(
+        _snapshot_args(),
+        _ADMIN_CONN,
+        fetch=_fetching(_FETCHED, []),
+        client_factory=_FakeAdmin().factory,
+    )
+    assert code == 0
+    assert "\u0141azienka".encode() in raw.getvalue()
+    assert load_snapshot(raw.getvalue().decode("utf-8")).objects == _CAPTURED.objects
