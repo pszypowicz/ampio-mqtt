@@ -1,9 +1,26 @@
 """Read-only decoding of the logic an installer builds in Ampio Designer.
 
 The package is pure and synchronous. The admin client captures the
-:class:`LogicSnapshot` it reads.
+:class:`LogicSnapshot` it reads. :func:`extract_catalogue` reads Designer's
+function catalogue from the M-SERV web bundle.
 """
 
+from ._catalogue import (
+    CATALOGUE_SCHEMA,
+    EXTRACTOR,
+    ActionFallback,
+    ActionId,
+    BroadcastLayout,
+    Catalogue,
+    CatalogueError,
+    FunctionEntry,
+    SpecialFunction,
+    SubFunction,
+    TableLayout,
+    dump_catalogue,
+    load_catalogue,
+)
+from ._extract import extract_catalogue
 from ._snapshot import (
     SNAPSHOT_FORMAT,
     BundleRef,
@@ -15,11 +32,25 @@ from ._snapshot import (
 )
 
 __all__ = [
+    "CATALOGUE_SCHEMA",
+    "EXTRACTOR",
     "SNAPSHOT_FORMAT",
+    "ActionFallback",
+    "ActionId",
+    "BroadcastLayout",
     "BundleRef",
+    "Catalogue",
+    "CatalogueError",
+    "FunctionEntry",
     "LogicSnapshot",
     "SnapshotError",
     "SnapshotObject",
+    "SpecialFunction",
+    "SubFunction",
+    "TableLayout",
+    "dump_catalogue",
     "dump_snapshot",
+    "extract_catalogue",
+    "load_catalogue",
     "load_snapshot",
 ]

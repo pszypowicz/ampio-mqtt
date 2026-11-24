@@ -1,0 +1,469 @@
+"""Designer's function catalogue, extracted from the M-SERV web bundle.
+
+The extraction reads the bundle as text through the literal reader and never
+executes it. Each part of the catalogue is found by an anchor, so a bundle
+whose shape has changed fails with a message that names the part and the
+anchor.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+from collections.abc import Callable, Container, Mapping
+from dataclasses import dataclass
+from typing import Any
+
+from ._catalogue import (
+    ENUM_NAMES,
+    ActionFallback,
+    ActionId,
+    BroadcastLayout,
+    Catalogue,
+    CatalogueError,
+    FunctionEntry,
+    SpecialFunction,
+    SubFunction,
+    TableLayout,
+)
+from ._jsread import BundleText, EnumRef, ReaderError
+
+_SHOWN = 40  # characters of a quoted bundle value that a message keeps
+
+_VERSION = re.compile(
+    r'const ([A-Za-z_$][\w$]*)="(\d+\.\d+\.\d+)",[A-Za-z_$][\w$]*=\{version:\1\}',
+    re.ASCII,
+)
+
+_KINDS: Mapping[type, str] = {
+    str: "a string",
+    int: "an integer",
+    bool: "a boolean",
+    dict: "an object",
+    list: "an array",
+    EnumRef: "an enum member",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class _Section:
+    """A part of the bundle, as messages name it, and the anchor that finds it."""
+
+    words: str
+    anchor: str  # an enum member, literal text, or a regular expression
+    regex: bool = False
+
+    def error(self, reason: str) -> CatalogueError:
+        return CatalogueError(f"{self.words} (anchor {self.anchor!r}): {reason}")
+
+
+_SPECIAL_FUNCTION_ENUM = _Section("the special-function enum", "IO_TYPE_NONE")
+_ACTION_ID_ENUM = _Section("the action-id enum", "OUT_BIN_00")
+_ACTION_TYPE_ENUM = _Section("the action-type enum", "U8EnumP25")
+_BROADCAST_TABLE_ENUM = _Section("the broadcast-table enum", "ROLLER_BLOCK_6A")
+
+_SPECIAL_FUNCTIONS = _Section("the special-function table", 'name:"IO_TYPE_NAME"')
+_BROADCAST_TABLES = _Section(
+    "the broadcast-table map", r"\d+:\{broadcasts:\{\d+:\{sfId:", regex=True
+)
+_ACTION_IDS = _Section("the action-id map", r"\d+:\{action:\{\d+:\{sfId:", regex=True)
+_FUNCTIONS = _Section("the function table", '"0_version":{uuid:"0_version"')
+
+
+def extract_catalogue(bundle: bytes) -> Catalogue:
+    """Read Designer's function catalogue from the bytes of its web bundle.
+
+    Raises :class:`CatalogueError` when the bundle is not UTF-8 text, or when
+    a part of the catalogue is missing or has a shape the extraction does not
+    read. The message names the part and the anchor that finds it.
+    """
+    try:
+        text = bundle.decode("utf-8")
+    except UnicodeDecodeError as err:
+        raise CatalogueError("the bundle is not UTF-8 text") from err
+    try:
+        source = BundleText(text)
+    except ReaderError as err:
+        raise CatalogueError(f"the bundle's enums are not readable: {err}") from err
+    extraction = _Extraction(source, text)
+    special_functions = extraction.special_functions()
+    broadcast_tables = extraction.broadcast_tables()
+    data_type = _one_enum("dataType", "data-type", extraction.data_types)
+    trigger_type = _one_enum("sfTrgType", "trigger-type", extraction.trigger_types)
+    action_fallback = _action_fallback(special_functions)
+    action_ids = extraction.action_ids()
+    functions = extraction.functions()
+    variables = (
+        extraction.special_function,
+        extraction.action_id,
+        extraction.broadcast_table,
+        extraction.action_type,
+        data_type,
+        trigger_type,
+    )
+    return Catalogue(
+        bundle_sha256=hashlib.sha256(bundle).hexdigest(),
+        designer_version=_designer_version(text),
+        special_functions=special_functions,
+        broadcast_tables=broadcast_tables,
+        fixed_broadcasts=_broadcast_set(special_functions, lambda sf: sf.fixed),
+        generic_broadcasts=_broadcast_set(special_functions, lambda sf: sf.generic),
+        action_ids=action_ids,
+        action_fallback=action_fallback,
+        functions=functions,
+        enums={
+            name: extraction.int_members(variable)
+            for name, variable in zip(ENUM_NAMES, variables, strict=True)
+        },
+    )
+
+
+def _shown(value: object) -> str:
+    """``repr(value)`` for a message: at most 40 characters, then "..."."""
+    text = repr(value)
+    return text if len(text) <= _SHOWN else text[:_SHOWN] + "..."
+
+
+def _typed[T](section: _Section, value: object, kind: type[T], what: str) -> T:
+    # A JavaScript boolean reads as a Python bool, which is an int.
+    if isinstance(value, kind) and (kind is bool or not isinstance(value, bool)):
+        return value
+    raise section.error(f"{what} is not {_KINDS[kind]}")
+
+
+def _keyed(
+    section: _Section,
+    entries: Mapping[Any, Any],
+    what: str,
+    keys: Container[object] | None = None,
+    meaning: str = "an integer",
+) -> list[tuple[int, Any]]:
+    """The entries of an int-keyed object, by ascending key.
+
+    Raises when a key is not an int, or not in ``keys`` when it is given.
+    """
+    for key in entries:
+        if not isinstance(key, int) or (keys is not None and key not in keys):
+            raise section.error(f"the key {_shown(key)} of {what} is not {meaning}")
+    return sorted(entries.items())
+
+
+class _Fields:
+    """The fields of one object in a section, read with refusals that name both."""
+
+    def __init__(self, section: _Section, value: object, what: str) -> None:
+        self.section = section
+        self.what = what
+        self._fields: dict[Any, Any] = _typed(section, value, dict, what)
+
+    def error(self, reason: str) -> CatalogueError:
+        return self.section.error(f"{self.what} {reason}")
+
+    def get(self, key: str) -> Any:
+        """The field ``key``, or None when it is absent."""
+        return self._fields.get(key)
+
+    def optional[T](self, key: str, kind: type[T]) -> T | None:
+        """The field ``key`` of type ``kind``, or None when it is absent."""
+        value = self._fields.get(key)
+        if value is None:
+            return None
+        return _typed(self.section, value, kind, f"the field {key} of {self.what}")
+
+    def required[T](self, key: str, kind: type[T]) -> T:
+        """The field ``key`` of type ``kind``."""
+        value = self.optional(key, kind)
+        if value is None:
+            raise self.error(f"has no field {key}")
+        return value
+
+    def items[T](self, key: str, kind: type[T]) -> tuple[T, ...]:
+        """The array ``key``, each item of type ``kind``."""
+        what = f"an item of the field {key} of {self.what}"
+        return tuple(
+            _typed(self.section, item, kind, what) for item in self.required(key, list)
+        )
+
+    def keyed(self, key: str, *, required: bool = False) -> list[tuple[int, Any]]:
+        """The int-keyed object ``key`` by ascending key, empty when it is absent."""
+        entries = self.required(key, dict) if required else self.optional(key, dict)
+        if entries is None:
+            return []
+        return _keyed(self.section, entries, f"the field {key} of {self.what}")
+
+    def of_enum(self, key: str, ref: EnumRef, enum: str) -> EnumRef:
+        """``ref``, the value of the field ``key``, when it names a member of ``enum``."""
+        if ref.enum != enum:
+            raise self.error(f"names the enum {_shown(ref.enum)} in the field {key}")
+        return ref
+
+
+class _Extraction:
+    """One bundle's anchoring enums, its sections, and the enums they reference."""
+
+    def __init__(self, source: BundleText, text: str) -> None:
+        self._source = source
+        self._text = text
+        self.special_function = self._enum(_SPECIAL_FUNCTION_ENUM)
+        self.action_id = self._enum(_ACTION_ID_ENUM)
+        self.action_type = self._enum(_ACTION_TYPE_ENUM)
+        self.broadcast_table = self._enum(_BROADCAST_TABLE_ENUM)
+        # The enum variable of each dataType and sfTrgType reference read.
+        self.data_types: set[str] = set()
+        self.trigger_types: set[str] = set()
+
+    def int_members(self, variable: str) -> dict[str, int]:
+        """The members of an enum that have an int value, in source order."""
+        members = self._source.enums[variable]
+        return {
+            name: value for name, value in members.items() if isinstance(value, int)
+        }
+
+    def _enum(self, section: _Section) -> str:
+        try:
+            return self._source.enum_with_member(section.anchor)
+        except ReaderError as err:
+            raise section.error(str(err)) from err
+
+    def _section(self, section: _Section) -> Any:
+        """The value of the constant that holds the anchor of ``section``.
+
+        Every match of a regular-expression anchor must lie inside that
+        constant. A literal anchor is found at its first occurrence.
+        """
+        if section.regex:
+            found = re.finditer(section.anchor, self._text, re.ASCII)
+            spans = [match.span() for match in found]
+        else:
+            at = self._text.find(section.anchor)
+            spans = [(at, at + len(section.anchor))] if at >= 0 else []
+        if not spans:
+            raise section.error("the bundle does not hold the anchor")
+        try:
+            name, start = self._source.constant_at(spans[0][0])
+            value = self._source.read_constant(name)
+            end = self._source.read_literal(start)[1]
+        except ReaderError as err:
+            raise section.error(str(err)) from err
+        for at, stop in spans:
+            if stop > end:
+                raise section.error(
+                    f"the anchor at character {at} lies outside the constant "
+                    f"{_shown(name)}"
+                )
+        return value
+
+    def special_functions(self) -> dict[int, SpecialFunction]:
+        section = _SPECIAL_FUNCTIONS
+        table = _typed(section, self._section(section), dict, "the table")
+        ids = set(self.int_members(self.special_function).values())
+        return {
+            sf_id: self._special_function(sf_id, value)
+            for sf_id, value in _keyed(
+                section, table, "the table", ids, "a special-function id"
+            )
+        }
+
+    def _special_function(self, sf_id: int, value: object) -> SpecialFunction:
+        section = _SPECIAL_FUNCTIONS
+        unnamed = _Fields(section, value, f"the special function {sf_id}")
+        name = unnamed.required("name", str)
+        fields = _Fields(section, value, f"the special function {_shown(name)}")
+        return SpecialFunction(
+            name=name,
+            rw=_member_name(fields.optional("rw", EnumRef)),
+            visual_type=_member_name(fields.optional("visualType", EnumRef)),
+            trigger_type=self._trigger_type(fields),
+            action_type=self._action_type(fields),
+            action_dst_raw=fields.optional("actionDstRaw", int),
+            fixed=fields.optional("fixedBroadcast", bool) or False,
+            generic=fields.optional("genericBroadcast", bool) or False,
+            broadcasts=self._broadcasts(fields),
+            sub_functions={
+                sub_id: self._sub_function(
+                    sub, f"the sub-function {sub_id} of {fields.what}"
+                )
+                for sub_id, sub in fields.keyed("subSf")
+            },
+        )
+
+    def _sub_function(self, value: object, what: str) -> SubFunction:
+        fields = _Fields(_SPECIAL_FUNCTIONS, value, what)
+        return SubFunction(
+            name=fields.optional("name", str),
+            action_type=self._action_type(fields),
+            trigger_type=self._trigger_type(fields),
+            broadcasts=self._broadcasts(fields),
+        )
+
+    def _broadcasts(self, fields: _Fields) -> dict[int, BroadcastLayout]:
+        layouts: dict[int, BroadcastLayout] = {}
+        for br_type, value in fields.keyed("broadcasts"):
+            layout = _Fields(
+                fields.section, value, f"the broadcast {br_type} of {fields.what}"
+            )
+            layouts[br_type] = BroadcastLayout(
+                io_offset=layout.required("ioOffset", int),
+                io_count=layout.required("ioCount", int),
+                data_type=self._data_type(layout),
+                start_byte=layout.optional("startByte", int),
+            )
+        return layouts
+
+    def _data_type(self, fields: _Fields) -> str:
+        ref = fields.required("dataType", EnumRef)
+        self.data_types.add(ref.enum)
+        return ref.member
+
+    def _trigger_type(self, fields: _Fields) -> str | None:
+        ref = fields.optional("sfTrgType", EnumRef)
+        if ref is None:
+            return None
+        self.trigger_types.add(ref.enum)
+        return ref.member
+
+    def _action_type(self, fields: _Fields) -> str | None:
+        """The member name of the field actionType, from the action-type enum."""
+        ref = fields.optional("actionType", EnumRef)
+        if ref is None:
+            return None
+        return fields.of_enum("actionType", ref, self.action_type).member
+
+    def _sf_id(self, fields: _Fields) -> int:
+        """The value of the field sfId, from the special-function enum."""
+        ref = fields.required("sfId", EnumRef)
+        value = fields.of_enum("sfId", ref, self.special_function).value
+        return _typed(fields.section, value, int, f"the field sfId of {fields.what}")
+
+    def broadcast_tables(self) -> dict[int, dict[int, TableLayout]]:
+        section = _BROADCAST_TABLES
+        tables = _typed(section, self._section(section), dict, "the map")
+        result: dict[int, dict[int, TableLayout]] = {}
+        for table_id, value in _keyed(section, tables, "the map"):
+            fields = _Fields(section, value, f"the broadcast table {table_id}")
+            layouts: dict[int, TableLayout] = {}
+            for br_type, entry in fields.keyed("broadcasts", required=True):
+                layout = _Fields(
+                    section, entry, f"the broadcast {br_type} of {fields.what}"
+                )
+                layouts[br_type] = TableLayout(
+                    sf_id=self._sf_id(layout),
+                    sub_sf_id=layout.required("subSfId", int),
+                    io_offset=layout.required("ioOffset", int),
+                    io_count=layout.required("ioCount", int),
+                    data_type=self._data_type(layout),
+                )
+            result[table_id] = layouts
+        return result
+
+    def action_ids(self) -> dict[int, ActionId]:
+        section = _ACTION_IDS
+        ids = _typed(section, self._section(section), dict, "the map")
+        # A value names its last member, as the reverse mapping of a compiled
+        # enum does.
+        names = {
+            value: name for name, value in self.int_members(self.action_id).items()
+        }
+        result: dict[int, ActionId] = {}
+        for action_id, value in _keyed(section, ids, "the map", names, "an action id"):
+            fields = _Fields(section, value, f"the action id {action_id}")
+            actions = fields.keyed("action", required=True)
+            if len(actions) != 1:
+                raise fields.error(
+                    f"holds {len(actions)} raw destinations where one is expected"
+                )
+            ((raw_dst, entry),) = actions
+            target = _Fields(
+                section, entry, f"the raw destination {raw_dst} of {fields.what}"
+            )
+            action_type = target.required("actionType", EnumRef)
+            result[action_id] = ActionId(
+                name=names[action_id],
+                raw_dst=raw_dst,
+                sf_id=self._sf_id(target),
+                action_type=target.of_enum(
+                    "actionType", action_type, self.action_type
+                ).member,
+            )
+        return result
+
+    def functions(self) -> dict[str, FunctionEntry]:
+        section = _FUNCTIONS
+        table = _typed(section, self._section(section), dict, "the table")
+        result: dict[str, FunctionEntry] = {}
+        for key, value in table.items():
+            fields = _Fields(section, value, f"the function {_shown(key)}")
+            uuid = fields.required("uuid", str)
+            if uuid != key:
+                raise fields.error(f"has the uuid {_shown(uuid)}")
+            kind = fields.get("type")
+            if isinstance(kind, EnumRef) and kind.enum == self.action_type:
+                kind = kind.value
+            result[uuid] = FunctionEntry(
+                type=_typed(section, kind, int, f"the field type of {fields.what}"),
+                func=fields.required("func", int),
+                f_no=fields.items("fNo", int),
+                fun_name=fields.required("funName", str),
+                sub_names=fields.items("subName", str),
+            )
+        return result
+
+
+def _member_name(ref: EnumRef | None) -> str | None:
+    return None if ref is None else ref.member
+
+
+def _one_enum(field: str, words: str, found: set[str]) -> str:
+    """The one enum variable that every ``field`` reference uses."""
+    if len(found) != 1:
+        names = ", ".join(sorted(found)) or "none"
+        raise _SPECIAL_FUNCTIONS.error(
+            f"the {field} references must name one {words} enum, and they name {names}"
+        )
+    (variable,) = found
+    return variable
+
+
+def _broadcast_set(
+    special_functions: Mapping[int, SpecialFunction],
+    chosen: Callable[[SpecialFunction], bool],
+) -> dict[int, TableLayout]:
+    """The top-level broadcasts of the chosen special functions, by type.
+
+    The special functions and their broadcasts are walked in ascending order,
+    and a later special function overwrites an earlier one on a type.
+    """
+    found: dict[int, TableLayout] = {}
+    for sf_id, sf in special_functions.items():
+        if not chosen(sf):
+            continue
+        for br_type, layout in sf.broadcasts.items():
+            found[br_type] = TableLayout(
+                sf_id, 0, layout.io_offset, layout.io_count, layout.data_type
+            )
+    return dict(sorted(found.items()))
+
+
+def _action_fallback(
+    special_functions: Mapping[int, SpecialFunction],
+) -> dict[int, ActionFallback]:
+    """The special function of each raw action destination, by destination."""
+    fallback: dict[int, ActionFallback] = {}
+    for sf_id, sf in special_functions.items():
+        destination, action_type = sf.action_dst_raw, sf.action_type
+        if destination is None or action_type is None:
+            continue
+        if destination in fallback:
+            owner = special_functions[fallback[destination].sf_id].name
+            raise _SPECIAL_FUNCTIONS.error(
+                f"the special functions {_shown(owner)} and {_shown(sf.name)} "
+                f"share the action destination {destination}"
+            )
+        fallback[destination] = ActionFallback(sf_id, action_type)
+    return dict(sorted(fallback.items()))
+
+
+def _designer_version(text: str) -> str | None:
+    """The Designer version string, when the bundle defines exactly one."""
+    found = _VERSION.findall(text)
+    return found[0][1] if len(found) == 1 else None

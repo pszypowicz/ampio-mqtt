@@ -1,0 +1,417 @@
+"""Catalogue extraction from a bundle, its refusals, and its JSON form."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from ampio_mqtt import AmpioError
+from ampio_mqtt.logic import (
+    CATALOGUE_SCHEMA,
+    EXTRACTOR,
+    ActionFallback,
+    ActionId,
+    BroadcastLayout,
+    Catalogue,
+    CatalogueError,
+    FunctionEntry,
+    SpecialFunction,
+    SubFunction,
+    TableLayout,
+    dump_catalogue,
+    extract_catalogue,
+    load_catalogue,
+)
+
+_MINI = (Path(__file__).parent / "data" / "mini_bundle.js").read_bytes()
+
+
+def _sf(name: str, **fields: Any) -> SpecialFunction:
+    base: dict[str, Any] = {
+        "rw": None,
+        "visual_type": None,
+        "trigger_type": None,
+        "action_type": None,
+        "action_dst_raw": None,
+        "fixed": False,
+        "generic": False,
+        "broadcasts": {},
+        "sub_functions": {},
+    }
+    base.update(fields)
+    return SpecialFunction(name=name, **base)
+
+
+_EXPECTED = Catalogue(
+    bundle_sha256=hashlib.sha256(_MINI).hexdigest(),
+    designer_version="1.1.99",
+    special_functions={
+        0: _sf("IO_TYPE_NAME"),
+        1: _sf(
+            "OUT_BIN",
+            rw="rw",
+            trigger_type="binInOut",
+            action_type="bin",
+            action_dst_raw=257,
+            generic=True,
+            broadcasts={
+                12: BroadcastLayout(0, 6, "bin"),
+                14: BroadcastLayout(6, 6, "bin"),
+            },
+            sub_functions={
+                2: SubFunction(
+                    name="OUT_STATE",
+                    action_type="BinSimple",
+                    trigger_type=None,
+                    broadcasts={13: BroadcastLayout(0, 6, "bin", 1)},
+                )
+            },
+        ),
+        5: _sf(
+            "ROLLER",
+            rw="rw",
+            trigger_type="rolTrg",
+            action_type="rol",
+            action_dst_raw=16,
+            broadcasts={5: BroadcastLayout(0, 6, "u8")},
+        ),
+        7: _sf(
+            "MRT",
+            action_dst_raw=48,
+            fixed=True,
+            broadcasts={
+                200: BroadcastLayout(48, 2, "u8"),
+                201: BroadcastLayout(0, 2, "u8"),
+            },
+        ),
+        9: _sf(
+            "EXTRA",
+            rw="r",
+            trigger_type="binInOut",
+            broadcasts={40: BroadcastLayout(16, 4, "u8")},
+        ),
+    },
+    broadcast_tables={
+        10: {12: TableLayout(5, 0, 0, 6, "u8")},
+        13: {12: TableLayout(1, 0, 0, 6, "u8"), 13: TableLayout(1, 2, 6, 6, "bin")},
+    },
+    fixed_broadcasts={
+        200: TableLayout(7, 0, 48, 2, "u8"),
+        201: TableLayout(7, 0, 0, 2, "u8"),
+    },
+    generic_broadcasts={
+        12: TableLayout(1, 0, 0, 6, "bin"),
+        14: TableLayout(1, 0, 6, 6, "bin"),
+    },
+    action_ids={
+        1: ActionId("OUT_BIN_00", 0, 1, "bin"),
+        4: ActionId("MROL_00", 16, 5, "rol"),
+        10: ActionId("DALI", 112, 9, "u8"),
+    },
+    action_fallback={16: ActionFallback(5, "rol"), 257: ActionFallback(1, "bin")},
+    functions={
+        "0_version": FunctionEntry(0, 0, (), "VERSION", ()),
+        "0_0": FunctionEntry(
+            0, 0, (0, 1, 2, 3), "SIMPLE", ("OFF", "ON", "TOGGLE", "REWRITE")
+        ),
+        "2_12": FunctionEntry(2, 0, (1000,), "EVENT", ("RUN",)),
+        "5_0": FunctionEntry(5, 0, (0, 1), "ROLLER", ("UP", "DOWN", "STOP")),
+    },
+    enums={
+        "special_function": {
+            "IO_TYPE_NONE": 0,
+            "OUT_BIN": 1,
+            "ROLLER": 5,
+            "MRT": 7,
+            "EXTRA": 9,
+            "SPARE": 11,
+        },
+        "action_id": {"NONE": 0, "OUT_BIN_00": 1, "MROL_00": 4, "DALI": 10},
+        "broadcast_table": {
+            "NONE": 0,
+            "IN_BIN": 1,
+            "ROLLER_BLOCK_6A": 10,
+            "OC_TABLE": 13,
+        },
+        "action_type": {
+            "bin": 0,
+            "u8": 1,
+            "event": 2,
+            "rol": 5,
+            "BinSimple": 20,
+            "U8EnumP25": 63,
+        },
+        "data_type": {"u8": 0, "bin": 1, "rolBin": 2},
+        "trigger_type": {"undefined": -1, "binInOut": 4, "rolTrg": 6},
+    },
+)
+
+
+def test_a_catalogue_error_is_a_library_error() -> None:
+    assert issubclass(CatalogueError, AmpioError)
+
+
+def test_the_mini_bundle_extracts_the_expected_catalogue() -> None:
+    catalogue = extract_catalogue(_MINI)
+    for field in Catalogue.__dataclass_fields__:
+        assert getattr(catalogue, field) == getattr(_EXPECTED, field), field
+
+
+def test_the_mappings_keep_the_documented_order() -> None:
+    catalogue = extract_catalogue(_MINI)
+    assert list(catalogue.fixed_broadcasts) == [200, 201]
+    assert list(catalogue.special_functions) == [0, 1, 5, 7, 9]
+    assert list(catalogue.special_functions[7].broadcasts) == [200, 201]
+    assert list(catalogue.action_ids) == [1, 4, 10]
+    assert list(catalogue.functions) == ["0_version", "0_0", "2_12", "5_0"]
+    assert list(catalogue.enums["special_function"]) == [
+        "IO_TYPE_NONE",
+        "OUT_BIN",
+        "ROLLER",
+        "MRT",
+        "EXTRA",
+        "SPARE",
+    ]
+
+
+def _broken(old: str, new: str, count: int = 1) -> bytes:
+    text = _MINI.decode("utf-8")
+    assert old in text, old
+    return text.replace(old, new, count).encode("utf-8")
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "words", "anchor"),
+    [
+        (
+            'name:"IO_TYPE_NAME"',
+            'name:"NONE_NAME"',
+            "special-function table",
+            'name:"IO_TYPE_NAME"',
+        ),
+        ("OUT_BIN_00", "OUT_BIN_X", "action-id", "OUT_BIN_00"),
+        ("U8EnumP25", "U8Enum", "action-type", "U8EnumP25"),
+        ("ROLLER_BLOCK_6A", "ROLLER_BLOCK", "broadcast-table", "ROLLER_BLOCK_6A"),
+        ("{broadcasts:{", "{layouts:{", "broadcast-table map", "broadcasts"),
+        ("{action:{", "{actions:{", "action-id map", "action"),
+        (
+            '"0_version":{uuid:"0_version"',
+            '"0_v":{uuid:"0_v"',
+            "function table",
+            "0_version",
+        ),
+    ],
+)
+def test_a_missing_anchor_names_its_section(
+    old: str, new: str, words: str, anchor: str
+) -> None:
+    # Every occurrence goes, so no match of the anchor is left.
+    with pytest.raises(CatalogueError) as caught:
+        extract_catalogue(_broken(old, new, -1))
+    assert words in str(caught.value)
+    assert anchor in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "words", "anchor"),
+    [
+        ('name:"ROLLER"', 'name:f("ROLLER")', "special-function table", "IO_TYPE_NAME"),
+        ("rw:Rw.r,", "rw:Rw.missing,", "special-function table", "IO_TYPE_NAME"),
+        ("fixedBroadcast:!0", "fixedBroadcast:5", "MRT", "IO_TYPE_NAME"),
+        ("10:{broadcasts:{", "10:{layouts:{", "broadcast-table map", "broadcasts"),
+        ("1:{action:{", "1:{actions:{", "action-id map", "action"),
+        (
+            "{0:{sfId:Me.OUT_BIN,actionType:At.bin}}",
+            "{0:{sfId:Me.OUT_BIN,actionType:At.bin},1:{sfId:Me.OUT_BIN,actionType:At.bin}}",
+            "action-id map",
+            "action",
+        ),
+        ("actionDstRaw:16,", "actionDstRaw:257,", "destination", "IO_TYPE_NAME"),
+        ('"5_0":{uuid:"5_0"', '"5_0":{uuid:"5_1"', "function table", "0_version"),
+        (
+            "dataType:Dk.u8}}};\nconst Cv",
+            "dataType:Ot.u8}}};\nconst Cv",
+            "data-type",
+            "IO_TYPE_NAME",
+        ),
+    ],
+)
+def test_a_broken_section_names_itself_and_its_anchor(
+    old: str, new: str, words: str, anchor: str
+) -> None:
+    with pytest.raises(CatalogueError) as caught:
+        extract_catalogue(_broken(old, new))
+    assert words in str(caught.value)
+    assert anchor in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "words", "place"),
+    [
+        ("var At=", 'var Me=(e=>(e[e.X=0]="X",e))(Me||{});var At=', "enums", "Me"),
+        (
+            "[Me.EXTRA]:Ex",
+            '[Me.EXTRA]:Ex,99:{name:"NINE"}',
+            "special-function table",
+            "key 99",
+        ),
+        ("4:{action:{16:", "5:{action:{16:", "action-id map", "key 5"),
+        (
+            "actionType:At.rol,actionDstRaw:16",
+            "actionType:Dk.u8,actionDstRaw:16",
+            "special-function table",
+            "'ROLLER'",
+        ),
+        (
+            "sfId:Me.ROLLER,subSfId:0",
+            "sfId:At.rol,subSfId:0",
+            "broadcast-table map",
+            "broadcast table 10",
+        ),
+        (
+            "sfTrgType:Tg.rolTrg",
+            "sfTrgType:Rw.r",
+            "special-function table",
+            "trigger-type",
+        ),
+        ("type:At.rol", "type:Dk.u8", "function table", "'5_0'"),
+        (
+            "const $F=",
+            "const Zz={1:{action:{2:{sfId:Me.ROLLER,actionType:At.rol}}}};const $F=",
+            "action-id map",
+            "outside",
+        ),
+    ],
+)
+def test_a_refused_value_names_its_section_and_place(
+    old: str, new: str, words: str, place: str
+) -> None:
+    with pytest.raises(CatalogueError) as caught:
+        extract_catalogue(_broken(old, new))
+    assert words in str(caught.value)
+    assert place in str(caught.value)
+
+
+def test_a_message_quotes_at_most_40_characters_of_a_bundle_value() -> None:
+    long_name = "M" * 100
+    with pytest.raises(CatalogueError) as caught:
+        extract_catalogue(
+            _broken(
+                'name:"MRT",fixedBroadcast:!0', f'name:"{long_name}",fixedBroadcast:5'
+            )
+        )
+    assert f"'{'M' * 39}..." in str(caught.value)
+    assert long_name not in str(caught.value)
+
+
+def test_a_bundle_that_is_not_utf8_is_refused() -> None:
+    with pytest.raises(CatalogueError, match="UTF-8"):
+        extract_catalogue(b"\xff\xfe" + _MINI)
+
+
+def test_a_bundle_without_a_version_records_none() -> None:
+    catalogue = extract_catalogue(_broken('const Cv="1.1.99"', 'const Cv="x"'))
+    assert catalogue.designer_version is None
+
+
+def test_a_bundle_with_two_versions_records_none() -> None:
+    second = 'const Cv="1.1.99",Vs={version:Cv};const Cw="1.1.98",Vt={version:Cw};'
+    catalogue = extract_catalogue(_broken('const Cv="1.1.99",Vs={version:Cv};', second))
+    assert catalogue.designer_version is None
+
+
+def test_a_catalogue_survives_its_json_form() -> None:
+    catalogue = extract_catalogue(_MINI)
+    text = dump_catalogue(catalogue)
+    document = json.loads(text)
+    assert list(document)[:4] == [
+        "schema",
+        "extractor",
+        "bundle_sha256",
+        "designer_version",
+    ]
+    assert document["schema"] == CATALOGUE_SCHEMA
+    assert load_catalogue(text) == catalogue
+    assert dump_catalogue(load_catalogue(text)) == text
+    assert text.endswith("}\n")
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        lambda d: d.update(schema="ampio-logic-catalogue/2"),
+        lambda d: d.pop("functions"),
+        lambda d: d.update(special_functions=[]),
+        lambda d: d["special_functions"].update({"x": d["special_functions"]["0"]}),
+        lambda d: d["action_ids"]["1"].update(raw_dst="0"),
+    ],
+)
+def test_load_refuses_a_malformed_catalogue(edit: Any) -> None:
+    document = json.loads(dump_catalogue(extract_catalogue(_MINI)))
+    edit(document)
+    with pytest.raises(CatalogueError):
+        load_catalogue(json.dumps(document))
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        lambda d: d.update(extractor="1"),
+        lambda d: d.update(extractor=True),
+        lambda d: d["special_functions"].update({"01": d["special_functions"]["0"]}),
+        lambda d: d["special_functions"].update({"-0": d["special_functions"]["0"]}),
+        lambda d: d["special_functions"].update(
+            {"9" * 5000: d["special_functions"]["0"]}
+        ),
+        lambda d: d["special_functions"]["1"].update(fixed=0),
+        lambda d: d["functions"]["0_0"].update(f_no=[0, "1"]),
+        lambda d: d["enums"].pop("trigger_type"),
+    ],
+)
+def test_load_refuses_a_wrong_extractor_key_or_field(edit: Any) -> None:
+    document = json.loads(dump_catalogue(extract_catalogue(_MINI)))
+    edit(document)
+    with pytest.raises(CatalogueError):
+        load_catalogue(json.dumps(document))
+
+
+def test_load_accepts_any_integer_extractor() -> None:
+    catalogue = extract_catalogue(_MINI)
+    document = json.loads(dump_catalogue(catalogue))
+    document["extractor"] = EXTRACTOR + 1
+    assert load_catalogue(json.dumps(document)) == catalogue
+
+
+@pytest.mark.parametrize("text", ["not json", "[]", "[" * 200000])
+def test_load_refuses_text_that_is_no_catalogue(text: str) -> None:
+    with pytest.raises(CatalogueError):
+        load_catalogue(text)
+
+
+_REAL = os.environ.get("AMPIO_TEST_BUNDLE")
+
+
+@pytest.mark.skipif(_REAL is None, reason="set AMPIO_TEST_BUNDLE to a Designer bundle")
+def test_a_real_bundle_extracts_the_surveyed_counts() -> None:
+    assert _REAL is not None
+    catalogue = extract_catalogue(Path(_REAL).read_bytes())
+    assert len(catalogue.special_functions) == 129
+    assert (
+        sum(len(sf.sub_functions) for sf in catalogue.special_functions.values()) == 95
+    )
+    assert len(catalogue.broadcast_tables) == 13
+    assert sum(len(t) for t in catalogue.broadcast_tables.values()) == 29
+    assert len(catalogue.fixed_broadcasts) == 49
+    assert len(catalogue.generic_broadcasts) == 17
+    assert len(catalogue.action_ids) == 27
+    assert len(catalogue.action_fallback) == 21
+    assert len(catalogue.enums["action_type"]) == 57
+    assert len(catalogue.enums["special_function"]) == 154
+    assert len(catalogue.functions) == 90
+    assert catalogue.designer_version is not None
+    assert load_catalogue(dump_catalogue(catalogue)) == catalogue
