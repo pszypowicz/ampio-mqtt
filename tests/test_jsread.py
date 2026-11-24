@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from ampio_mqtt.logic._jsread import (
@@ -18,6 +20,11 @@ _ENUMS = (
     'Ot=(e=>(e[e.u8=7]="u8",e))(Ot||{}),'
     'St=(t=>(t.Trg="trg",t.GetVal="getVal",t))(St||{});'
 )
+
+
+def _reason(reason: str) -> str:
+    """A pattern that matches exactly ``reason`` in a ReaderError message."""
+    return rf"^{re.escape(reason)} at character \d+$"
 
 
 def _read(literal: str, prefix: str = _ENUMS) -> object:
@@ -118,33 +125,41 @@ def test_the_constant_index_records_every_definition_form() -> None:
 @pytest.mark.parametrize(
     ("literal", "prefix", "reason"),
     [
-        ("{a:f(1)}", _ENUMS, "call"),
-        ("{a:()=>1}", _ENUMS, ""),
-        ("{a:function(){}}", _ENUMS, ""),
-        ("{...a}", _ENUMS, ""),
-        ("{a:`x`}", _ENUMS, ""),
-        ("{a:'x'}", _ENUMS, ""),
-        ("{a:/x/}", _ENUMS, ""),
-        ("{a:true}", _ENUMS, ""),
-        ("{a:null}", _ENUMS, ""),
-        ("{a:0x10}", _ENUMS, ""),
-        ('{a:"\\q"}', _ENUMS, ""),
-        ('{a:"open', _ENUMS, ""),
-        ("{a:1,a:2}", _ENUMS, "repeated"),
-        ("{a:Nope.X}", _ENUMS, "unresolved enum"),
-        ("{a:Me.Nope}", _ENUMS, "unresolved member"),
-        ("{a:St.Trg*2}", _ENUMS, ""),
-        ("{a:1.5|1}", _ENUMS, ""),
-        ("{a:Dup}", _ENUMS + "var Dup={},q=1;const Dup={};", "defined 2 times"),
-        ("{a:Cy1}", _ENUMS + "const Cy1={b:Cy2},Cy2={c:Cy1};", "reference cycle"),
-        ("{a:Missing}", _ENUMS, ""),
-        ("{a:1 /* c */}", _ENUMS, ""),
+        ("{a:f(1)}", _ENUMS, "call of f"),
+        ("{a:()=>1}", _ENUMS, "unexpected token ')'"),
+        ("{a:function(){}}", _ENUMS, "unsupported word function"),
+        ("{...a}", _ENUMS, "unexpected token '.'"),
+        ("{a:`x`}", _ENUMS, "unexpected token '`'"),
+        ("{a:'x'}", _ENUMS, 'unexpected token "\'"'),
+        ("{a:/x/}", _ENUMS, "unexpected token '/'"),
+        ("{a:true}", _ENUMS, "unsupported word true"),
+        ("{a:null}", _ENUMS, "unsupported word null"),
+        ("{a:0x10}", _ENUMS, "unsupported number"),
+        ('{a:"\\q"}', _ENUMS, "unsupported escape"),
+        ('{a:"open', _ENUMS, "unterminated string"),
+        ("{a:1,a:2}", _ENUMS, "repeated key 'a'"),
+        ("{a:Nope.X}", _ENUMS, "unresolved enum Nope"),
+        ("{a:Me.Nope}", _ENUMS, "unresolved member Me.Nope"),
+        ("{a:St.Trg*2}", _ENUMS, "operand of * is not an integer"),
+        ("{a:1.5|1}", _ENUMS, "operand of | is not an integer"),
+        (
+            "{a:Dup}",
+            _ENUMS + "var Dup={},q=1;const Dup={};",
+            "constant Dup defined 2 times",
+        ),
+        (
+            "{a:Cy1}",
+            _ENUMS + "const Cy1={b:Cy2},Cy2={c:Cy1};",
+            "reference cycle through Cy1",
+        ),
+        ("{a:Missing}", _ENUMS, "constant Missing defined 0 times"),
+        ("{a:1 /* c */}", _ENUMS, "unexpected token '/'"),
     ],
 )
 def test_the_reader_refuses_what_is_not_a_literal(
     literal: str, prefix: str, reason: str
 ) -> None:
-    with pytest.raises(ReaderError, match=reason or None):
+    with pytest.raises(ReaderError, match=_reason(reason)):
         _read(literal, prefix)
 
 
@@ -235,7 +250,7 @@ def test_the_reader_follows_javascript_values(literal: str, expected: object) ->
     [
         ("[9--4]", "unexpected token '-'"),
         ("[--4]", "unexpected token '-'"),
-        ("[01]", "leading zero"),
+        ("[01]", "number with a leading zero"),
         ("{a:-St.Trg}", "minus before a string"),
         ("[!2]", "unexpected token '!'"),
         ("{a:Me.1}", "unexpected token '1'"),
@@ -245,16 +260,22 @@ def test_the_reader_follows_javascript_values(literal: str, expected: object) ->
         ("{a:this.x}", "unsupported word this"),
         ("{a:undefined}", "unsupported word undefined"),
         ("{a:1+Ref}", "unexpected token '}'"),
-        ('{10:1,"10":2}', "repeated key"),
+        ('{10:1,"10":2}', "repeated key '10'"),
         ("{9007199254740992:1}", "integer key outside the safe range"),
-        ("[4503599627370496*2]", "outside the safe range"),
-        ("[1e3|1.5]", "not an integer"),
+        ("[4503599627370496*2]", "result of * outside the safe range"),
+        ("[1e3|1.5]", "operand of | is not an integer"),
+        ("[1e999]", "number out of range"),
+        ("[-1e999]", "number out of range"),
+        ("[" + "9" * 400 + "]", "number out of range"),
+        ('["a\nb"]', "unterminated string"),
+        ("[!01]", "unexpected token '!'"),
+        ("[void 01]", "unsupported word void"),
     ],
 )
 def test_the_reader_refuses_what_javascript_reads_otherwise(
     literal: str, reason: str
 ) -> None:
-    with pytest.raises(ReaderError, match=reason):
+    with pytest.raises(ReaderError, match=_reason(reason)):
         _read(literal)
 
 
@@ -269,3 +290,63 @@ def test_an_ambiguous_member_names_the_second_enum() -> None:
     with pytest.raises(ReaderError) as caught:
         BundleText(_ENUMS).enum_with_member("u8")
     assert caught.value.offset == _ENUMS.index("(e=>(e[e.u8=7]")
+
+
+@pytest.mark.parametrize("definition", ["X=[1,2].map(f)", "X={a:1}[k]", "X=[1]+1"])
+def test_a_constant_that_continues_past_its_literal_is_refused(
+    definition: str,
+) -> None:
+    bundle = BundleText(f"var {definition};const Y={{x:X}};")
+    for name in ("X", "Y"):
+        with pytest.raises(
+            ReaderError, match=_reason("constant X continues past its literal")
+        ):
+            bundle.read_constant(name)
+
+
+def test_a_constant_ends_at_a_separator_or_the_end_of_the_text() -> None:
+    bundle = BundleText(
+        "const A=[1],B=[2];function f(){const C=[3]}g(0,D=[4]);const E=[5]"
+    )
+    assert [bundle.read_constant(name) for name in "ABCDE"] == [
+        [n] for n in range(1, 6)
+    ]
+
+
+@pytest.mark.parametrize(
+    "assignment", ["function g(Ref=1){}", "Ref=f();", "Ref = [2];"]
+)
+def test_every_assignment_of_a_name_counts(assignment: str) -> None:
+    bundle = BundleText(f"const Ref={{}};{assignment}const Y={{a:Ref}};")
+    with pytest.raises(ReaderError, match=_reason("constant Ref defined 2 times")):
+        bundle.read_constant("Y")
+
+
+def test_a_comparison_an_arrow_or_a_property_assigns_nothing() -> None:
+    text = "const Ref={a:1};if(Ref==q)h(Ref=>1),o.Ref=2,$Ref=3,Ref2=4;"
+    assert BundleText(text).read_constant("Ref") == {"a": 1}
+    with pytest.raises(
+        ReaderError, match=_reason("constant x is not an object or array literal")
+    ):
+        BundleText("x=1;const Y={a:x};").read_constant("Y")
+
+
+def test_the_constant_index_reads_whole_words_and_whitespace() -> None:
+    text = "xvar a={};var\tb = [1],\n c\n=\n{k:1};"
+    bundle = BundleText(text)
+    assert bundle.constant_sites("a") == ()
+    assert bundle.constant_sites("b") == (text.index("[1]"),)
+    assert bundle.constant_sites("c") == (text.index("{k:1}"),)
+    start = bundle.constant_sites("b")[0]
+    assert bundle.constant_at(start) == ("b", start)
+    assert bundle.read_constant("c") == {"k": 1}
+
+
+def test_a_reason_quotes_at_most_40_characters_of_the_text() -> None:
+    key = "k" * 100
+    with pytest.raises(ReaderError) as caught:
+        _read(f'{{"{key}":1,"{key}":2}}')
+    assert caught.value.reason == "repeated key '" + "k" * 39 + "..."
+    with pytest.raises(ReaderError) as caught:
+        _read("{a:" + "f" * 100 + "(1)}")
+    assert caught.value.reason == "call of " + "f" * 40 + "..."

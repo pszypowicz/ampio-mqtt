@@ -6,8 +6,10 @@ constant references by name. It never executes the text.
 
 from __future__ import annotations
 
+import math
 import re
 from bisect import bisect_right
+from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass
 from itertools import chain
@@ -51,8 +53,12 @@ _CONSTANT = re.compile(
     rf"(?:,|(?<![A-Za-z0-9_$])(?:const|let|var)[ \t\n\r]){_WS}({_ID}){_WS}="
     rf"{_WS}(?=[{{\[])"
 )
+# Every assignment of a name, whatever value follows. Each match of `_CONSTANT`
+# must also match here, so a name with a literal site counts at least once.
+_ASSIGNMENT = re.compile(rf"(?<![\w$.])({_ID}){_WS}=(?![=>])")
 
 _WHITESPACE = frozenset(" \t\n\r")
+_CONSTANT_ENDS = frozenset(",;})")
 _DIGITS = frozenset("0123456789")
 _IDENTIFIER_START = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_$")
 _IDENTIFIER_PART = _IDENTIFIER_START | _DIGITS
@@ -68,8 +74,8 @@ _ESCAPES = {
 }
 _HEX_WIDTHS = {"u": 4, "x": 2}
 
-# The words that never name a constant or an enum: the reserved words of
-# strict-mode module code and the names of the global values.
+# The words the reader refuses where a reference is expected: the reserved
+# words of strict-mode module code and the names of the global values.
 _RESERVED = frozenset(
     {
         "arguments",
@@ -128,6 +134,8 @@ _RESERVED = frozenset(
 
 _PRECEDENCE = {"|": 1, "<<": 2, "+": 3, "-": 3, "*": 4}
 
+_SHOWN = 40  # characters of the input that a reason quotes
+
 
 class ReaderError(Exception):
     """The text at ``offset`` is outside the literal subset the reader accepts."""
@@ -153,6 +161,11 @@ class _Resolved(NamedTuple):
     value: Any
     height: int  # nesting levels the value adds
     length: int  # constants on the chain, the constant itself included
+
+
+def _shown(text: str) -> str:
+    """``text`` for a reason that quotes it: at most 40 characters, then "..."."""
+    return text if len(text) <= _SHOWN else text[:_SHOWN] + "..."
 
 
 def _safe_integer(text: str) -> int | None:
@@ -229,7 +242,9 @@ class BundleText:
     """One bundle's text, with its enums collected and its constants indexed.
 
     Raises :class:`ReaderError` when two enums have the same variable. A
-    constant read more than once gives the same object each time.
+    constant read more than once gives the same object each time, so the
+    values a read returns are shared between reads. Callers must treat every
+    returned value as read-only.
     """
 
     def __init__(self, text: str) -> None:
@@ -243,7 +258,8 @@ class BundleText:
                 continue
             if enum["var"] in enums:
                 raise ReaderError(
-                    enum.start(), f"a second enum on the variable {enum['var']}"
+                    enum.start(),
+                    f"a second enum on the variable {_shown(enum['var'])}",
                 )
             enums[enum["var"]] = MappingProxyType(members)
             self._enum_starts[enum["var"]] = enum.start()
@@ -256,6 +272,7 @@ class BundleText:
             self._starts.append(constant.end())
             self._start_names.append(constant[1])
         self._sites = {name: tuple(offsets) for name, offsets in sites.items()}
+        self._assignments = Counter(match[1] for match in _ASSIGNMENT.finditer(text))
         self._resolved: dict[str, _Resolved] = {}
 
     @property
@@ -270,11 +287,11 @@ class BundleText:
         """
         owners = [var for var, members in self._enums.items() if member in members]
         if not owners:
-            raise ReaderError(0, f"no enum has the member {member}")
+            raise ReaderError(0, f"no enum has the member {_shown(member)}")
         if len(owners) > 1:
             raise ReaderError(
                 self._enum_starts[owners[1]],
-                f"enums {', '.join(owners)} have the member {member}",
+                f"enums {_shown(', '.join(owners))} have the member {_shown(member)}",
             )
         return owners[0]
 
@@ -306,8 +323,10 @@ class BundleText:
     def read_constant(self, name: str) -> Any:
         """The value of the constant ``name``.
 
-        Raises :class:`ReaderError` at character 0 when ``name`` does not have
-        exactly one definition site, and for a value outside the literal subset.
+        Raises :class:`ReaderError` unless ``name`` is assigned exactly once, by
+        an object or array literal that ends its definition, and for a value
+        outside the literal subset. Without one literal assignment, the error
+        is at character 0.
         """
         return _Reader(self, 0).constant(name, 0)
 
@@ -351,7 +370,7 @@ class _Reader:
     def constant(self, name: str, at: int) -> Any:
         """Resolve the constant ``name``, referenced at ``at``."""
         if name in self._resolving:
-            raise ReaderError(at, f"reference cycle through {name}")
+            raise ReaderError(at, f"reference cycle through {_shown(name)}")
         resolved = self._bundle._resolved.get(name)
         if resolved is None:
             resolved = self._resolve(name, at)
@@ -367,9 +386,16 @@ class _Reader:
 
     def _resolve(self, name: str, at: int) -> _Resolved:
         """Read the value at the one definition site of ``name``."""
+        assignments = self._bundle._assignments[name]
+        if assignments != 1:
+            raise ReaderError(
+                at, f"constant {_shown(name)} defined {assignments} times"
+            )
         sites = self._bundle.constant_sites(name)
-        if len(sites) != 1:
-            raise ReaderError(at, f"constant {name} defined {len(sites)} times")
+        if not sites:
+            raise ReaderError(
+                at, f"constant {_shown(name)} is not an object or array literal"
+            )
         if len(self._resolving) == MAX_REFERENCES:
             raise ReaderError(at, f"reference chain longer than {MAX_REFERENCES}")
         saved = self.position, self._deepest, self._longest
@@ -377,6 +403,11 @@ class _Reader:
         self.position, self._deepest = sites[0], self._depth
         self._longest = len(self._resolving)
         value = self.value()
+        end = self._peek()
+        if self._char(end) and self._char(end) not in _CONSTANT_ENDS:
+            raise ReaderError(
+                end, f"constant {_shown(name)} continues past its literal"
+            )
         self._resolving.pop()
         resolved = _Resolved(
             value,
@@ -446,7 +477,7 @@ class _Reader:
         i = self._peek()
         key = self._key(i)
         if str(key) in names:
-            raise ReaderError(i, f"repeated key {key!r}")
+            raise ReaderError(i, f"repeated key {_shown(repr(key))}")
         names.add(str(key))
         self._expect(":")
         entries[key] = self.value()
@@ -500,7 +531,7 @@ class _Reader:
             raise self._unexpected(i)
         self.position = match.end()
         if self._char(self._peek()) == "(":
-            raise ReaderError(i, f"call of {match[0]}")
+            raise ReaderError(i, f"call of {_shown(match[0])}")
         return match[0]
 
     def _reference(self, i: int) -> str:
@@ -517,9 +548,9 @@ class _Reader:
         member = self._name(i)
         members = self._bundle.enums.get(enum)
         if members is None:
-            raise ReaderError(at, f"unresolved enum {enum}")
+            raise ReaderError(at, f"unresolved enum {_shown(enum)}")
         if member not in members:
-            raise ReaderError(i, f"unresolved member {enum}.{member}")
+            raise ReaderError(i, f"unresolved member {_shown(f'{enum}.{member}')}")
         return EnumRef(enum, member, members[member])
 
     def _number(self, i: int) -> int | float:
@@ -531,8 +562,10 @@ class _Reader:
             raise ReaderError(i, "number with a leading zero")
         if self._char(match.end()) in _IDENTIFIER_PART:
             raise ReaderError(i, "unsupported number")
-        self.position = match.end()
         number = float(text)
+        if not math.isfinite(number):
+            raise ReaderError(i, "number out of range")
+        self.position = match.end()
         return int(number) if number.is_integer() else number
 
     def _operand(self) -> Any:
