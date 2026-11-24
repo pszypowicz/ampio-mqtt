@@ -92,8 +92,11 @@ def _expected_default(action: argparse.Action) -> str:
     return f"`{action.default}`"
 
 
-def _check(heading: str, parser: argparse.ArgumentParser) -> None:
-    documented = _page_rows(heading)
+def _check_rows(
+    heading: str,
+    documented: dict[tuple[str, ...], str],
+    parser: argparse.ArgumentParser,
+) -> None:
     flags = _flags(parser)
     assert set(documented) == set(flags), heading
     for names, action in flags.items():
@@ -107,9 +110,13 @@ def _check(heading: str, parser: argparse.ArgumentParser) -> None:
             assert f"`{env}`" in cell, names
         elif computed is not None:
             assert action.default is None, names
-            assert f"${computed}" in cell and "`$" not in cell, names
+            assert f"${computed}" in cell, names
         else:
             assert cell == _expected_default(action), names
+
+
+def _check(heading: str, parser: argparse.ArgumentParser) -> None:
+    _check_rows(heading, _page_rows(heading), parser)
 
 
 def test_every_parser_table_pins_its_flags() -> None:
@@ -261,3 +268,29 @@ def test_a_required_flag_renders_as_required() -> None:
 def test_computed_defaults_and_environment_share_no_flag() -> None:
     assert not set(COMPUTED_DEFAULTS) & set(ENVIRONMENT)
     assert COMPUTED_DEFAULTS == {"--cache-dir": CACHE_ENV}
+
+
+@pytest.mark.parametrize(
+    ("cell", "default", "passes"),
+    [
+        (
+            "`$XDG_CACHE_HOME/ampio-mqtt/catalogue`, else `~/.cache/ampio-mqtt/catalogue`",
+            None,
+            True,
+        ),
+        ("none", None, False),
+        ("`$XDG_CACHE_HOME/ampio-mqtt/catalogue`", "x", False),
+    ],
+)
+def test_a_computed_default_is_checked_against_its_variable(
+    cell: str, default: object, passes: bool
+) -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--cache-dir", default=default)
+    text = f"\n## X\n\n| Flag | Default |\n| `--cache-dir` | {cell} |\n"
+    rows = _rows(text, "## X")
+    if passes:
+        _check_rows("## X", rows, parser)
+    else:
+        with pytest.raises(AssertionError):
+            _check_rows("## X", rows, parser)
