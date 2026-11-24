@@ -5,6 +5,7 @@ The package is pure and synchronous. The admin client captures the
 function catalogue from the M-SERV web bundle.
 """
 
+from ._cache import cached_catalogue, default_cache_dir, store_catalogue
 from ._catalogue import (
     CATALOGUE_SCHEMA,
     EXTRACTOR,
@@ -48,9 +49,12 @@ __all__ = [
     "SpecialFunction",
     "SubFunction",
     "TableLayout",
+    "cached_catalogue",
+    "default_cache_dir",
     "dump_catalogue",
     "dump_snapshot",
     "extract_catalogue",
     "load_catalogue",
     "load_snapshot",
+    "store_catalogue",
 ]

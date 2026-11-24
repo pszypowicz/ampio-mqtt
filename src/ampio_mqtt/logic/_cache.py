@@ -1,0 +1,58 @@
+"""Catalogues stored on disk, one per bundle sha256 and extractor version."""
+
+from __future__ import annotations
+
+import os
+import tempfile
+from collections.abc import Mapping
+from pathlib import Path
+
+from ._catalogue import (
+    EXTRACTOR,
+    Catalogue,
+    CatalogueError,
+    _document,
+    _extractor_of,
+    dump_catalogue,
+    load_document,
+)
+
+
+def default_cache_dir(environ: Mapping[str, str]) -> Path:
+    """``$XDG_CACHE_HOME/ampio-mqtt/catalogue``, else the same under ``~/.cache``."""
+    base = environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
+    return Path(base) / "ampio-mqtt" / "catalogue"
+
+
+def cached_catalogue(cache_dir: Path, sha256: str) -> Catalogue | None:
+    """The stored catalogue for ``sha256``, or None on a miss.
+
+    A file written by another extractor version is a miss. A file that does
+    not read as a catalogue raises :class:`CatalogueError`.
+    """
+    path = cache_dir / f"{sha256}.json"
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    except (OSError, UnicodeDecodeError) as err:
+        raise CatalogueError(f"cannot read the cached catalogue {path}: {err}") from err
+    document = _document(text)
+    if _extractor_of(document) != EXTRACTOR:
+        return None
+    catalogue = load_document(document)
+    if catalogue.bundle_sha256 != sha256:
+        raise CatalogueError(f"the cached catalogue {path} is for another bundle")
+    return catalogue
+
+
+def store_catalogue(cache_dir: Path, catalogue: Catalogue) -> Path:
+    """Write ``catalogue`` under its bundle sha256 and return the path."""
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    path = cache_dir / f"{catalogue.bundle_sha256}.json"
+    with tempfile.NamedTemporaryFile(
+        "w", encoding="utf-8", dir=cache_dir, suffix=".tmp", delete=False
+    ) as handle:
+        handle.write(dump_catalogue(catalogue))
+    os.replace(handle.name, path)
+    return path

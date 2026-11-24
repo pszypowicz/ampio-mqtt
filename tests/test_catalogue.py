@@ -23,9 +23,12 @@ from ampio_mqtt.logic import (
     SpecialFunction,
     SubFunction,
     TableLayout,
+    cached_catalogue,
+    default_cache_dir,
     dump_catalogue,
     extract_catalogue,
     load_catalogue,
+    store_catalogue,
 )
 
 _MINI = (Path(__file__).parent / "data" / "mini_bundle.js").read_bytes()
@@ -488,3 +491,55 @@ def test_a_real_bundle_extracts_the_surveyed_counts() -> None:
     assert len(catalogue.functions) == 90
     assert catalogue.designer_version is not None
     assert load_catalogue(dump_catalogue(catalogue)) == catalogue
+
+
+def test_the_default_cache_dir_follows_xdg(tmp_path: Path) -> None:
+    assert default_cache_dir({"XDG_CACHE_HOME": str(tmp_path)}) == (
+        tmp_path / "ampio-mqtt" / "catalogue"
+    )
+    home = Path.home() / ".cache" / "ampio-mqtt" / "catalogue"
+    assert default_cache_dir({}) == home
+    assert default_cache_dir({"XDG_CACHE_HOME": ""}) == home
+
+
+def test_a_stored_catalogue_reads_back(tmp_path: Path) -> None:
+    catalogue = extract_catalogue(_MINI)
+    cache = tmp_path / "nested" / "cache"
+    path = store_catalogue(cache, catalogue)
+    assert path == cache / f"{catalogue.bundle_sha256}.json"
+    assert cached_catalogue(cache, catalogue.bundle_sha256) == catalogue
+    assert [p.name for p in cache.iterdir()] == [path.name]
+
+
+def test_a_missing_entry_is_a_miss(tmp_path: Path) -> None:
+    assert cached_catalogue(tmp_path, "0" * 64) is None
+
+
+def test_another_extractor_version_is_a_miss(tmp_path: Path) -> None:
+    catalogue = extract_catalogue(_MINI)
+    path = store_catalogue(tmp_path, catalogue)
+    document = json.loads(path.read_text(encoding="utf-8"))
+    document["extractor"] = EXTRACTOR + 1
+    path.write_text(json.dumps(document), encoding="utf-8")
+    assert cached_catalogue(tmp_path, catalogue.bundle_sha256) is None
+
+
+@pytest.mark.parametrize("content", [b"{", b"\xff\xfe"])
+def test_an_unreadable_entry_raises(tmp_path: Path, content: bytes) -> None:
+    (tmp_path / f"{'0' * 64}.json").write_bytes(content)
+    with pytest.raises(CatalogueError):
+        cached_catalogue(tmp_path, "0" * 64)
+
+
+def test_a_directory_in_place_of_an_entry_raises(tmp_path: Path) -> None:
+    (tmp_path / f"{'0' * 64}.json").mkdir()
+    with pytest.raises(CatalogueError):
+        cached_catalogue(tmp_path, "0" * 64)
+
+
+def test_an_entry_for_another_bundle_raises(tmp_path: Path) -> None:
+    catalogue = extract_catalogue(_MINI)
+    path = store_catalogue(tmp_path, catalogue)
+    path.rename(tmp_path / f"{'f' * 64}.json")
+    with pytest.raises(CatalogueError, match="another bundle"):
+        cached_catalogue(tmp_path, "f" * 64)

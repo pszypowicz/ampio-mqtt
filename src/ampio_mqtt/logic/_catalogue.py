@@ -167,18 +167,36 @@ def load_catalogue(text: str) -> Catalogue:
     the form has an int key. Any integer ``extractor`` is accepted. A field
     the form does not define is ignored.
     """
+    return load_document(_document(text))
+
+
+def _document(text: str) -> dict[str, Any]:
+    """The JSON object in ``text``."""
     try:
         document = json.loads(text)
     except (ValueError, RecursionError) as err:
         raise CatalogueError("the catalogue is not JSON") from err
     if not isinstance(document, dict):
         raise CatalogueError("a catalogue is a JSON object")
+    return document
+
+
+def _extractor_of(document: Mapping[str, Any]) -> int:
+    """The ``extractor`` version a catalogue document records."""
+    value = document.get("extractor")
+    if not is_kind(value, int):
+        raise CatalogueError("the catalogue file has no extractor version")
+    return value
+
+
+def load_document(document: Mapping[str, Any]) -> Catalogue:
+    """Read a catalogue from its decoded JSON object, as :func:`load_catalogue` does."""
     schema = document.get("schema")
     if schema != CATALOGUE_SCHEMA:
         raise CatalogueError(
             f"unknown catalogue schema {schema!r}, expected {CATALOGUE_SCHEMA!r}"
         )
-    _field(document, "extractor", "", _INT)
+    _extractor_of(document)
     return Catalogue(
         bundle_sha256=_field(document, "bundle_sha256", "", _STR),
         designer_version=_field(document, "designer_version", "", _OPTIONAL_STR),
