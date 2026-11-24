@@ -11,11 +11,12 @@ from __future__ import annotations
 import hashlib
 import re
 from collections.abc import Callable, Container, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from ._catalogue import (
     ENUM_NAMES,
+    JSON_TYPES,
     ActionFallback,
     ActionId,
     BroadcastLayout,
@@ -25,6 +26,7 @@ from ._catalogue import (
     SpecialFunction,
     SubFunction,
     TableLayout,
+    is_kind,
 )
 from ._jsread import BundleText, EnumRef, ReaderError
 
@@ -35,14 +37,7 @@ _VERSION = re.compile(
     re.ASCII,
 )
 
-_KINDS: Mapping[type, str] = {
-    str: "a string",
-    int: "an integer",
-    bool: "a boolean",
-    dict: "an object",
-    list: "an array",
-    EnumRef: "an enum member",
-}
+_KINDS: Mapping[type, str] = {**JSON_TYPES, EnumRef: "an enum member"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,18 +81,19 @@ def extract_catalogue(bundle: bytes) -> Catalogue:
     except ReaderError as err:
         raise CatalogueError(f"the bundle's enums are not readable: {err}") from err
     extraction = _Extraction(source, text)
-    special_functions = extraction.special_functions()
-    broadcast_tables = extraction.broadcast_tables()
-    data_type = _one_enum("dataType", "data-type", extraction.data_types)
-    trigger_type = _one_enum("sfTrgType", "trigger-type", extraction.trigger_types)
+    special_functions, in_table = extraction.special_functions()
+    broadcast_tables, in_map = extraction.broadcast_tables()
+    data_types = in_table.data_types | in_map.data_types
+    data_type = _one_enum("dataType", "data-type", data_types)
+    trigger_type = _one_enum("sfTrgType", "trigger-type", in_table.trigger_types)
     action_fallback = _action_fallback(special_functions)
     action_ids = extraction.action_ids()
     functions = extraction.functions()
     variables = (
-        extraction.special_function,
-        extraction.action_id,
-        extraction.broadcast_table,
-        extraction.action_type,
+        extraction.special_function.variable,
+        extraction.action_id.variable,
+        extraction.broadcast_table.variable,
+        extraction.action_type.variable,
         data_type,
         trigger_type,
     )
@@ -125,8 +121,7 @@ def _shown(value: object) -> str:
 
 
 def _typed[T](section: _Section, value: object, kind: type[T], what: str) -> T:
-    # A JavaScript boolean reads as a Python bool, which is an int.
-    if isinstance(value, kind) and (kind is bool or not isinstance(value, bool)):
+    if is_kind(value, kind):
         return value
     raise section.error(f"{what} is not {_KINDS[kind]}")
 
@@ -159,9 +154,12 @@ class _Fields:
     def error(self, reason: str) -> CatalogueError:
         return self.section.error(f"{self.what} {reason}")
 
-    def get(self, key: str) -> Any:
-        """The field ``key``, or None when it is absent."""
-        return self._fields.get(key)
+    def present(self, key: str) -> Any:
+        """The field ``key``, which must be present."""
+        value = self._fields.get(key)
+        if value is None:
+            raise self.error(f"has no field {key}")
+        return value
 
     def optional[T](self, key: str, kind: type[T]) -> T | None:
         """The field ``key`` of type ``kind``, or None when it is absent."""
@@ -172,10 +170,8 @@ class _Fields:
 
     def required[T](self, key: str, kind: type[T]) -> T:
         """The field ``key`` of type ``kind``."""
-        value = self.optional(key, kind)
-        if value is None:
-            raise self.error(f"has no field {key}")
-        return value
+        what = f"the field {key} of {self.what}"
+        return _typed(self.section, self.present(key), kind, what)
 
     def items[T](self, key: str, kind: type[T]) -> tuple[T, ...]:
         """The array ``key``, each item of type ``kind``."""
@@ -191,15 +187,48 @@ class _Fields:
             return []
         return _keyed(self.section, entries, f"the field {key} of {self.what}")
 
-    def of_enum(self, key: str, ref: EnumRef, enum: str) -> EnumRef:
+    def of_enum(self, key: str, ref: EnumRef, enum: _Enum) -> EnumRef:
         """``ref``, the value of the field ``key``, when it names a member of ``enum``."""
-        if ref.enum != enum:
-            raise self.error(f"names the enum {_shown(ref.enum)} in the field {key}")
+        if ref.enum != enum.variable:
+            raise self.error(
+                f"names the enum {_shown(ref.enum)} in the field {key}, "
+                f"not {enum.words}"
+            )
         return ref
 
 
+@dataclass(frozen=True, slots=True)
+class _Enum:
+    """An anchoring enum: its variable in the bundle, and its words in messages."""
+
+    variable: str
+    words: str
+
+
+@dataclass(slots=True)
+class _Used:
+    """The enum variables that one section's dataType and sfTrgType references name."""
+
+    data_types: set[str] = field(default_factory=set)
+    trigger_types: set[str] = field(default_factory=set)
+
+    def data_type(self, fields: _Fields) -> str:
+        """The member name of the field dataType."""
+        ref = fields.required("dataType", EnumRef)
+        self.data_types.add(ref.enum)
+        return ref.member
+
+    def trigger_type(self, fields: _Fields) -> str | None:
+        """The member name of the optional field sfTrgType."""
+        ref = fields.optional("sfTrgType", EnumRef)
+        if ref is None:
+            return None
+        self.trigger_types.add(ref.enum)
+        return ref.member
+
+
 class _Extraction:
-    """One bundle's anchoring enums, its sections, and the enums they reference."""
+    """One bundle's anchoring enums, and the readers of its sections."""
 
     def __init__(self, source: BundleText, text: str) -> None:
         self._source = source
@@ -208,9 +237,6 @@ class _Extraction:
         self.action_id = self._enum(_ACTION_ID_ENUM)
         self.action_type = self._enum(_ACTION_TYPE_ENUM)
         self.broadcast_table = self._enum(_BROADCAST_TABLE_ENUM)
-        # The enum variable of each dataType and sfTrgType reference read.
-        self.data_types: set[str] = set()
-        self.trigger_types: set[str] = set()
 
     def int_members(self, variable: str) -> dict[str, int]:
         """The members of an enum that have an int value, in source order."""
@@ -219,11 +245,12 @@ class _Extraction:
             name: value for name, value in members.items() if isinstance(value, int)
         }
 
-    def _enum(self, section: _Section) -> str:
+    def _enum(self, section: _Section) -> _Enum:
         try:
-            return self._source.enum_with_member(section.anchor)
+            variable = self._source.enum_with_member(section.anchor)
         except ReaderError as err:
             raise section.error(str(err)) from err
+        return _Enum(variable, section.words)
 
     def _section(self, section: _Section) -> Any:
         """The value of the constant that holds the anchor of ``section``.
@@ -253,18 +280,22 @@ class _Extraction:
                 )
         return value
 
-    def special_functions(self) -> dict[int, SpecialFunction]:
+    def special_functions(self) -> tuple[dict[int, SpecialFunction], _Used]:
+        """The special-function table, and the enums its references name."""
         section = _SPECIAL_FUNCTIONS
         table = _typed(section, self._section(section), dict, "the table")
-        ids = set(self.int_members(self.special_function).values())
+        ids = set(self.int_members(self.special_function.variable).values())
+        used = _Used()
         return {
-            sf_id: self._special_function(sf_id, value)
+            sf_id: self._special_function(sf_id, value, used)
             for sf_id, value in _keyed(
                 section, table, "the table", ids, "a special-function id"
             )
-        }
+        }, used
 
-    def _special_function(self, sf_id: int, value: object) -> SpecialFunction:
+    def _special_function(
+        self, sf_id: int, value: object, used: _Used
+    ) -> SpecialFunction:
         section = _SPECIAL_FUNCTIONS
         unnamed = _Fields(section, value, f"the special function {sf_id}")
         name = unnamed.required("name", str)
@@ -273,54 +304,28 @@ class _Extraction:
             name=name,
             rw=_member_name(fields.optional("rw", EnumRef)),
             visual_type=_member_name(fields.optional("visualType", EnumRef)),
-            trigger_type=self._trigger_type(fields),
+            trigger_type=used.trigger_type(fields),
             action_type=self._action_type(fields),
             action_dst_raw=fields.optional("actionDstRaw", int),
             fixed=fields.optional("fixedBroadcast", bool) or False,
             generic=fields.optional("genericBroadcast", bool) or False,
-            broadcasts=self._broadcasts(fields),
+            broadcasts=_broadcasts(fields, used),
             sub_functions={
                 sub_id: self._sub_function(
-                    sub, f"the sub-function {sub_id} of {fields.what}"
+                    sub, f"the sub-function {sub_id} of {fields.what}", used
                 )
                 for sub_id, sub in fields.keyed("subSf")
             },
         )
 
-    def _sub_function(self, value: object, what: str) -> SubFunction:
+    def _sub_function(self, value: object, what: str, used: _Used) -> SubFunction:
         fields = _Fields(_SPECIAL_FUNCTIONS, value, what)
         return SubFunction(
             name=fields.optional("name", str),
             action_type=self._action_type(fields),
-            trigger_type=self._trigger_type(fields),
-            broadcasts=self._broadcasts(fields),
+            trigger_type=used.trigger_type(fields),
+            broadcasts=_broadcasts(fields, used),
         )
-
-    def _broadcasts(self, fields: _Fields) -> dict[int, BroadcastLayout]:
-        layouts: dict[int, BroadcastLayout] = {}
-        for br_type, value in fields.keyed("broadcasts"):
-            layout = _Fields(
-                fields.section, value, f"the broadcast {br_type} of {fields.what}"
-            )
-            layouts[br_type] = BroadcastLayout(
-                io_offset=layout.required("ioOffset", int),
-                io_count=layout.required("ioCount", int),
-                data_type=self._data_type(layout),
-                start_byte=layout.optional("startByte", int),
-            )
-        return layouts
-
-    def _data_type(self, fields: _Fields) -> str:
-        ref = fields.required("dataType", EnumRef)
-        self.data_types.add(ref.enum)
-        return ref.member
-
-    def _trigger_type(self, fields: _Fields) -> str | None:
-        ref = fields.optional("sfTrgType", EnumRef)
-        if ref is None:
-            return None
-        self.trigger_types.add(ref.enum)
-        return ref.member
 
     def _action_type(self, fields: _Fields) -> str | None:
         """The member name of the field actionType, from the action-type enum."""
@@ -335,9 +340,11 @@ class _Extraction:
         value = fields.of_enum("sfId", ref, self.special_function).value
         return _typed(fields.section, value, int, f"the field sfId of {fields.what}")
 
-    def broadcast_tables(self) -> dict[int, dict[int, TableLayout]]:
+    def broadcast_tables(self) -> tuple[dict[int, dict[int, TableLayout]], _Used]:
+        """The broadcast-table map, and the enums its references name."""
         section = _BROADCAST_TABLES
         tables = _typed(section, self._section(section), dict, "the map")
+        used = _Used()
         result: dict[int, dict[int, TableLayout]] = {}
         for table_id, value in _keyed(section, tables, "the map"):
             fields = _Fields(section, value, f"the broadcast table {table_id}")
@@ -351,19 +358,18 @@ class _Extraction:
                     sub_sf_id=layout.required("subSfId", int),
                     io_offset=layout.required("ioOffset", int),
                     io_count=layout.required("ioCount", int),
-                    data_type=self._data_type(layout),
+                    data_type=used.data_type(layout),
                 )
             result[table_id] = layouts
-        return result
+        return result, used
 
     def action_ids(self) -> dict[int, ActionId]:
         section = _ACTION_IDS
         ids = _typed(section, self._section(section), dict, "the map")
         # A value names its last member, as the reverse mapping of a compiled
         # enum does.
-        names = {
-            value: name for name, value in self.int_members(self.action_id).items()
-        }
+        members = self.int_members(self.action_id.variable)
+        names = {value: name for name, value in members.items()}
         result: dict[int, ActionId] = {}
         for action_id, value in _keyed(section, ids, "the map", names, "an action id"):
             fields = _Fields(section, value, f"the action id {action_id}")
@@ -396,9 +402,9 @@ class _Extraction:
             uuid = fields.required("uuid", str)
             if uuid != key:
                 raise fields.error(f"has the uuid {_shown(uuid)}")
-            kind = fields.get("type")
-            if isinstance(kind, EnumRef) and kind.enum == self.action_type:
-                kind = kind.value
+            kind = fields.present("type")
+            if isinstance(kind, EnumRef):
+                kind = fields.of_enum("type", kind, self.action_type).value
             result[uuid] = FunctionEntry(
                 type=_typed(section, kind, int, f"the field type of {fields.what}"),
                 func=fields.required("func", int),
@@ -409,6 +415,22 @@ class _Extraction:
         return result
 
 
+def _broadcasts(fields: _Fields, used: _Used) -> dict[int, BroadcastLayout]:
+    """The broadcasts of a special function or a sub-function, by type."""
+    layouts: dict[int, BroadcastLayout] = {}
+    for br_type, value in fields.keyed("broadcasts"):
+        layout = _Fields(
+            fields.section, value, f"the broadcast {br_type} of {fields.what}"
+        )
+        layouts[br_type] = BroadcastLayout(
+            io_offset=layout.required("ioOffset", int),
+            io_count=layout.required("ioCount", int),
+            data_type=used.data_type(layout),
+            start_byte=layout.optional("startByte", int),
+        )
+    return layouts
+
+
 def _member_name(ref: EnumRef | None) -> str | None:
     return None if ref is None else ref.member
 
@@ -416,7 +438,7 @@ def _member_name(ref: EnumRef | None) -> str | None:
 def _one_enum(field: str, words: str, found: set[str]) -> str:
     """The one enum variable that every ``field`` reference uses."""
     if len(found) != 1:
-        names = ", ".join(sorted(found)) or "none"
+        names = ", ".join(_shown(name) for name in sorted(found)) or "none"
         raise _SPECIAL_FUNCTIONS.error(
             f"the {field} references must name one {words} enum, and they name {names}"
         )

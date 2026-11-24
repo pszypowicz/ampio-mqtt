@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
-from typing import Any
+from typing import Any, TypeGuard
 
 from ..errors import AmpioError
 
@@ -22,13 +22,22 @@ ENUM_NAMES = (
     "trigger_type",
 )
 
-_JSON_TYPES: Mapping[type, str] = {
+# Each value kind a reader checks, as a message names it.
+JSON_TYPES: Mapping[type, str] = {
     str: "a string",
     int: "an integer",
     bool: "a boolean",
     dict: "an object",
     list: "an array",
 }
+
+
+def is_kind[T](value: object, kind: type[T]) -> TypeGuard[T]:
+    """Whether ``value`` is of ``kind``, where a bool is not an int.
+
+    JSON and JavaScript booleans read as Python bools, which are ints.
+    """
+    return isinstance(value, kind) and (kind is bool or not isinstance(value, bool))
 
 
 class CatalogueError(AmpioError):
@@ -190,10 +199,9 @@ type _Read[T] = Callable[[object, str], T]
 
 
 def _typed[T](value: object, kind: type[T], path: str) -> T:
-    # JSON true and false read as Python bools, which are ints.
-    if isinstance(value, kind) and (kind is bool or not isinstance(value, bool)):
+    if is_kind(value, kind):
         return value
-    raise CatalogueError(f"the catalogue field {path} is not {_JSON_TYPES[kind]}")
+    raise CatalogueError(f"the catalogue field {path} is not {JSON_TYPES[kind]}")
 
 
 def _field[T](fields: Mapping[str, Any], key: str, path: str, read: _Read[T]) -> T:

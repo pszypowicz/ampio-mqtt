@@ -253,7 +253,12 @@ def test_a_broken_section_names_itself_and_its_anchor(
 @pytest.mark.parametrize(
     ("old", "new", "words", "place"),
     [
-        ("var At=", 'var Me=(e=>(e[e.X=0]="X",e))(Me||{});var At=', "enums", "Me"),
+        (
+            "var At=",
+            'var Me=(e=>(e[e.X=0]="X",e))(Me||{});var At=',
+            "enums",
+            "a second enum on the variable Me",
+        ),
         (
             "[Me.EXTRA]:Ex",
             '[Me.EXTRA]:Ex,99:{name:"NINE"}',
@@ -279,7 +284,21 @@ def test_a_broken_section_names_itself_and_its_anchor(
             "special-function table",
             "trigger-type",
         ),
-        ("type:At.rol", "type:Dk.u8", "function table", "'5_0'"),
+        (
+            "type:At.rol",
+            "type:Dk.u8",
+            "function table",
+            (
+                "function '5_0' names the enum 'Dk' in the field type, "
+                "not the action-type enum"
+            ),
+        ),
+        (
+            '"5_0":{uuid:"5_0",type:At.rol,',
+            '"5_0":{uuid:"5_0",',
+            "function table",
+            "function '5_0' has no field type",
+        ),
         (
             "const $F=",
             "const Zz={1:{action:{2:{sfId:Me.ROLLER,actionType:At.rol}}}};const $F=",
@@ -295,6 +314,60 @@ def test_a_refused_value_names_its_section_and_place(
         extract_catalogue(_broken(old, new))
     assert words in str(caught.value)
     assert place in str(caught.value)
+
+
+_ROLLER_BROADCASTS = "unused:!1,broadcasts:{5:{ioOffset:0,ioCount:6,dataType:Dk.u8}}"
+
+
+def test_a_later_fixed_entry_wins_a_broadcast_type() -> None:
+    # ROLLER (sf 5) and MRT (sf 7) both give the fixed type 200.
+    catalogue = extract_catalogue(
+        _broken(
+            _ROLLER_BROADCASTS,
+            "unused:!1,fixedBroadcast:!0,broadcasts:{5:{ioOffset:0,ioCount:6,"
+            "dataType:Dk.u8},200:{ioOffset:9,ioCount:1,dataType:Dk.u8}}",
+        )
+    )
+    assert catalogue.fixed_broadcasts == {
+        5: TableLayout(5, 0, 0, 6, "u8"),
+        200: TableLayout(7, 0, 48, 2, "u8"),
+        201: TableLayout(7, 0, 0, 2, "u8"),
+    }
+    assert list(catalogue.fixed_broadcasts) == [5, 200, 201]
+
+
+def test_a_later_generic_entry_wins_a_broadcast_type() -> None:
+    # OUT_BIN (sf 1) and ROLLER (sf 5) both give the generic type 12.
+    catalogue = extract_catalogue(
+        _broken(
+            _ROLLER_BROADCASTS,
+            "unused:!1,genericBroadcast:!0,broadcasts:{5:{ioOffset:0,ioCount:6,"
+            "dataType:Dk.u8},12:{ioOffset:3,ioCount:2,dataType:Dk.u8}}",
+        )
+    )
+    assert catalogue.generic_broadcasts == {
+        5: TableLayout(5, 0, 0, 6, "u8"),
+        12: TableLayout(5, 0, 3, 2, "u8"),
+        14: TableLayout(1, 0, 6, 6, "bin"),
+    }
+    assert list(catalogue.generic_broadcasts) == [5, 12, 14]
+
+
+def test_a_visual_type_reads_its_member_name() -> None:
+    catalogue = extract_catalogue(
+        _broken('name:"ROLLER",rw:Rw.rw,', 'name:"ROLLER",rw:Rw.rw,visualType:Rw.w,')
+    )
+    assert catalogue.special_functions[5].visual_type == "w"
+
+
+def test_a_sub_function_trigger_type_reads_its_member_name() -> None:
+    catalogue = extract_catalogue(
+        _broken(
+            'name:"OUT_STATE",actionType:At.BinSimple,',
+            'name:"OUT_STATE",actionType:At.BinSimple,sfTrgType:Tg.rolTrg,',
+        )
+    )
+    assert catalogue.special_functions[1].sub_functions[2].trigger_type == "rolTrg"
 
 
 def test_a_message_quotes_at_most_40_characters_of_a_bundle_value() -> None:
