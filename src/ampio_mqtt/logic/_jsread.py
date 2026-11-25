@@ -280,7 +280,9 @@ class BundleText:
     assignment operator, a compound assignment to it, a ``delete`` of one of
     its members, or ``Object.assign``, ``Object.defineProperty``,
     ``Object.defineProperties`` or ``Object.setPrototypeOf`` with it as the
-    first argument. A read refuses a written constant or enum.
+    first argument. The text changes a constant when it writes to it, and an
+    enum when it writes to it or assigns it more than once. A read refuses a
+    changed constant or enum.
     """
 
     def __init__(self, text: str) -> None:
@@ -323,7 +325,7 @@ class BundleText:
         """The variable of the one enum that has ``member``.
 
         Raises :class:`ReaderError` when no enum or several enums have it, or
-        when the text writes to that enum.
+        when the text changes that enum.
         """
         owners = [var for var, members in self._enums.items() if member in members]
         if not owners:
@@ -333,7 +335,7 @@ class BundleText:
                 self._enum_starts[owners[1]],
                 f"enums {_shown(', '.join(owners))} have the member {_shown(member)}",
             )
-        self._refuse_written("enum", owners[0], self._enum_starts[owners[0]])
+        self._refuse_changed_enum(owners[0], self._enum_starts[owners[0]])
         return owners[0]
 
     def _refuse_written(self, kind: str, name: str, at: int) -> None:
@@ -342,6 +344,15 @@ class BundleText:
             raise ReaderError(
                 at, f"{kind} {_shown(name)} is written outside its definition"
             )
+
+    def _refuse_changed_enum(self, enum: str, at: int) -> None:
+        """Raise :class:`ReaderError` at ``at`` when the text changes ``enum``."""
+        assignments = self._assignments[enum]
+        if assignments > 1:
+            raise ReaderError(
+                at, f"enum {_shown(enum)} is assigned {assignments} times"
+            )
+        self._refuse_written("enum", enum, at)
 
     def constant_sites(self, name: str) -> tuple[int, ...]:
         """The value offsets of each definition of ``name``, ascending."""
@@ -361,7 +372,7 @@ class BundleText:
         """The literal at ``start``, and the offset just past it.
 
         Raises :class:`ReaderError` for text outside the literal subset, and
-        for a reference to a written constant or enum.
+        for a reference to a changed constant or enum.
         """
         if not 0 <= start <= len(self._text):
             raise ReaderError(start, "offset outside the text")
@@ -375,7 +386,7 @@ class BundleText:
         Raises :class:`ReaderError` unless ``name`` is assigned exactly once, by
         an object or array literal that ends its definition. Also raises when
         the text writes to ``name``, and for a value outside the literal subset
-        or a reference to a written constant or enum. Without one literal
+        or a reference to a changed constant or enum. Without one literal
         assignment, or for a written ``name``, the error is at character 0.
         """
         return _Reader(self, 0).constant(name, 0)
@@ -600,7 +611,7 @@ class _Reader:
         members = self._bundle.enums.get(enum)
         if members is None:
             raise ReaderError(at, f"unresolved enum {_shown(enum)}")
-        self._bundle._refuse_written("enum", enum, at)
+        self._bundle._refuse_changed_enum(enum, at)
         if member not in members:
             raise ReaderError(i, f"unresolved member {_shown(f'{enum}.{member}')}")
         return EnumRef(enum, member, members[member])

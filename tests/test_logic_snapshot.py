@@ -212,6 +212,49 @@ def test_load_refuses_a_lone_surrogate(edit: Any) -> None:
         load_snapshot(json.dumps(document))
 
 
+@pytest.mark.parametrize(
+    ("changes", "what"),
+    [
+        ({"flag_conditions": {"List": [{"name": "\ud800"}]}}, "'flag_conditions'"),
+        ({"flag_conditions": {"List": [], "\udc00": 1}}, "'flag_conditions'"),
+        ({"device_list": {"devices": ["\ud83d"]}}, "'device_list'"),
+        ({"data": {"List": [{"\ud800": 1}]}}, "'data'"),
+        ({"scenes": {"List": [], "Status": ["\udc00"]}}, "'scenes'"),
+        ({"library": "\ud800"}, "the snapshot"),
+        ({"server_version": "\udc00"}, "the snapshot"),
+    ],
+)
+def test_a_snapshot_refuses_a_lone_surrogate(
+    changes: dict[str, Any], what: str
+) -> None:
+    with pytest.raises(SnapshotError, match="lone surrogate") as caught:
+        _snapshot(**changes)
+    assert what in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"name": "\ud800", "kind": "flaga", "leaf": "leaf_x"},
+        {"name": None, "kind": "\udc00", "leaf": "leaf_x"},
+        {"name": None, "kind": "flaga", "leaf": "\ud83d"},
+    ],
+)
+def test_a_snapshot_object_refuses_a_lone_surrogate(fields: dict[str, Any]) -> None:
+    with pytest.raises(SnapshotError, match="lone surrogate"):
+        SnapshotObject(id=1, **fields)
+
+
+def test_a_bundle_reference_refuses_a_lone_surrogate() -> None:
+    with pytest.raises(SnapshotError, match="lone surrogate"):
+        BundleRef(asset="index-\ud800.js", sha256="0" * 64)
+
+
+def test_a_snapshot_keeps_a_surrogate_pair() -> None:
+    snapshot = _snapshot(flag_conditions={"List": [{"name": "\U0001f600"}]})
+    assert load_snapshot(dump_snapshot(snapshot)) == snapshot
+
+
 def test_load_reads_an_escaped_surrogate_pair() -> None:
     document = _document()
     document["objects"][0]["name"] = "\U0001f600"

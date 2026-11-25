@@ -976,6 +976,34 @@ def test_logic_snapshot_exits_1_when_the_broker_fails(
     assert _names(tmp_path) == ["snapshot.json"]
 
 
+def test_logic_snapshot_exits_1_when_a_reply_cannot_be_written_as_utf8(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    class Unwritable(_FakeAdmin):
+        async def capture_logic(self) -> LogicSnapshot:
+            self.calls.append("capture_logic")
+            return dataclasses.replace(
+                _CAPTURED, flag_conditions={"List": [{"name": "\ud800"}]}
+            )
+
+    fake = Unwritable()
+    out = tmp_path / "snapshot.json"
+    out.write_text("old\n", encoding="utf-8")
+    args = _snapshot_args("--out", str(out))
+    code = _logic.run_snapshot(
+        args, _ADMIN_CONN, fetch=_fetching(_FETCHED, []), client_factory=fake.factory
+    )
+    assert code == 1
+    captured = capsys.readouterr()
+    assert captured.err == (
+        "logic snapshot: the snapshot reply 'flag_conditions' holds a lone surrogate\n"
+    )
+    assert captured.out == ""
+    assert fake.calls == ["connect", "capture_logic", "disconnect"]
+    assert out.read_text(encoding="utf-8") == "old\n"
+    assert _names(tmp_path) == ["snapshot.json"]
+
+
 def test_logic_snapshot_exits_1_when_the_download_fails(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -20,10 +20,21 @@ class SnapshotError(AmpioError, ValueError):
     """Raised when a snapshot breaks the ``ampio-logic-snapshot/1`` format."""
 
 
+def _check_utf8(value: object, what: str) -> None:
+    """Refuse ``value`` when its JSON text holds a lone surrogate."""
+    try:
+        json.dumps(value, ensure_ascii=False).encode("utf-8")
+    except UnicodeEncodeError as err:
+        raise SnapshotError(f"{what} holds a lone surrogate") from err
+
+
 def _check_reply(
     name: str, reply: object, rows: str, *, rows_are_objects: bool
 ) -> None:
-    """Refuse a reply that lacks the envelope its capture always carries."""
+    """Refuse a reply that lacks the envelope its capture always carries.
+
+    A lone surrogate anywhere in the reply, in a key or a value, is refused too.
+    """
     if not isinstance(reply, dict):
         raise SnapshotError(f"the snapshot reply {name!r} is not a JSON object")
     found = reply.get(rows)
@@ -31,14 +42,15 @@ def _check_reply(
         raise SnapshotError(f"the snapshot reply {name!r} has no {rows!r} list")
     if rows_are_objects and not all(isinstance(row, dict) for row in found):
         raise SnapshotError(f"a row of the snapshot reply {name!r} is not an object")
+    _check_utf8(reply, f"the snapshot reply {name!r}")
 
 
 @dataclass(frozen=True, slots=True)
 class BundleRef:
     """The web bundle a snapshot was captured under.
 
-    Raises :class:`SnapshotError` for an empty ``asset`` or a ``sha256``
-    that is not 64 lowercase hex digits.
+    Raises :class:`SnapshotError` for an empty ``asset``, an ``asset`` with a
+    lone surrogate, or a ``sha256`` that is not 64 lowercase hex digits.
     """
 
     asset: str  # the bundle's file name, `index-<hash>.js`
@@ -50,13 +62,15 @@ class BundleRef:
                 "a bundle reference needs an asset name and a sha256 of "
                 "64 lowercase hex digits"
             )
+        _check_utf8(self.asset, "the bundle reference")
 
 
 @dataclass(frozen=True, slots=True)
 class SnapshotObject:
     """One object of the catalogue the capturing client held.
 
-    Raises :class:`SnapshotError` for a bool ``id``.
+    Raises :class:`SnapshotError` for a bool ``id``, and for a lone surrogate
+    in ``name``, ``kind`` or ``leaf``.
     """
 
     id: int
@@ -68,6 +82,7 @@ class SnapshotObject:
         # JSON true reads as a Python bool, which is an int subclass.
         if isinstance(self.id, bool):
             raise SnapshotError("the snapshot object id is not an int")
+        _check_utf8([self.name, self.kind, self.leaf], "a snapshot object")
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,6 +94,8 @@ class LogicSnapshot:
     scene table. Each is the decoded JSON reply and is otherwise untouched,
     and each holds secrets verbatim. The device list must carry a ``devices``
     list and each table a ``List`` of objects, else :class:`SnapshotError`.
+    A lone surrogate in a reply, ``library`` or ``server_version`` raises
+    :class:`SnapshotError` too.
     ``bundle`` is None when the capture did not fetch the web bundle.
 
     ``captured_at`` is a timezone-aware time that falls on a whole second in
@@ -111,6 +128,7 @@ class LogicSnapshot:
             "flag_conditions", self.flag_conditions, "List", rows_are_objects=True
         )
         _check_reply("scenes", self.scenes, "List", rows_are_objects=True)
+        _check_utf8([self.library, self.server_version], "the snapshot")
 
 
 def dump_snapshot(snapshot: LogicSnapshot) -> str:
@@ -154,10 +172,7 @@ def load_snapshot(text: str) -> LogicSnapshot:
         raise SnapshotError("the snapshot is not JSON") from err
     if not isinstance(document, dict):
         raise SnapshotError("a logic snapshot is a JSON object")
-    try:
-        json.dumps(document, ensure_ascii=False).encode("utf-8")
-    except UnicodeEncodeError as err:
-        raise SnapshotError("the snapshot holds a lone surrogate") from err
+    _check_utf8(document, "the snapshot")
     found = document.get("format")
     if found != SNAPSHOT_FORMAT:
         raise SnapshotError(

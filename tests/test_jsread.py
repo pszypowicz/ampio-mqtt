@@ -467,3 +467,25 @@ def test_a_written_name_quotes_at_most_40_characters() -> None:
     assert caught.value.reason == (
         f"constant {'W' * 40}... is written outside its definition"
     )
+
+
+@pytest.mark.parametrize("assignment", ["Me={};", "Me = f();", "function g(Me=1){}"])
+def test_a_reassigned_enum_refuses_its_use(assignment: str) -> None:
+    bundle = BundleText(_ENUMS + assignment + "const Y={a:Me.B},K={[Me.B]:1};")
+    reason = _reason("enum Me is assigned 2 times")
+    for name in ("Y", "K"):
+        with pytest.raises(ReaderError, match=reason):
+            bundle.read_constant(name)
+    with pytest.raises(ReaderError, match=reason):
+        bundle.enum_with_member("B")
+
+
+def test_a_reassigned_enum_that_no_read_uses_is_no_refusal() -> None:
+    bundle = BundleText(_ENUMS + "Dk={};const Y={a:Me.B,s:St.Trg};")
+    assert bundle.read_constant("Y") == {
+        "a": EnumRef("Me", "B", 5),
+        "s": EnumRef("St", "Trg", "trg"),
+    }
+    assert bundle.enum_with_member("B") == "Me"
+    with pytest.raises(ReaderError, match=_reason("enum Dk is assigned 2 times")):
+        bundle.enum_with_member("bin")

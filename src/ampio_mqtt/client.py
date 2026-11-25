@@ -1903,8 +1903,9 @@ class AmpioAdminClient(AmpioClient):
         list, so the call ends within twice that.
 
         Requires ``connect()`` to have completed. Raises
-        ``AmpioConnectionError`` if the broker is not connected and
-        ``AmpioTimeoutError`` if a reply does not arrive.
+        ``AmpioConnectionError`` if the broker is not connected,
+        ``AmpioTimeoutError`` if a reply does not arrive, and ``SnapshotError``
+        if a reply or an object holds text that UTF-8 cannot encode.
         """
         # The logic package loads on the first capture, so importing the
         # client stays light.

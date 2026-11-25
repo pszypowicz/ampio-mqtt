@@ -347,6 +347,29 @@ def test_a_write_to_a_name_a_section_reads_is_refused(
     assert f"{reason} outside its definition" in str(caught.value)
 
 
+@pytest.mark.parametrize(
+    ("assignment", "words", "reason"),
+    [
+        ("Me={};", "special-function enum", "enum Me is assigned 2 times"),
+        ("Dk={};", "special-function table", "enum Dk is assigned 2 times"),
+    ],
+)
+def test_a_reassigned_enum_a_section_uses_is_refused(
+    assignment: str, words: str, reason: str
+) -> None:
+    with pytest.raises(CatalogueError) as caught:
+        extract_catalogue(_broken("const qp=1", assignment + "const qp=1"))
+    assert words in str(caught.value)
+    assert reason in str(caught.value)
+
+
+def test_a_reassigned_enum_no_section_uses_is_no_refusal() -> None:
+    catalogue = extract_catalogue(_broken("const qp=1", "St={};const qp=1"))
+    for field in Catalogue.__dataclass_fields__:
+        if field != "bundle_sha256":
+            assert getattr(catalogue, field) == getattr(_EXPECTED, field), field
+
+
 def test_a_write_to_an_unrelated_name_is_no_refusal() -> None:
     catalogue = extract_catalogue(_broken("const qp=1", "Zz.k=1;const qp=1"))
     for field in Catalogue.__dataclass_fields__:
