@@ -329,6 +329,38 @@ def test_a_long_run_of_digits_keeps_the_anchor_search_linear() -> None:
 
 
 @pytest.mark.parametrize(
+    "tail",
+    [
+        b"/*" + b"a. " * 200_000 + b"*/",
+        b"/*" + b"a[0]. " * 200_000 + b"*/",
+        b"/*" + b"a ." * 200_000 + b"*/",
+        b"/*x[" + b"a. " * 200_000 + b"]*/",
+    ],
+    ids=["a. ", "a[0]. ", "a .", "a. in one key"],
+)
+def test_a_long_member_chain_keeps_the_write_scan_linear(tail: bytes) -> None:
+    start = time.perf_counter()
+    catalogue = extract_catalogue(_MINI + tail)
+    assert time.perf_counter() - start < 5
+    assert catalogue.special_functions == _EXPECTED.special_functions
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        'P=(e=>(e[e.OUT_BIN=99]="OUT_BIN",e[e.OUT_BIN=99]="OUT_BIN",e))(Me||{});',
+        'P=(e=>(e[e.OUT_BIN=9007199254740992]="OUT_BIN",e))(Me||{});',
+        'P=(e=>(e[e.OUT_BIN=99]="OUT_BIN",e))(Me||{});',
+    ],
+)
+def test_an_enum_iife_not_taken_on_a_used_enum_is_refused(other: str) -> None:
+    with pytest.raises(CatalogueError) as caught:
+        extract_catalogue(_broken("const qp=1", other + "const qp=1"))
+    assert "special-function enum" in str(caught.value)
+    assert "enum Me is changed outside its definition" in str(caught.value)
+
+
+@pytest.mark.parametrize(
     ("write", "words", "reason"),
     [
         ("Me.OUT_BIN=99;", "special-function enum", "enum Me is written"),

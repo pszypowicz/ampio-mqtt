@@ -59,15 +59,18 @@ _ASSIGNMENT = re.compile(rf"(?<![\w$.])({_ID}){_WS}=(?![=>])")
 
 # The writes to a name other than a plain assignment. Group 1 is the name.
 # `_COMPOUND` is an assignment operator without its final "=", and `_PART` one
-# member access. A computed key is on one line and holds at most one level of
-# nested brackets. A shorter name, gap or key never completes a match, so
-# those quantifiers are possessive. `Object` and `delete` come before their
-# lookbehind, so the search can skip ahead to the literal.
+# member access. A member name follows its dot directly, as a minifier writes
+# it. A name after a gap can start a match of its own, so a chain that took a
+# gap after the dot would be walked again from each such name. A computed key
+# is on one line and holds at most one level of nested brackets. A shorter
+# name, gap or key never completes a match, so those quantifiers are
+# possessive. `Object` and `delete` come before their lookbehind, so the
+# search can skip ahead to the literal.
 _NAME = r"[A-Za-z_$][A-Za-z0-9_$]*+"
 _GAP = r"[ \t\n\r]*+"
 _COMPOUND = r"(?:[-+*/%&|^]|\*\*|<<|>>>?|&&|\|\||\?\?)"
 _KEY = r"\[(?:[^\[\]\n\r]++|\[[^\[\]\n\r]*+\])*+\]"
-_PART = rf"(?:{_GAP}\.{_GAP}{_NAME}|{_GAP}{_KEY})"
+_PART = rf"(?:{_GAP}\.{_NAME}|{_GAP}{_KEY})"
 _WRITES = (
     # `NAME.x=`, `NAME[k]+=`, `NAME.x[k].y??=`, and `NAME+=` on the name itself
     re.compile(
@@ -83,6 +86,7 @@ _WRITES = (
 )
 
 _WHITESPACE = frozenset(" \t\n\r")
+_DECLARATIONS = ("var", "let", "const")
 _CONSTANT_ENDS = frozenset(",;})")
 _DIGITS = frozenset("0123456789")
 _IDENTIFIER_START = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_$")
@@ -268,6 +272,37 @@ def _enum_members(text: str, enum: re.Match[str]) -> dict[str, int | str] | None
     return members
 
 
+def _skip_back(text: str, end: int) -> int:
+    """The offset where the run of whitespace that ends at ``end`` starts."""
+    while end > 0 and text[end - 1] in _WHITESPACE:
+        end -= 1
+    return end
+
+
+def _declares(text: str, start: int, name: str) -> bool:
+    """Whether a declaration assigns the value at ``start`` to ``name``.
+
+    The text before ``start`` must read ``name=`` after ``var``, ``let`` or
+    ``const`` and whitespace, or after a comma. Whitespace may also stand
+    between the name, the "=" and the value.
+    """
+    equals = _skip_back(text, start)
+    if text[equals - 1 : equals] != "=":
+        return False
+    end = _skip_back(text, equals - 1)
+    begin = end - len(name)
+    if not text.endswith(name, 0, end) or text[begin - 1 : begin] in _IDENTIFIER_PART:
+        return False
+    before = _skip_back(text, begin)
+    if text[before - 1 : before] == ",":
+        return True
+    return before < begin and any(
+        text.endswith(word, 0, before)
+        and text[before - len(word) - 1 : before - len(word)] not in _IDENTIFIER_PART
+        for word in _DECLARATIONS
+    )
+
+
 class BundleText:
     """One bundle's text, with its enums collected and its constants indexed.
 
@@ -280,9 +315,13 @@ class BundleText:
     assignment operator, a compound assignment to it, a ``delete`` of one of
     its members, or ``Object.assign``, ``Object.defineProperty``,
     ``Object.defineProperties`` or ``Object.setPrototypeOf`` with it as the
-    first argument. The text changes a constant when it writes to it, and an
-    enum when it writes to it or assigns it more than once. A read refuses a
+    first argument. The text changes a constant when it writes to it. It
+    changes an enum when it writes to it, assigns it more than once, or passes
+    it to an enum IIFE that the collector does not take. A read refuses a
     changed constant or enum.
+
+    The collector takes an enum IIFE ``(P=>(...))(VAR||{})`` only as the value
+    that ``var``, ``let``, ``const`` or a comma assigns to that same VAR.
     """
 
     def __init__(self, text: str) -> None:
@@ -290,9 +329,13 @@ class BundleText:
         enums: dict[str, Mapping[str, int | str]] = {}
         self._enum_starts: dict[str, int] = {}
         found = chain(_NUMERIC_ENUM.finditer(text), _STRING_ENUM.finditer(text))
+        passed: list[str] = []  # the variables of the IIFEs not taken
         for enum in sorted(found, key=lambda match: match.start()):
-            members = _enum_members(text, enum)
+            members = None
+            if _declares(text, enum.start(), enum["var"]):
+                members = _enum_members(text, enum)
             if members is None:
+                passed.append(enum["var"])
                 continue
             if enum["var"] in enums:
                 raise ReaderError(
@@ -302,6 +345,8 @@ class BundleText:
             enums[enum["var"]] = MappingProxyType(members)
             self._enum_starts[enum["var"]] = enum.start()
         self._enums: Mapping[str, Mapping[str, int | str]] = MappingProxyType(enums)
+        # An IIFE the collector does not take still sets members on its variable.
+        self._passed = frozenset(var for var in passed if var in enums)
         sites: dict[str, list[int]] = {}
         self._starts: list[int] = []
         self._start_names: list[str] = []
@@ -351,6 +396,10 @@ class BundleText:
         if assignments > 1:
             raise ReaderError(
                 at, f"enum {_shown(enum)} is assigned {assignments} times"
+            )
+        if enum in self._passed:
+            raise ReaderError(
+                at, f"enum {_shown(enum)} is changed outside its definition"
             )
         self._refuse_written("enum", enum, at)
 

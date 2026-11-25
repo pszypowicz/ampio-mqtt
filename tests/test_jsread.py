@@ -388,7 +388,7 @@ _WRITTEN_CONSTANT = "constant Ref is written outside its definition"
         "Ref[k[0],k[1]].a=1;",
         "Ref.a.b=2;",
         "Ref.a[0].b+=2;",
-        "Ref . a [ 0 ]\n= 2;",
+        "Ref .a [ 0 ]\n= 2;",
         "Ref+=1;",
         "Ref ||= 1;",
         "Object.assign(Ref,{a:2});",
@@ -433,6 +433,14 @@ def test_a_read_or_a_write_to_another_name_leaves_a_constant_readable(
     other: str,
 ) -> None:
     bundle = BundleText(f"const Ref={{a:1}};{other}const Y={{a:Ref}};")
+    assert bundle.read_constant("Y") == {"a": {"a": 1}}
+
+
+@pytest.mark.parametrize("write", ["Ref. a=2;", "Ref.\na=2;", "Ref . a [ 0 ]\n= 2;"])
+def test_a_gap_after_the_dot_is_no_member_write(write: str) -> None:
+    # The scan takes a member name only right after its dot, as a minifier
+    # writes it.
+    bundle = BundleText(f"const Ref={{a:1}};{write}const Y={{a:Ref}};")
     assert bundle.read_constant("Y") == {"a": {"a": 1}}
 
 
@@ -489,3 +497,61 @@ def test_a_reassigned_enum_that_no_read_uses_is_no_refusal() -> None:
     assert bundle.enum_with_member("B") == "Me"
     with pytest.raises(ReaderError, match=_reason("enum Dk is assigned 2 times")):
         bundle.enum_with_member("bin")
+
+
+@pytest.mark.parametrize(
+    ("other", "use"),
+    [
+        ('P=(e=>(e[e.B=1]="B",e[e.B=1]="B",e))(Me||{});', "Me.B"),
+        ('P=(e=>(e[e.B=9007199254740992]="B",e))(Me||{});', "Me.B"),
+        ('P=(t=>(t.Trg="\\ud800",t))(St||{});', "St.Trg"),
+        ('P=(e=>(e[e.B=1]="B",e))(Me||{});', "Me.B"),
+        ('(e=>(e[e.B=1]="B",e))(Me||{});', "Me.B"),
+    ],
+)
+def test_an_enum_iife_not_taken_changes_its_variable(other: str, use: str) -> None:
+    bundle = BundleText(_ENUMS + other + f"const Y={{a:{use}}};")
+    enum, member = use.split(".")
+    assert bundle.enums[enum][member] in (5, "trg")
+    reason = _reason(f"enum {enum} is changed outside its definition")
+    with pytest.raises(ReaderError, match=reason):
+        bundle.read_constant("Y")
+    with pytest.raises(ReaderError, match=reason):
+        bundle.enum_with_member(member)
+
+
+def test_an_enum_iife_not_taken_on_another_variable_changes_nothing() -> None:
+    text = _ENUMS + 'P=(e=>(e[e.B=1]="B",e[e.B=1]="B",e))(Zz||{});const Y={a:Me.B};'
+    assert BundleText(text).read_constant("Y") == {"a": EnumRef("Me", "B", 5)}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'Me=5;X=(e=>(e[e.A=0]="A",e))(Me||{});',
+        'var X=(e=>(e[e.A=0]="A",e))(Me||{});',
+        '(e=>(e[e.A=0]="A",e))(Me||{});',
+        'f();Me=(e=>(e[e.A=0]="A",e))(Me||{});',
+        'xvar Me=(e=>(e[e.A=0]="A",e))(Me||{});',
+        'var$ Me=(e=>(e[e.A=0]="A",e))(Me||{});',
+        'varMe=(e=>(e[e.A=0]="A",e))(Me||{});',
+        'var Me==(e=>(e[e.A=0]="A",e))(Me||{});',
+        '$var Me=(e=>(e[e.A=0]="A",e))(Me||{});',
+        'var Me+=(e=>(e[e.A=0]="A",e))(Me||{});',
+        'x Me=(e=>(e[e.A=0]="A",e))(Me||{});',
+        'var oMe=(e=>(e[e.A=0]="A",e))(Me||{});',
+    ],
+)
+def test_an_enum_iife_assigned_to_another_name_is_not_collected(text: str) -> None:
+    assert BundleText(text).enums == {}
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    ["var Me=", "let Me=", "const Me=", "f(),Me=", "var\tMe =\n", "x;var Me= ", ",Me="],
+)
+def test_an_enum_iife_assigned_to_its_own_variable_is_collected(
+    declaration: str,
+) -> None:
+    bundle = BundleText(declaration + '(e=>(e[e.A=0]="A",e))(Me||{});')
+    assert bundle.enums == {"Me": {"A": 0}}
