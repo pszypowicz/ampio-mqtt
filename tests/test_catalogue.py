@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import time
 from pathlib import Path
 from typing import Any
 
@@ -319,6 +320,82 @@ def test_a_refused_value_names_its_section_and_place(
     assert place in str(caught.value)
 
 
+def test_a_long_run_of_digits_keeps_the_anchor_search_linear() -> None:
+    start = time.perf_counter()
+    catalogue = extract_catalogue(_MINI + b"/*" + b"9" * 200_000 + b"*/")
+    assert time.perf_counter() - start < 5
+    assert catalogue.broadcast_tables == _EXPECTED.broadcast_tables
+    assert catalogue.action_ids == _EXPECTED.action_ids
+
+
+@pytest.mark.parametrize(
+    ("write", "words", "reason"),
+    [
+        ("Me.OUT_BIN=99;", "special-function enum", "enum Me is written"),
+        ('Ex.name="CHANGED";', "special-function table", "constant Ex is written"),
+        ("Dk.u8+=1;", "special-function table", "enum Dk is written"),
+        ("delete Os.DALI;", "action-id enum", "enum Os is written"),
+        ("Object.assign(Am,{});", "action-id map", "constant Am is written"),
+    ],
+)
+def test_a_write_to_a_name_a_section_reads_is_refused(
+    write: str, words: str, reason: str
+) -> None:
+    with pytest.raises(CatalogueError) as caught:
+        extract_catalogue(_broken("const qp=1", write + "const qp=1"))
+    assert words in str(caught.value)
+    assert f"{reason} outside its definition" in str(caught.value)
+
+
+def test_a_write_to_an_unrelated_name_is_no_refusal() -> None:
+    catalogue = extract_catalogue(_broken("const qp=1", "Zz.k=1;const qp=1"))
+    for field in Catalogue.__dataclass_fields__:
+        if field != "bundle_sha256":
+            assert getattr(catalogue, field) == getattr(_EXPECTED, field), field
+
+
+@pytest.mark.parametrize(
+    ("copy", "words", "anchor"),
+    [
+        (
+            (
+                'const Other={"0_version":{uuid:"0_version",type:0,func:99,fNo:[],'
+                'funName:"OTHER",subName:[]}};'
+            ),
+            "function table",
+            "0_version",
+        ),
+        (
+            'const Other={0:{name:"IO_TYPE_NAME"}};',
+            "special-function table",
+            "IO_TYPE_NAME",
+        ),
+    ],
+)
+def test_a_literal_anchor_that_occurs_twice_is_refused(
+    copy: str, words: str, anchor: str
+) -> None:
+    for bundle in (_MINI + copy.encode(), copy.encode() + _MINI):
+        with pytest.raises(CatalogueError) as caught:
+            extract_catalogue(bundle)
+        assert words in str(caught.value)
+        assert anchor in str(caught.value)
+        assert "found 2 times" in str(caught.value)
+
+
+def test_overlapping_occurrences_of_a_literal_anchor_count_apart() -> None:
+    overlap = 'const Other=["0_version":{uuid:"0_version":{uuid:"0_version"];'
+    with pytest.raises(CatalogueError, match="found 3 times"):
+        extract_catalogue(_MINI + overlap.encode())
+
+
+def test_a_lone_surrogate_in_a_section_is_refused() -> None:
+    with pytest.raises(CatalogueError) as caught:
+        extract_catalogue(_broken('funName:"VERSION"', 'funName:"\\ud800"'))
+    assert "function table" in str(caught.value)
+    assert "lone surrogate" in str(caught.value)
+
+
 _ROLLER_BROADCASTS = "unused:!1,broadcasts:{5:{ioOffset:0,ioCount:6,dataType:Dk.u8}}"
 
 
@@ -454,6 +531,35 @@ def test_load_refuses_a_wrong_extractor_key_or_field(edit: Any) -> None:
     edit(document)
     with pytest.raises(CatalogueError):
         load_catalogue(json.dumps(document))
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        lambda d: d["functions"]["0_version"].update(fun_name="\ud800"),
+        lambda d: d["functions"]["0_0"]["sub_names"].append("\udc00"),
+        lambda d: d["enums"]["action_type"].update({"\ud800": 1}),
+        lambda d: d.update({"\udc00": None}),
+    ],
+)
+def test_load_refuses_a_lone_surrogate(edit: Any, tmp_path: Path) -> None:
+    catalogue = extract_catalogue(_MINI)
+    document = json.loads(dump_catalogue(catalogue))
+    edit(document)
+    text = json.dumps(document)
+    with pytest.raises(CatalogueError, match="lone surrogate"):
+        load_catalogue(text)
+    (tmp_path / f"{catalogue.bundle_sha256}.json").write_text(text, encoding="utf-8")
+    with pytest.raises(CatalogueError, match="lone surrogate"):
+        cached_catalogue(tmp_path, catalogue.bundle_sha256)
+
+
+def test_load_reads_an_escaped_surrogate_pair() -> None:
+    document = json.loads(dump_catalogue(extract_catalogue(_MINI)))
+    document["functions"]["0_version"]["fun_name"] = "\U0001f600"
+    text = json.dumps(document)
+    assert "\\ud83d\\ude00" in text
+    assert load_catalogue(text).functions["0_version"].fun_name == "\U0001f600"
 
 
 def test_load_accepts_any_integer_extractor() -> None:

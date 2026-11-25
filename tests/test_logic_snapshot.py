@@ -196,6 +196,30 @@ def test_load_refuses_another_format() -> None:
         load_snapshot(json.dumps(document))
 
 
+@pytest.mark.parametrize(
+    "edit",
+    [
+        lambda d: d["replies"]["data"]["List"][0].update(value="\ud800"),
+        lambda d: d["replies"]["scenes"].update({"\udc00": 1}),
+        lambda d: d["objects"][0].update(name="\ud83d"),
+        lambda d: d.update(added_later=["\udc00"]),
+    ],
+)
+def test_load_refuses_a_lone_surrogate(edit: Any) -> None:
+    document = _document()
+    edit(document)
+    with pytest.raises(SnapshotError, match="lone surrogate"):
+        load_snapshot(json.dumps(document))
+
+
+def test_load_reads_an_escaped_surrogate_pair() -> None:
+    document = _document()
+    document["objects"][0]["name"] = "\U0001f600"
+    text = json.dumps(document)
+    assert "\\ud83d\\ude00" in text
+    assert load_snapshot(text).objects[0].name == "\U0001f600"
+
+
 def test_a_year_below_1000_is_written_with_four_digits() -> None:
     snapshot = _snapshot(captured_at=datetime(999, 1, 1, tzinfo=UTC))
     assert _document(snapshot)["captured_at"] == "0999-01-01T00:00:00Z"

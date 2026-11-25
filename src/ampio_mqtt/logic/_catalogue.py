@@ -161,23 +161,27 @@ def dump_catalogue(catalogue: Catalogue) -> str:
 def load_catalogue(text: str) -> Catalogue:
     """Read a catalogue from its JSON text.
 
-    Raises :class:`CatalogueError` when the text is not JSON, names a schema
-    other than ``ampio-logic-catalogue/1``, lacks a field, holds a field of
-    the wrong JSON type, or holds a key that is not a decimal integer where
-    the form has an int key. Any integer ``extractor`` is accepted. A field
-    the form does not define is ignored.
+    Raises :class:`CatalogueError` when the text is not JSON, holds a lone
+    surrogate, names a schema other than ``ampio-logic-catalogue/1``, lacks a
+    field, holds a field of the wrong JSON type, or holds a key that is not a
+    decimal integer where the form has an int key. Any integer ``extractor``
+    is accepted. A field the form does not define is ignored.
     """
     return load_document(_document(text))
 
 
 def _document(text: str) -> dict[str, Any]:
-    """The JSON object in ``text``."""
+    """The JSON object in ``text``, which UTF-8 can encode."""
     try:
         document = json.loads(text)
     except (ValueError, RecursionError) as err:
         raise CatalogueError("the catalogue is not JSON") from err
     if not isinstance(document, dict):
         raise CatalogueError("a catalogue is a JSON object")
+    try:
+        json.dumps(document, ensure_ascii=False).encode("utf-8")
+    except UnicodeEncodeError as err:
+        raise CatalogueError("the catalogue holds a lone surrogate") from err
     return document
 
 

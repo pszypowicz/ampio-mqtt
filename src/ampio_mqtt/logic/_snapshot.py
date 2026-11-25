@@ -143,10 +143,10 @@ def dump_snapshot(snapshot: LogicSnapshot) -> str:
 def load_snapshot(text: str) -> LogicSnapshot:
     """Read a snapshot from its JSON text.
 
-    Raises :class:`SnapshotError` when the text is not JSON, names a format
-    other than ``ampio-logic-snapshot/1``, or lacks a field or a reply
-    envelope the format requires. A field this release does not know is
-    ignored.
+    Raises :class:`SnapshotError` when the text is not JSON, holds a lone
+    surrogate, names a format other than ``ampio-logic-snapshot/1``, or lacks
+    a field or a reply envelope the format requires. A field this release does
+    not know is ignored.
     """
     try:
         document = json.loads(text)
@@ -154,6 +154,10 @@ def load_snapshot(text: str) -> LogicSnapshot:
         raise SnapshotError("the snapshot is not JSON") from err
     if not isinstance(document, dict):
         raise SnapshotError("a logic snapshot is a JSON object")
+    try:
+        json.dumps(document, ensure_ascii=False).encode("utf-8")
+    except UnicodeEncodeError as err:
+        raise SnapshotError("the snapshot holds a lone surrogate") from err
     found = document.get("format")
     if found != SNAPSHOT_FORMAT:
         raise SnapshotError(

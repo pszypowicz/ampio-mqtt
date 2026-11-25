@@ -197,6 +197,7 @@ def test_the_collector_skips_an_enum_outside_its_grammar() -> None:
         'Big=(e=>(e[e.A=9007199254740992]="A",e))(Big||{}),'
         'Str=(t=>(t.A="a",t.A="b",t))(Str||{}),'
         'Mix=(e=>(e[e.A=0]="A",e.B="b",e))(Mix||{}),'
+        'Sur=(t=>(t.A="a",t.B="\\ud800",t))(Sur||{}),'
         'Deg=(t=>(t.C="\\u2103",t))(Deg||{});'
     )
     assert BundleText(text).enums == {"Deg": {"C": "\u2103"}}
@@ -237,7 +238,7 @@ def test_a_constant_read_before_keeps_the_bounds(warm: bool) -> None:
         ("[1+2*3-4,9- -4,-Me.B*2]", [3, 13, -10]),
         ("[1<<31,1<<32,-1|0,4294967297|0]", [-2147483648, 1, -1, 1]),
         ("[(Me.B),Me . B]", [EnumRef("Me", "B", 5)] * 2),
-        ('["\\ud83d\\ude00","\\ud83d"]', ["\U0001f600", "\ud83d"]),
+        ('["\\ud83d\\ude00"]', ["\U0001f600"]),
         ("{default:1,in:Me.B}", {"default": 1, "in": EnumRef("Me", "B", 5)}),
     ],
 )
@@ -270,6 +271,12 @@ def test_the_reader_follows_javascript_values(literal: str, expected: object) ->
         ('["a\nb"]', "unterminated string"),
         ("[!01]", "unexpected token '!'"),
         ("[void 01]", "unsupported word void"),
+        ('["\\ud800"]', "lone surrogate"),
+        ('["\\udc00"]', "lone surrogate"),
+        ('["\\ud83d"]', "lone surrogate"),
+        ('["\\ud83d\\x41"]', "lone surrogate"),
+        ('["\\ude00\\ud83d"]', "lone surrogate"),
+        ('["\\ud83d\\ude00\\ud83d"]', "lone surrogate"),
     ],
 )
 def test_the_reader_refuses_what_javascript_reads_otherwise(
@@ -350,3 +357,113 @@ def test_a_reason_quotes_at_most_40_characters_of_the_text() -> None:
     with pytest.raises(ReaderError) as caught:
         _read("{a:" + "f" * 100 + "(1)}")
     assert caught.value.reason == "call of " + "f" * 40 + "..."
+
+
+_WRITTEN_CONSTANT = "constant Ref is written outside its definition"
+
+
+@pytest.mark.parametrize(
+    "write",
+    [
+        "Ref.a=2;",
+        "Ref.a+=2;",
+        "Ref.a-=2;",
+        "Ref.a*=2;",
+        "Ref.a/=2;",
+        "Ref.a%=2;",
+        "Ref.a**=2;",
+        "Ref.a<<=2;",
+        "Ref.a>>=2;",
+        "Ref.a>>>=2;",
+        "Ref.a&=2;",
+        "Ref.a|=2;",
+        "Ref.a^=2;",
+        "Ref.a&&=2;",
+        "Ref.a||=2;",
+        "Ref.a??=2;",
+        "Ref[0]=2;",
+        'Ref["a"]=2;',
+        "Ref[k[0]]=1;",
+        "Ref[k[0]][j]=1;",
+        "Ref[k[0],k[1]].a=1;",
+        "Ref.a.b=2;",
+        "Ref.a[0].b+=2;",
+        "Ref . a [ 0 ]\n= 2;",
+        "Ref+=1;",
+        "Ref ||= 1;",
+        "Object.assign(Ref,{a:2});",
+        "Object.defineProperty(Ref,'a',{value:2});",
+        "Object.defineProperties(Ref,{a:{value:2}});",
+        "Object.setPrototypeOf(Ref,null);",
+        "globalThis.Object.assign(Ref.a,{});",
+        "Object . assign ( Ref ,{});",
+        "delete Ref.a;",
+        "delete Ref[0];",
+        "delete(Ref.a);",
+        "f(),delete Ref .a;",
+    ],
+)
+def test_a_write_to_a_constant_refuses_its_read(write: str) -> None:
+    for text in (
+        f"const Ref={{a:1}};{write}const Y={{a:Ref}};",
+        f"{write}const Ref={{a:1}},Y={{a:Ref}};",
+    ):
+        bundle = BundleText(text)
+        with pytest.raises(ReaderError, match=_reason(_WRITTEN_CONSTANT)):
+            bundle.read_constant("Ref")
+        with pytest.raises(ReaderError, match=_reason(_WRITTEN_CONSTANT)) as caught:
+            bundle.read_constant("Y")
+        assert caught.value.offset == text.index("{a:Ref}") + 3
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        "if(Ref.a==1||Ref.a===1||Ref.a!=1||Ref.a!==1)g();",
+        "if(Ref.a<=1||Ref.a>=1||Ref.a<1||Ref.a>1)g();",
+        "h(Ref.a=>1);",
+        "o.Ref.a=1,o.Ref=2,o[Ref.a]=3,$Ref.a=4,Ref2.a=5,a.Ref+=6;",
+        "m.delete(Ref.a),Object.keys(Ref),Object.assign({},Ref),MyObject.assign(Ref);",
+        "deleted(Ref.a),Objects.assign(Ref);",
+        "x=Ref.a+1,y=Ref[0]-1,z=Ref.a?1:2;",
+        "x=Ref[0],a[1]=2,o[Ref[0]]=3,o[Ref.a[0]]=4;",
+    ],
+)
+def test_a_read_or_a_write_to_another_name_leaves_a_constant_readable(
+    other: str,
+) -> None:
+    bundle = BundleText(f"const Ref={{a:1}};{other}const Y={{a:Ref}};")
+    assert bundle.read_constant("Y") == {"a": {"a": 1}}
+
+
+@pytest.mark.parametrize(
+    "write", ["Me.B=6;", "Me[5]=6;", "Me.B+=1;", "delete Me.B;", "Object.assign(Me);"]
+)
+def test_a_write_to_an_enum_refuses_its_use(write: str) -> None:
+    bundle = BundleText(_ENUMS + write + "const Y={a:Me.B},K={[Me.B]:1},N=[-Me.B];")
+    reason = _reason("enum Me is written outside its definition")
+    for name in ("Y", "K", "N"):
+        with pytest.raises(ReaderError, match=reason):
+            bundle.read_constant(name)
+    with pytest.raises(ReaderError, match=reason) as caught:
+        bundle.enum_with_member("B")
+    assert caught.value.offset == _ENUMS.index("(e=>(e[e.A=0]")
+    assert bundle.enum_with_member("Trg") == "St"
+
+
+def test_an_enum_iife_is_no_write_to_its_variable() -> None:
+    bundle = BundleText(_ENUMS + "const Y={a:Me.B,s:St.Trg};")
+    assert bundle.read_constant("Y") == {
+        "a": EnumRef("Me", "B", 5),
+        "s": EnumRef("St", "Trg", "trg"),
+    }
+
+
+def test_a_written_name_quotes_at_most_40_characters() -> None:
+    name = "W" * 100
+    bundle = BundleText(f"const {name}={{}};{name}.a=1;")
+    with pytest.raises(ReaderError) as caught:
+        bundle.read_constant(name)
+    assert caught.value.reason == (
+        f"constant {'W' * 40}... is written outside its definition"
+    )

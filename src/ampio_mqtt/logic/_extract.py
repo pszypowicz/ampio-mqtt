@@ -58,10 +58,14 @@ _ACTION_TYPE_ENUM = _Section("the action-type enum", "U8EnumP25")
 _BROADCAST_TABLE_ENUM = _Section("the broadcast-table enum", "ROLLER_BLOCK_6A")
 
 _SPECIAL_FUNCTIONS = _Section("the special-function table", 'name:"IO_TYPE_NAME"')
+# A regular-expression anchor can match only from the first digit of a run, so
+# the search stays linear on a long run of digits.
 _BROADCAST_TABLES = _Section(
-    "the broadcast-table map", r"\d+:\{broadcasts:\{\d+:\{sfId:", regex=True
+    "the broadcast-table map", r"(?<!\d)\d+:\{broadcasts:\{\d+:\{sfId:", regex=True
 )
-_ACTION_IDS = _Section("the action-id map", r"\d+:\{action:\{\d+:\{sfId:", regex=True)
+_ACTION_IDS = _Section(
+    "the action-id map", r"(?<!\d)\d+:\{action:\{\d+:\{sfId:", regex=True
+)
 _FUNCTIONS = _Section("the function table", '"0_version":{uuid:"0_version"')
 
 
@@ -69,8 +73,9 @@ def extract_catalogue(bundle: bytes) -> Catalogue:
     """Read Designer's function catalogue from the bytes of its web bundle.
 
     Raises :class:`CatalogueError` when the bundle is not UTF-8 text, or when
-    a part of the catalogue is missing or has a shape the extraction does not
-    read. The message names the part and the anchor that finds it.
+    a part of the catalogue is missing, occurs more than once, has a shape the
+    extraction does not read, or reads a name the bundle writes to. The
+    message names the part and the anchor that finds it.
     """
     try:
         text = bundle.decode("utf-8")
@@ -256,14 +261,19 @@ class _Extraction:
         """The value of the constant that holds the anchor of ``section``.
 
         Every match of a regular-expression anchor must lie inside that
-        constant. A literal anchor is found at its first occurrence.
+        constant. A literal anchor must occur exactly once, overlaps counted.
         """
         if section.regex:
             found = re.finditer(section.anchor, self._text, re.ASCII)
             spans = [match.span() for match in found]
         else:
+            spans = []
             at = self._text.find(section.anchor)
-            spans = [(at, at + len(section.anchor))] if at >= 0 else []
+            while at >= 0:
+                spans.append((at, at + len(section.anchor)))
+                at = self._text.find(section.anchor, at + 1)
+            if len(spans) > 1:
+                raise section.error(f"the anchor is found {len(spans)} times")
         if not spans:
             raise section.error("the bundle does not hold the anchor")
         try:

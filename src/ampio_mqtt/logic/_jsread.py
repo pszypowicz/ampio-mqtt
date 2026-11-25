@@ -57,6 +57,31 @@ _CONSTANT = re.compile(
 # must also match here, so a name with a literal site counts at least once.
 _ASSIGNMENT = re.compile(rf"(?<![\w$.])({_ID}){_WS}=(?![=>])")
 
+# The writes to a name other than a plain assignment. Group 1 is the name.
+# `_COMPOUND` is an assignment operator without its final "=", and `_PART` one
+# member access. A computed key is on one line and holds at most one level of
+# nested brackets. A shorter name, gap or key never completes a match, so
+# those quantifiers are possessive. `Object` and `delete` come before their
+# lookbehind, so the search can skip ahead to the literal.
+_NAME = r"[A-Za-z_$][A-Za-z0-9_$]*+"
+_GAP = r"[ \t\n\r]*+"
+_COMPOUND = r"(?:[-+*/%&|^]|\*\*|<<|>>>?|&&|\|\||\?\?)"
+_KEY = r"\[(?:[^\[\]\n\r]++|\[[^\[\]\n\r]*+\])*+\]"
+_PART = rf"(?:{_GAP}\.{_GAP}{_NAME}|{_GAP}{_KEY})"
+_WRITES = (
+    # `NAME.x=`, `NAME[k]+=`, `NAME.x[k].y??=`, and `NAME+=` on the name itself
+    re.compile(
+        rf"(?<![\w$.])({_NAME})(?:{_PART}++{_GAP}{_COMPOUND}?|{_GAP}{_COMPOUND})"
+        rf"=(?![=>])"
+    ),
+    re.compile(
+        rf"Object(?<![\w$]Object){_GAP}\.{_GAP}"
+        rf"(?:assign|defineProperties|defineProperty|setPrototypeOf)"
+        rf"{_GAP}\({_GAP}({_NAME})"
+    ),
+    re.compile(rf"delete(?<![\w$.]delete)[ \t\n\r(]++({_NAME}){_GAP}[.\[]"),
+)
+
 _WHITESPACE = frozenset(" \t\n\r")
 _CONSTANT_ENDS = frozenset(",;})")
 _DIGITS = frozenset("0123456789")
@@ -183,7 +208,8 @@ def _int32(value: int) -> int:
 def _decode_string(text: str, start: int) -> tuple[str, int]:
     """The double-quoted string at ``start``, and the offset just past it.
 
-    A surrogate pair combines into one character, as in UTF-16.
+    A surrogate pair combines into one character, as in UTF-16. A surrogate
+    outside a pair raises :class:`ReaderError`.
     """
     parts: list[str] = []
     i = start + 1
@@ -210,17 +236,18 @@ def _decode_string(text: str, start: int) -> tuple[str, int]:
         i += 2 + width
     value = "".join(parts)
     if _SURROGATE.search(value):
-        value = value.encode("utf-16-le", "surrogatepass").decode(
-            "utf-16-le", "surrogatepass"
-        )
+        try:
+            value = value.encode("utf-16-le", "surrogatepass").decode("utf-16-le")
+        except UnicodeDecodeError:
+            raise ReaderError(start, "lone surrogate") from None
     return value, i + 1
 
 
 def _enum_members(text: str, enum: re.Match[str]) -> dict[str, int | str] | None:
     """The members of a matched enum, or None when it is not an enum.
 
-    A repeated member and a numeric value outside the safe range break the
-    enum grammar.
+    A repeated member, a numeric value outside the safe range and a string
+    value with a lone surrogate break the enum grammar.
     """
     members: dict[str, int | str] = {}
     start, end = enum.span("members")
@@ -234,7 +261,10 @@ def _enum_members(text: str, enum: re.Match[str]) -> dict[str, int | str] | None
         for member in _STRING_MEMBER.finditer(text, start, end):
             if member[1] in members:
                 return None
-            members[member[1]] = _decode_string(text, member.start(2))[0]
+            try:
+                members[member[1]] = _decode_string(text, member.start(2))[0]
+            except ReaderError:
+                return None
     return members
 
 
@@ -245,6 +275,12 @@ class BundleText:
     constant read more than once gives the same object each time, so the
     values a read returns are shared between reads. Callers must treat every
     returned value as read-only.
+
+    A name is written when the text holds a member write to it with any
+    assignment operator, a compound assignment to it, a ``delete`` of one of
+    its members, or ``Object.assign``, ``Object.defineProperty``,
+    ``Object.defineProperties`` or ``Object.setPrototypeOf`` with it as the
+    first argument. A read refuses a written constant or enum.
     """
 
     def __init__(self, text: str) -> None:
@@ -273,6 +309,9 @@ class BundleText:
             self._start_names.append(constant[1])
         self._sites = {name: tuple(offsets) for name, offsets in sites.items()}
         self._assignments = Counter(match[1] for match in _ASSIGNMENT.finditer(text))
+        self._written = frozenset(
+            match[1] for pattern in _WRITES for match in pattern.finditer(text)
+        )
         self._resolved: dict[str, _Resolved] = {}
 
     @property
@@ -283,7 +322,8 @@ class BundleText:
     def enum_with_member(self, member: str) -> str:
         """The variable of the one enum that has ``member``.
 
-        Raises :class:`ReaderError` when no enum or several enums have it.
+        Raises :class:`ReaderError` when no enum or several enums have it, or
+        when the text writes to that enum.
         """
         owners = [var for var, members in self._enums.items() if member in members]
         if not owners:
@@ -293,7 +333,15 @@ class BundleText:
                 self._enum_starts[owners[1]],
                 f"enums {_shown(', '.join(owners))} have the member {_shown(member)}",
             )
+        self._refuse_written("enum", owners[0], self._enum_starts[owners[0]])
         return owners[0]
+
+    def _refuse_written(self, kind: str, name: str, at: int) -> None:
+        """Raise :class:`ReaderError` at ``at`` when the text writes to ``name``."""
+        if name in self._written:
+            raise ReaderError(
+                at, f"{kind} {_shown(name)} is written outside its definition"
+            )
 
     def constant_sites(self, name: str) -> tuple[int, ...]:
         """The value offsets of each definition of ``name``, ascending."""
@@ -312,7 +360,8 @@ class BundleText:
     def read_literal(self, start: int) -> tuple[Any, int]:
         """The literal at ``start``, and the offset just past it.
 
-        Raises :class:`ReaderError` for text outside the literal subset.
+        Raises :class:`ReaderError` for text outside the literal subset, and
+        for a reference to a written constant or enum.
         """
         if not 0 <= start <= len(self._text):
             raise ReaderError(start, "offset outside the text")
@@ -324,9 +373,10 @@ class BundleText:
         """The value of the constant ``name``.
 
         Raises :class:`ReaderError` unless ``name`` is assigned exactly once, by
-        an object or array literal that ends its definition, and for a value
-        outside the literal subset. Without one literal assignment, the error
-        is at character 0.
+        an object or array literal that ends its definition. Also raises when
+        the text writes to ``name``, and for a value outside the literal subset
+        or a reference to a written constant or enum. Without one literal
+        assignment, or for a written ``name``, the error is at character 0.
         """
         return _Reader(self, 0).constant(name, 0)
 
@@ -396,6 +446,7 @@ class _Reader:
             raise ReaderError(
                 at, f"constant {_shown(name)} is not an object or array literal"
             )
+        self._bundle._refuse_written("constant", name, at)
         if len(self._resolving) == MAX_REFERENCES:
             raise ReaderError(at, f"reference chain longer than {MAX_REFERENCES}")
         saved = self.position, self._deepest, self._longest
@@ -549,6 +600,7 @@ class _Reader:
         members = self._bundle.enums.get(enum)
         if members is None:
             raise ReaderError(at, f"unresolved enum {_shown(enum)}")
+        self._bundle._refuse_written("enum", enum, at)
         if member not in members:
             raise ReaderError(i, f"unresolved member {_shown(f'{enum}.{member}')}")
         return EnumRef(enum, member, members[member])

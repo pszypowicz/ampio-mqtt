@@ -14,6 +14,7 @@ MAX_BUNDLE_BYTES = 64 * 1024 * 1024
 _MAX_PAGE_BYTES = 1024 * 1024
 _ASSET = re.compile(r"/assets/index-[A-Za-z0-9_-]+\.js(?![A-Za-z0-9_.-])")
 _MAX_NAMED_BUNDLES = 3
+_MAX_LENGTH_DIGITS = 18
 
 
 class BundleFetchError(Exception):
@@ -71,7 +72,15 @@ def _get(url: str, timeout: float, limit: int) -> bytes:
 
 
 def _declared_length(value: str | None) -> int | None:
-    """The Content-Length as an int, or None when it is absent or not a decimal."""
-    if value is None or not value.isascii() or not value.isdigit():
+    """The Content-Length as an int, or None when it is absent or not a decimal.
+
+    A decimal longer than 18 digits is not a length either.
+    """
+    if (
+        value is None
+        or len(value) > _MAX_LENGTH_DIGITS
+        or not value.isascii()
+        or not value.isdigit()
+    ):
         return None
     return int(value)

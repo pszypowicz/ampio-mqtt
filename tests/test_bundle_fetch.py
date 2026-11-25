@@ -139,7 +139,8 @@ def test_a_bundle_over_the_cap_is_refused(m_serv: str) -> None:
         fetch_bundle(m_serv, max_bytes=len(_BUNDLE) - 1)
 
 
-def test_a_bundle_cut_short_of_its_declared_length_is_refused() -> None:
+@pytest.mark.parametrize("length", ["1000", "9" * 18], ids=["1000", "18 digits"])
+def test_a_bundle_cut_short_of_its_declared_length_is_refused(length: str) -> None:
     class Cut(http.server.BaseHTTPRequestHandler):
         def do_GET(self) -> None:
             if self.path == "/":
@@ -150,7 +151,7 @@ def test_a_bundle_cut_short_of_its_declared_length_is_refused() -> None:
                 self.wfile.write(body)
                 return
             self.send_response(200)
-            self.send_header("Content-Length", "1000")
+            self.send_header("Content-Length", length)
             self.end_headers()
             self.wfile.write(b"0123456789")
 
@@ -161,12 +162,15 @@ def test_a_bundle_cut_short_of_its_declared_length_is_refused() -> None:
         fetch_bundle(host)
 
 
-def test_an_unreadable_content_length_reads_by_the_cap() -> None:
+@pytest.mark.parametrize(
+    "length", ["abc", "9" * 5000, "9" * 19], ids=["letters", "5000 digits", "19 digits"]
+)
+def test_an_unreadable_content_length_reads_by_the_cap(length: str) -> None:
     class Odd(http.server.BaseHTTPRequestHandler):
         def do_GET(self) -> None:
             body = b'src="/assets/index-a.js"' if self.path == "/" else _BUNDLE
             self.send_response(200)
-            self.send_header("Content-Length", "abc")
+            self.send_header("Content-Length", length)
             self.end_headers()
             self.wfile.write(body)
 
