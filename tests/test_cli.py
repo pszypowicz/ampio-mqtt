@@ -9,8 +9,10 @@ import functools
 import hashlib
 import io
 import math
+import os
 import signal
 import stat
+import subprocess
 import sys
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -463,7 +465,7 @@ async def test_probe_shows_a_non_utf8_byte_apart_from_a_real_backslash(
     assert "t/2  =  \\\\xff\n" in out
 
 
-@pytest.mark.parametrize("text", ["plain ascii 123", "zażółć"])
+@pytest.mark.parametrize("text", ["plain ascii 123", "za\u017c\u00f3\u0142\u0107"])
 def test_payload_text_keeps_valid_text_unchanged(text: str) -> None:
     assert _probe._payload_text(text.encode()) == text
 
@@ -685,6 +687,49 @@ def test_logic_catalogue_caches_under_the_default_directory(
     entry = tmp_path / "ampio-mqtt" / "catalogue" / f"{_MINI_SHA256}.json"
     assert entry.is_file()
     assert load_catalogue(capsys.readouterr().out).bundle_sha256 == _MINI_SHA256
+
+
+def test_logic_catalogue_exits_0_when_the_reader_closes_stdout_early(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    read, write = os.pipe()
+    os.close(read)
+    with open(write, "wb") as pipe:
+        monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(pipe, encoding="utf-8"))
+        args = _catalogue_args(
+            "--bundle", str(_MINI_PATH), "--cache-dir", str(tmp_path)
+        )
+        assert _logic.run_catalogue(args, {}, fetch=_forbidden) == 0
+        assert os.path.samestat(os.fstat(write), os.stat(os.devnull))
+        monkeypatch.undo()
+    assert capsys.readouterr().err == ""
+
+
+def test_a_reader_that_closes_early_leaves_no_traceback(tmp_path: Path) -> None:
+    read, write = os.pipe()
+    os.close(read)
+    try:
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import sys; from ampio_mqtt.cli import main; sys.exit(main())",
+                "logic",
+                "catalogue",
+                "--bundle",
+                str(_MINI_PATH),
+                "--cache-dir",
+                str(tmp_path),
+            ],
+            stdout=write,
+            stderr=subprocess.PIPE,
+            check=False,
+        )
+    finally:
+        os.close(write)
+    assert (result.returncode, result.stderr) == (0, b"")
 
 
 def test_logic_catalogue_without_a_bundle_or_a_host_exits_2(
@@ -933,7 +978,7 @@ def test_logic_snapshot_exits_1_when_discovery_does_not_complete(
     assert code == 1
     assert capsys.readouterr().err == (
         "logic snapshot: discovery did not complete, "
-        "so the catalogue of objects is partial\n"
+        "so the list of objects is incomplete\n"
     )
     assert fake.calls == ["connect", "disconnect"]
     assert out.read_text(encoding="utf-8") == "old\n"
@@ -1019,7 +1064,7 @@ def test_logic_snapshot_exits_1_when_the_download_fails(
     assert _names(tmp_path) == []
 
 
-def test_logic_snapshot_prints_the_json_without_out(
+def test_logic_snapshot_writes_the_json_without_out(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     code = _logic.run_snapshot(

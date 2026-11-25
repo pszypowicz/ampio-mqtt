@@ -167,8 +167,18 @@ def _failed(command: str, message: str, code: int) -> int:
 
 
 def _to_stdout(text: str) -> None:
-    """Write ``text`` to stdout as UTF-8 bytes, whatever the locale's encoding."""
-    sys.stdout.buffer.write(text.encode("utf-8"))
+    """Write ``text`` to stdout as UTF-8 bytes, whatever the locale's encoding.
+
+    When the reader closes stdout early, the rest of the text is dropped with
+    no error, and stdout then points at the null device for the flush at exit.
+    """
+    try:
+        sys.stdout.buffer.write(text.encode("utf-8"))
+        sys.stdout.buffer.flush()
+    except BrokenPipeError:
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, sys.stdout.fileno())
+        os.close(devnull)
 
 
 @contextlib.contextmanager
@@ -223,7 +233,7 @@ def run_catalogue(
     *,
     fetch: Callable[[str], FetchedBundle] = fetch_bundle,
 ) -> int:
-    """Print the catalogue of one bundle. ``fetch`` is the test seam."""
+    """Write the catalogue of one bundle. ``fetch`` is the test seam."""
     bundle: str | None = args.bundle
     host = ""
     if bundle is None:
@@ -323,7 +333,7 @@ def run_snapshot(
         if snapshot is None:
             return _failed(
                 _SNAPSHOT,
-                "discovery did not complete, so the catalogue of objects is partial",
+                "discovery did not complete, so the list of objects is incomplete",
                 EXIT_CONNECTION,
             )
         bundle = BundleRef(asset=fetched.asset, sha256=fetched.sha256)

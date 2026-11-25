@@ -6,14 +6,15 @@ import os
 import tempfile
 from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 from ._catalogue import (
     EXTRACTOR,
     Catalogue,
     CatalogueError,
     _document,
-    _extractor_of,
     dump_catalogue,
+    is_kind,
     load_document,
 )
 
@@ -22,6 +23,14 @@ def default_cache_dir(environ: Mapping[str, str]) -> Path:
     """``$XDG_CACHE_HOME/ampio-mqtt/catalogue``, else the same under ``~/.cache``."""
     base = environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
     return Path(base) / "ampio-mqtt" / "catalogue"
+
+
+def _extractor_of(document: Mapping[str, Any]) -> int:
+    """The ``extractor`` version a catalogue document records."""
+    value = document.get("extractor")
+    if not is_kind(value, int):
+        raise CatalogueError("the catalogue file has no extractor version")
+    return value
 
 
 def cached_catalogue(cache_dir: Path, sha256: str) -> Catalogue | None:

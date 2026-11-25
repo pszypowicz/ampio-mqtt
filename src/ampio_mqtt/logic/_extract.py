@@ -16,6 +16,7 @@ from typing import Any
 
 from ._catalogue import (
     ENUM_NAMES,
+    EXTRACTOR,
     JSON_TYPES,
     ActionFallback,
     ActionId,
@@ -104,6 +105,7 @@ def extract_catalogue(bundle: bytes) -> Catalogue:
     )
     return Catalogue(
         bundle_sha256=hashlib.sha256(bundle).hexdigest(),
+        extractor=EXTRACTOR,
         designer_version=_designer_version(text),
         special_functions=special_functions,
         broadcast_tables=broadcast_tables,
@@ -479,18 +481,16 @@ def _broadcast_set(
 def _action_fallback(
     special_functions: Mapping[int, SpecialFunction],
 ) -> dict[int, ActionFallback]:
-    """The special function of each raw action destination, by destination."""
+    """The special function of each raw action destination, by destination.
+
+    The special functions are walked in ascending id order, and a later
+    special function overwrites an earlier one on a destination.
+    """
     fallback: dict[int, ActionFallback] = {}
     for sf_id, sf in special_functions.items():
         destination, action_type = sf.action_dst_raw, sf.action_type
         if destination is None or action_type is None:
             continue
-        if destination in fallback:
-            owner = special_functions[fallback[destination].sf_id].name
-            raise _SPECIAL_FUNCTIONS.error(
-                f"the special functions {_shown(owner)} and {_shown(sf.name)} "
-                f"share the action destination {destination}"
-            )
         fallback[destination] = ActionFallback(sf_id, action_type)
     return dict(sorted(fallback.items()))
 

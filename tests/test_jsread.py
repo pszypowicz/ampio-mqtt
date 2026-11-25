@@ -459,6 +459,78 @@ def test_a_write_to_an_enum_refuses_its_use(write: str) -> None:
     assert bundle.enum_with_member("Trg") == "St"
 
 
+@pytest.mark.parametrize(
+    "write",
+    [
+        "x=Me.A=1;",
+        "(Me.A=1);",
+        ";Me.A=1;",
+        "{Me.A=1}",
+        "a?Me.A=1:0;",
+        "q=>Me.A=1;",
+        " Me.A=1;",
+        "f(),Me.A=1;",
+        "if(q)Me.A=1;",
+        "{}Me.A=1;",
+        "[Me.A=1];",
+        "switch(q){case 0:Me.A=1}",
+        "/*c*/Me.A=1;",
+        "\tMe.A=1;",
+        "\nMe.A=1;",
+        "\u00a0Me.A=1;",
+        "x&&Object.assign(Me,{});",
+        "!delete Me.A;",
+        "q||delete Me.A;",
+    ],
+)
+def test_a_write_after_each_code_boundary_is_found(write: str) -> None:
+    bundle = BundleText(_ENUMS + write + "const Y={a:Me.B};")
+    with pytest.raises(
+        ReaderError, match=_reason("enum Me is written outside its definition")
+    ):
+        bundle.read_constant("Y")
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        'var u="?a=1&Ref=2";',
+        'var u="x-Ref=2";',
+        "var u=`Ref=2`;",
+        'var u="#Ref=2";',
+        'var u="\\\\Ref=2";',
+        "var u='Ref.a=2';",
+        'var u="Me.A=1";',
+        'var u="x&Me.A=1";',
+        'var u="Object.assign(Me)";',
+        "var u='delete Me.A';",
+        "var u=`delete Ref.a`;",
+        'var u="#Object.assign(Ref)";',
+    ],
+)
+def test_a_name_in_a_string_after_no_code_boundary_changes_nothing(
+    other: str,
+) -> None:
+    bundle = BundleText(f"{_ENUMS}const Ref={{a:1}};{other}const Y={{r:Ref,m:Me.B}};")
+    assert bundle.read_constant("Y") == {"r": {"a": 1}, "m": EnumRef("Me", "B", 5)}
+
+
+@pytest.mark.parametrize(
+    ("other", "reason"),
+    [
+        ('var u="see Me.A=1";', "enum Me is written outside its definition"),
+        ("/* Ref=2 */", "constant Ref defined 2 times"),
+    ],
+    ids=["a string", "a comment"],
+)
+def test_a_name_after_a_space_in_a_string_or_comment_still_counts(
+    other: str, reason: str
+) -> None:
+    bundle = BundleText(f"{_ENUMS}const Ref={{a:1}};{other}const Y={{r:Ref,m:Me.B}};")
+    with pytest.raises(ReaderError, match=_reason(reason)):
+        bundle.read_constant("Y")
+
+
 def test_an_enum_iife_is_no_write_to_its_variable() -> None:
     bundle = BundleText(_ENUMS + "const Y={a:Me.B,s:St.Trg};")
     assert bundle.read_constant("Y") == {
@@ -507,6 +579,13 @@ def test_a_reassigned_enum_that_no_read_uses_is_no_refusal() -> None:
         ('P=(t=>(t.Trg="\\ud800",t))(St||{});', "St.Trg"),
         ('P=(e=>(e[e.B=1]="B",e))(Me||{});', "Me.B"),
         ('(e=>(e[e.B=1]="B",e))(Me||{});', "Me.B"),
+    ],
+    ids=[
+        "assigned to P, a repeated member",
+        "assigned to P, an unsafe integer",
+        "assigned to P, a lone surrogate",
+        "assigned to P",
+        "not assigned",
     ],
 )
 def test_an_enum_iife_not_taken_changes_its_variable(other: str, use: str) -> None:

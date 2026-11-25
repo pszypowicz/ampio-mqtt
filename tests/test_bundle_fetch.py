@@ -81,6 +81,18 @@ def test_the_fetch_reads_the_bundle_the_page_names(m_serv: str) -> None:
     )
 
 
+def test_the_fetch_ignores_a_proxy_in_the_environment(
+    m_serv: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        unused = probe.getsockname()[1]
+    for name in ("no_proxy", "NO_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("http_proxy", f"http://127.0.0.1:{unused}")
+    assert fetch_bundle(m_serv, timeout=2.0).data == _BUNDLE
+
+
 @pytest.mark.parametrize(
     ("page", "reason"),
     [

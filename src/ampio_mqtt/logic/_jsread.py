@@ -53,9 +53,16 @@ _CONSTANT = re.compile(
     rf"(?:,|(?<![A-Za-z0-9_$])(?:const|let|var)[ \t\n\r]){_WS}({_ID}){_WS}="
     rf"{_WS}(?=[{{\[])"
 )
+# The start of an assigned or written name. The first lookbehind refuses a
+# start inside a name or after a dot. The second admits only the start of the
+# text, whitespace, or a character that can come before an assignment target in
+# valid JavaScript. A name in a string or a comment after one of these still
+# matches, so the scan errs toward a refusal. Each lookbehind tests one
+# character, so the scans stay linear.
+_TARGET = r"(?<![\w$.])(?<![^\s,;(){}\[\]:?=>/])"
 # Every assignment of a name, whatever value follows. Each match of `_CONSTANT`
 # must also match here, so a name with a literal site counts at least once.
-_ASSIGNMENT = re.compile(rf"(?<![\w$.])({_ID}){_WS}=(?![=>])")
+_ASSIGNMENT = re.compile(rf"{_TARGET}({_ID}){_WS}=(?![=>])")
 
 # The writes to a name other than a plain assignment. Group 1 is the name.
 # `_COMPOUND` is an assignment operator without its final "=", and `_PART` one
@@ -65,7 +72,13 @@ _ASSIGNMENT = re.compile(rf"(?<![\w$.])({_ID}){_WS}=(?![=>])")
 # is on one line and holds at most one level of nested brackets. A shorter
 # name, gap or key never completes a match, so those quantifiers are
 # possessive. `Object` and `delete` come before their lookbehind, so the
-# search can skip ahead to the literal.
+# search can skip ahead to the literal. Each of them starts an expression, and
+# an operator such as "&&" or "!" can come before an expression. Their
+# lookbehinds refuse a name character, a quote, a backtick, "#" and "\", which
+# no expression comes after. The lookbehind of `delete` also refuses a dot,
+# which makes the word a method name. A dot can come before `Object`, as in
+# `globalThis.Object`.
+_NO_EXPRESSION = r"""\w$"'`#\\"""
 _NAME = r"[A-Za-z_$][A-Za-z0-9_$]*+"
 _GAP = r"[ \t\n\r]*+"
 _COMPOUND = r"(?:[-+*/%&|^]|\*\*|<<|>>>?|&&|\|\||\?\?)"
@@ -74,15 +87,17 @@ _PART = rf"(?:{_GAP}\.{_NAME}|{_GAP}{_KEY})"
 _WRITES = (
     # `NAME.x=`, `NAME[k]+=`, `NAME.x[k].y??=`, and `NAME+=` on the name itself
     re.compile(
-        rf"(?<![\w$.])({_NAME})(?:{_PART}++{_GAP}{_COMPOUND}?|{_GAP}{_COMPOUND})"
+        rf"{_TARGET}({_NAME})(?:{_PART}++{_GAP}{_COMPOUND}?|{_GAP}{_COMPOUND})"
         rf"=(?![=>])"
     ),
     re.compile(
-        rf"Object(?<![\w$]Object){_GAP}\.{_GAP}"
+        rf"Object(?<![{_NO_EXPRESSION}]Object){_GAP}\.{_GAP}"
         rf"(?:assign|defineProperties|defineProperty|setPrototypeOf)"
         rf"{_GAP}\({_GAP}({_NAME})"
     ),
-    re.compile(rf"delete(?<![\w$.]delete)[ \t\n\r(]++({_NAME}){_GAP}[.\[]"),
+    re.compile(
+        rf"delete(?<![{_NO_EXPRESSION}.]delete)[ \t\n\r(]++({_NAME}){_GAP}[.\[]"
+    ),
 )
 
 _WHITESPACE = frozenset(" \t\n\r")

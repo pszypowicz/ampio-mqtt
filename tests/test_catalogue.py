@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import os
@@ -53,6 +54,7 @@ def _sf(name: str, **fields: Any) -> SpecialFunction:
 
 _EXPECTED = Catalogue(
     bundle_sha256=hashlib.sha256(_MINI).hexdigest(),
+    extractor=EXTRACTOR,
     designer_version="1.1.99",
     special_functions={
         0: _sf("IO_TYPE_NAME"),
@@ -201,8 +203,8 @@ def _broken(old: str, new: str, count: int = 1) -> bytes:
         ("OUT_BIN_00", "OUT_BIN_X", "action-id", "OUT_BIN_00"),
         ("U8EnumP25", "U8Enum", "action-type", "U8EnumP25"),
         ("ROLLER_BLOCK_6A", "ROLLER_BLOCK", "broadcast-table", "ROLLER_BLOCK_6A"),
-        ("{broadcasts:{", "{layouts:{", "broadcast-table map", "broadcasts"),
-        ("{action:{", "{actions:{", "action-id map", "action"),
+        ("{broadcasts:{", "{layouts:{", "broadcast-table map", "{broadcasts:"),
+        ("{action:{", "{actions:{", "action-id map", "{action:"),
         (
             '"0_version":{uuid:"0_version"',
             '"0_v":{uuid:"0_v"',
@@ -227,15 +229,14 @@ def test_a_missing_anchor_names_its_section(
         ('name:"ROLLER"', 'name:f("ROLLER")', "special-function table", "IO_TYPE_NAME"),
         ("rw:Rw.r,", "rw:Rw.missing,", "special-function table", "IO_TYPE_NAME"),
         ("fixedBroadcast:!0", "fixedBroadcast:5", "MRT", "IO_TYPE_NAME"),
-        ("10:{broadcasts:{", "10:{layouts:{", "broadcast-table map", "broadcasts"),
-        ("1:{action:{", "1:{actions:{", "action-id map", "action"),
+        ("10:{broadcasts:{", "10:{layouts:{", "broadcast-table map", "{broadcasts:"),
+        ("1:{action:{", "1:{actions:{", "action-id map", "{action:"),
         (
             "{0:{sfId:Me.OUT_BIN,actionType:At.bin}}",
             "{0:{sfId:Me.OUT_BIN,actionType:At.bin},1:{sfId:Me.OUT_BIN,actionType:At.bin}}",
             "action-id map",
-            "action",
+            "{action:",
         ),
-        ("actionDstRaw:16,", "actionDstRaw:257,", "destination", "IO_TYPE_NAME"),
         ('"5_0":{uuid:"5_0"', '"5_0":{uuid:"5_1"', "function table", "0_version"),
         (
             "dataType:Dk.u8}}};\nconst Cv",
@@ -352,6 +353,11 @@ def test_a_long_member_chain_keeps_the_write_scan_linear(tail: bytes) -> None:
         'P=(e=>(e[e.OUT_BIN=9007199254740992]="OUT_BIN",e))(Me||{});',
         'P=(e=>(e[e.OUT_BIN=99]="OUT_BIN",e))(Me||{});',
     ],
+    ids=[
+        "assigned to P, a repeated member",
+        "assigned to P, an unsafe integer",
+        "assigned to P",
+    ],
 )
 def test_an_enum_iife_not_taken_on_a_used_enum_is_refused(other: str) -> None:
     with pytest.raises(CatalogueError) as caught:
@@ -407,6 +413,48 @@ def test_a_write_to_an_unrelated_name_is_no_refusal() -> None:
     for field in Catalogue.__dataclass_fields__:
         if field != "bundle_sha256":
             assert getattr(catalogue, field) == getattr(_EXPECTED, field), field
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        b'var u="https://x/?a=1&Os=2";',
+        b'var u="Me.A=1";',
+        b"var u=`x-Os=2`;",
+        b'var u="#Am=1";',
+        b"var u=`Am=1`;",
+        b'var u="\\\\Am=1";',
+        b'var u="Object.assign(Am,1)";',
+        b"var u='delete Os.DALI';",
+    ],
+)
+def test_a_name_in_a_string_after_no_code_boundary_is_no_refusal(
+    tail: bytes,
+) -> None:
+    catalogue = extract_catalogue(_MINI + tail)
+    for field in Catalogue.__dataclass_fields__:
+        if field != "bundle_sha256":
+            assert getattr(catalogue, field) == getattr(_EXPECTED, field), field
+
+
+@pytest.mark.parametrize(
+    ("tail", "words", "reason"),
+    [
+        # A space can come before an assignment target, so the scan takes
+        # the write in the string.
+        (b'var u="see Me.A=1";', "special-function enum", "enum Me is written"),
+        # The scan does not parse comments.
+        (b"/* Am=1 */", "action-id map", "constant Am defined 2 times"),
+    ],
+    ids=["a string", "a comment"],
+)
+def test_a_name_after_a_space_in_a_string_or_comment_is_refused(
+    tail: bytes, words: str, reason: str
+) -> None:
+    with pytest.raises(CatalogueError) as caught:
+        extract_catalogue(_MINI + tail)
+    assert words in str(caught.value)
+    assert reason in str(caught.value)
 
 
 @pytest.mark.parametrize(
@@ -486,6 +534,13 @@ def test_a_later_generic_entry_wins_a_broadcast_type() -> None:
         14: TableLayout(1, 0, 6, 6, "bin"),
     }
     assert list(catalogue.generic_broadcasts) == [5, 12, 14]
+
+
+def test_a_later_special_function_wins_an_action_destination() -> None:
+    # OUT_BIN (sf 1) and ROLLER (sf 5) both give the destination 257.
+    catalogue = extract_catalogue(_broken("actionDstRaw:16,", "actionDstRaw:257,"))
+    assert catalogue.special_functions[5].action_dst_raw == 257
+    assert catalogue.action_fallback == {257: ActionFallback(5, "rol")}
 
 
 def test_a_visual_type_reads_its_member_name() -> None:
@@ -621,7 +676,17 @@ def test_load_accepts_any_integer_extractor() -> None:
     catalogue = extract_catalogue(_MINI)
     document = json.loads(dump_catalogue(catalogue))
     document["extractor"] = EXTRACTOR + 1
-    assert load_catalogue(json.dumps(document)) == catalogue
+    assert load_catalogue(json.dumps(document)) == dataclasses.replace(
+        catalogue, extractor=EXTRACTOR + 1
+    )
+
+
+def test_a_loaded_extractor_version_dumps_back() -> None:
+    document = json.loads(dump_catalogue(extract_catalogue(_MINI)))
+    document["extractor"] = 7
+    loaded = load_catalogue(json.dumps(document))
+    assert loaded.extractor == 7
+    assert json.loads(dump_catalogue(loaded))["extractor"] == 7
 
 
 @pytest.mark.parametrize("text", ["not json", "[]", "[" * 200000])
@@ -683,6 +748,32 @@ def test_another_extractor_version_is_a_miss(tmp_path: Path) -> None:
     document["extractor"] = EXTRACTOR + 1
     path.write_text(json.dumps(document), encoding="utf-8")
     assert cached_catalogue(tmp_path, catalogue.bundle_sha256) is None
+
+
+def test_another_extractor_version_is_a_miss_whatever_its_fields(
+    tmp_path: Path,
+) -> None:
+    catalogue = extract_catalogue(_MINI)
+    path = store_catalogue(tmp_path, catalogue)
+    document = json.loads(path.read_text(encoding="utf-8"))
+    document["extractor"] = EXTRACTOR + 1
+    del document["functions"]
+    document["special_functions"] = []
+    path.write_text(json.dumps(document), encoding="utf-8")
+    assert cached_catalogue(tmp_path, catalogue.bundle_sha256) is None
+
+
+@pytest.mark.parametrize("extractor", ["1", True, None], ids=["string", "bool", "null"])
+def test_an_entry_without_an_integer_extractor_raises(
+    tmp_path: Path, extractor: object
+) -> None:
+    catalogue = extract_catalogue(_MINI)
+    path = store_catalogue(tmp_path, catalogue)
+    document = json.loads(path.read_text(encoding="utf-8"))
+    document["extractor"] = extractor
+    path.write_text(json.dumps(document), encoding="utf-8")
+    with pytest.raises(CatalogueError, match="no extractor version"):
+        cached_catalogue(tmp_path, catalogue.bundle_sha256)
 
 
 @pytest.mark.parametrize("content", [b"{", b"\xff\xfe"])

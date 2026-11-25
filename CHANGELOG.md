@@ -40,10 +40,17 @@ explicit beta posture above and is no longer the supported upgrade path.
 - **`ampio-mqtt logic catalogue` and `ampio-mqtt logic snapshot` (#336).**
   `logic catalogue` reads the Designer bundle from the M-SERV or from a file,
   extracts its function catalogue without running it, and keeps it in a cache
-  keyed by the bundle's hash. `logic snapshot` captures the Designer logic from
-  the live M-SERV as the administrator account, together with the bundle it was
-  captured under. The snapshot file holds integration secrets verbatim, so the
-  command creates it readable by its owner only.
+  keyed by the bundle's hash. A later run for the same bundle uses the cached
+  catalogue, and `--refresh` extracts it again and replaces the cache entry. A
+  bundle whose catalogue this release cannot read gives exit code 3, and an
+  unusable `--bundle` file or cache entry gives exit code 4. `logic snapshot`
+  captures the Designer logic from the live M-SERV as the administrator account,
+  with a reference to the bundle it was captured under. The snapshot file holds
+  integration secrets verbatim, so the command creates it readable by its owner
+  only. `ampio_mqtt.logic` adds `extract_catalogue()`, `Catalogue`,
+  `dump_catalogue()` and `load_catalogue()`, `CatalogueError`, and the cache
+  helpers `cached_catalogue()`, `store_catalogue()` and `default_cache_dir()`.
+  `capture_logic()` raises `SnapshotError` for a reply that UTF-8 cannot encode.
 
 ### Removed
 

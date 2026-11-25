@@ -130,6 +130,7 @@ class Catalogue:
     """
 
     bundle_sha256: str
+    extractor: int  # the EXTRACTOR version that read the bundle
     designer_version: str | None
     special_functions: Mapping[int, SpecialFunction]
     broadcast_tables: Mapping[int, Mapping[int, TableLayout]]
@@ -150,9 +151,11 @@ def dump_catalogue(catalogue: Catalogue) -> str:
     An int key becomes its decimal string, a dataclass an object with the
     field names, and a tuple an array. Every mapping keeps its order.
     """
+    # The schema and the extractor version lead the document. The extractor
+    # key that `asdict` repeats keeps this first place.
     document = {
         "schema": CATALOGUE_SCHEMA,
-        "extractor": EXTRACTOR,
+        "extractor": catalogue.extractor,
         **asdict(catalogue),
     }
     return json.dumps(document, ensure_ascii=False, indent=2) + "\n"
@@ -165,7 +168,8 @@ def load_catalogue(text: str) -> Catalogue:
     surrogate, names a schema other than ``ampio-logic-catalogue/1``, lacks a
     field, holds a field of the wrong JSON type, or holds a key that is not a
     decimal integer where the form has an int key. Any integer ``extractor``
-    is accepted. A field the form does not define is ignored.
+    is accepted, and the catalogue keeps it. A field the form does not define
+    is ignored.
     """
     return load_document(_document(text))
 
@@ -185,14 +189,6 @@ def _document(text: str) -> dict[str, Any]:
     return document
 
 
-def _extractor_of(document: Mapping[str, Any]) -> int:
-    """The ``extractor`` version a catalogue document records."""
-    value = document.get("extractor")
-    if not is_kind(value, int):
-        raise CatalogueError("the catalogue file has no extractor version")
-    return value
-
-
 def load_document(document: Mapping[str, Any]) -> Catalogue:
     """Read a catalogue from its decoded JSON object, as :func:`load_catalogue` does."""
     schema = document.get("schema")
@@ -200,9 +196,9 @@ def load_document(document: Mapping[str, Any]) -> Catalogue:
         raise CatalogueError(
             f"unknown catalogue schema {schema!r}, expected {CATALOGUE_SCHEMA!r}"
         )
-    _extractor_of(document)
     return Catalogue(
         bundle_sha256=_field(document, "bundle_sha256", "", _STR),
+        extractor=_field(document, "extractor", "", _INT),
         designer_version=_field(document, "designer_version", "", _OPTIONAL_STR),
         special_functions=_field(document, "special_functions", "", _SPECIALS),
         broadcast_tables=_field(document, "broadcast_tables", "", _TABLES),

@@ -1,8 +1,8 @@
 """Read-only decoding of the logic an installer builds in Ampio Designer.
 
-The package is pure and synchronous. The admin client captures the
-:class:`LogicSnapshot` it reads. :func:`extract_catalogue` reads Designer's
-function catalogue from the M-SERV web bundle.
+The package is synchronous, with no network access. The admin client
+captures the :class:`LogicSnapshot` it reads. :func:`extract_catalogue` reads
+Designer's function catalogue from the M-SERV web bundle.
 """
 
 from ._cache import cached_catalogue, default_cache_dir, store_catalogue
