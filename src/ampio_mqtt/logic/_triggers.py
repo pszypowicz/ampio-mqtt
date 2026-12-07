@@ -21,7 +21,7 @@ from enum import StrEnum
 from ._catalogue import Catalogue
 from ._codec import OPERATOR_NAMES, ConditionRecord, LinkEntry, LinkTable, Term
 from ._leaves import CAN_GROUP, leaf_key, leaf_tree
-from ._legacy import INPUTS, OUTPUTS, Member, Names, check_names
+from ._legacy import INPUTS, OUTPUTS, Member, Names, SubId, check_names
 from ._modulemap import ModuleMap, ModuleMaps
 
 
@@ -140,6 +140,9 @@ BIT_OUTSIDE = "the bit is outside the layout's bytes"
 MASK_OUTSIDE = "the mask covers a bit outside the layout's bytes"
 NO_VALUE = "the byte starts no value of the layout"
 WIDTH_MISMATCH = "the term width does not match the value"
+NO_FIELD = "no field of the layout at this byte and mask"
+NO_SCREEN = "the screen-number term tests no single screen"
+NO_SUB_FUNCTION = "the layout's sub-function has no resolver"
 
 
 def refused_source(refusal: str) -> str:
@@ -550,6 +553,234 @@ def _int32(scope: _Scope) -> list[State]:
     return [_block_state(scope, block.data_number, block.operator, block.value)]
 
 
+def _sub_id(names: Names, sub: SubId) -> int:
+    return sub if isinstance(sub, int) else names.sub_function(sub)
+
+
+def _by_byte(fields: Mapping[int, tuple[SubId, _Convert]], *, wide: bool) -> _ReadTerm:
+    """One whole value per byte number in ``fields``, at the layout's io offset."""
+
+    def read(scope: _Scope, index: int, term: Term) -> list[State]:
+        found = fields.get(term.byte_number)
+        if found is None:
+            return [scope.unresolved(index, NO_FIELD, term.byte_number)]
+        sub, convert = found
+        sub_sf_id, io = _sub_id(scope.names, sub), scope.layout.io_offset
+        return [_value(scope, index, term, sub_sf_id, io, convert, wide=wide)]
+
+    return read
+
+
+def _field(
+    scope: _Scope,
+    index: int,
+    term: Term,
+    fields: Mapping[tuple[int, int], tuple[Member, _Convert]],
+) -> list[State]:
+    """The state of a term on a field that a byte number and a mask name.
+
+    The value converts only where that keeps the comparison: operator equal
+    or notEqual, and no value bit outside the field's mask. It then shifts
+    down to the field. Any other term keeps the raw comparison.
+    """
+    found = fields.get((term.byte_number, term.mask))
+    if found is None:
+        return [scope.unresolved(index, NO_FIELD, term.byte_number)]
+    member, convert = found
+    sub_sf_id, io = scope.names.sub_function(member), scope.layout.io_offset
+    pattern = term.value & (0xFFFF if scope.wide else 0xFF)
+    if term.operator not in (_EQUAL, _NOT_EQUAL) or pattern & ~term.mask:
+        return [scope.raw(index, [(sub_sf_id, io)], term)]
+    shift = (term.mask & -term.mask).bit_length() - 1
+    field = pattern >> shift
+    op = OPERATOR_NAMES[term.operator]
+    unit = _unit(scope, sub_sf_id, io)
+    return [scope.predicate(index, sub_sf_id, io, op, convert(field), unit)]
+
+
+# Diagnostics: the supply voltage in byte 2, the temperature in byte 3.
+_DIAGNOSTICS: Mapping[int, tuple[SubId, _Convert]] = {
+    2: (1, lambda raw: raw / 5),
+    3: (2, lambda raw: raw - 100),
+}
+
+# The clock's fields by (byte, mask).
+_CLOCK: Mapping[tuple[int, int], tuple[Member, _Convert]] = {
+    (2, 0xFF): (("sub_function_time", "Year"), _same),
+    (3, 0xFF): (("sub_function_time", "Mon"), _same),
+    (4, 0xFF): (("sub_function_time", "MDay"), _same),
+    (5, 0xFF): (("sub_function_time", "WDay"), _same),
+    (6, 0x80): (("sub_function_time", "DayNight"), _same),
+    (6, 0x7F): (("sub_function_time", "Hour"), _same),
+    (7, 0xFF): (("sub_function_time", "Min"), _same),
+}
+
+
+def _clock_term(scope: _Scope, index: int, term: Term) -> list[State]:
+    return _field(scope, index, term, _CLOCK)
+
+
+# One thermostat: two 2-byte temperatures, then a status word at byte 6.
+_THERMOSTAT_WORDS: Mapping[int, tuple[SubId, _Convert]] = {
+    2: (("sub_function_thermostat", "MeansTemp"), lambda raw: (raw - 1000) / 10),
+    4: (("sub_function_thermostat", "SetTemp"), lambda raw: (raw - 1000) / 10),
+}
+_THERMOSTAT_STATUS: Mapping[tuple[int, int], tuple[Member, _Convert]] = {
+    (6, 0x00FF): (
+        ("sub_function_thermostat", "DiffTemp"),
+        lambda raw: (raw - 100) / 10,
+    ),
+    (6, 0x3000): (("sub_function_thermostat", "Mode"), _same),
+    (6, 0x0200): (("sub_function_thermostat", "OnOff"), _same),
+    (6, 0x4000): (("sub_function_thermostat", "Lock"), _same),
+    (6, 0x8000): (("sub_function_thermostat", "Colling"), _same),
+}
+_THERMOSTAT_WORD = _by_byte(_THERMOSTAT_WORDS, wide=True)
+
+
+def _thermostat_term(scope: _Scope, index: int, term: Term) -> list[State]:
+    if term.byte_number in _THERMOSTAT_WORDS:
+        return _THERMOSTAT_WORD(scope, index, term)
+    return _field(scope, index, term, _THERMOSTAT_STATUS)
+
+
+_THERMOSTAT_BITS = _per_term(_bin_term)
+_THERMOSTAT = _per_term(_thermostat_term)
+
+
+# The broadcast type of every thermostat's state bits. Each other
+# thermostat type carries one thermostat.
+_THERMOSTAT_STATE_TYPE = 200
+
+
+def _thermostats(scope: _Scope) -> list[State]:
+    """The state bits of every thermostat on their broadcast type, else the
+    fields of the one thermostat that the layout's io offset numbers."""
+    if scope.record.broadcast_type == _THERMOSTAT_STATE_TYPE:
+        return _THERMOSTAT_BITS(scope)
+    return _THERMOSTAT(scope)
+
+
+def _pairs_term(scope: _Scope, index: int, term: Term) -> list[State]:
+    """Two bits per io, four ios per byte from byte 2."""
+    layout = scope.layout
+
+    def place(byte: int, field: int) -> tuple[int, int] | None:
+        if _FIRST_DATA_BYTE <= byte <= _LAST_DATA_BYTE:
+            return layout.sub_sf_id, layout.io_offset + (byte - 2) * 4 + field
+        return None
+
+    return _split(scope, index, term, place, 2)
+
+
+_ROLLER_BYTES = _per_term(_byte_term)
+_ROLLER_PAIRS = _per_term(_pairs_term)
+_ROLLER_POSITION: Member = ("sub_function_roller", "DrivePos")
+_ROLLER_MOVEMENT: Member = ("sub_function_roller", "DriveBin")
+_ROLLER_SLAT: Member = ("sub_function_roller", "SlatPos")
+_ROLLER_LOCK: Member = ("sub_function_roller", "LockBin")
+
+
+def _roller(scope: _Scope) -> list[State]:
+    """By the layout's sub-function: the position and the slat hold a byte per
+    io, the movement and the lock two bits per io."""
+    names, sub_sf_id = scope.names, scope.layout.sub_sf_id
+    if sub_sf_id in {names.sub_function(m) for m in (_ROLLER_POSITION, _ROLLER_SLAT)}:
+        return _ROLLER_BYTES(scope)
+    if sub_sf_id in {names.sub_function(m) for m in (_ROLLER_MOVEMENT, _ROLLER_LOCK)}:
+        return _ROLLER_PAIRS(scope)
+    return [scope.unresolved(None, NO_SUB_FUNCTION)]
+
+
+_SCREEN: Member = ("sub_function_screen", "Screen")
+_SCREEN_INPUT: Member = ("sub_function_screen", "BinInput")
+
+
+def _screen_number_term(scope: _Scope, index: int, term: Term) -> list[State]:
+    """Byte 2 holds the active screen's number, which names a screen leaf.
+    Bytes 4-7 hold one bit per input."""
+    names = scope.names
+    if term.byte_number == 2:
+        if term.mask != 0xFF or term.operator not in (_EQUAL, _NOT_EQUAL):
+            return [scope.unresolved(index, NO_SCREEN, 2)]
+        active = int(term.operator == _EQUAL)
+        screen = names.sub_function(_SCREEN)
+        return [scope.predicate(index, screen, term.value, "equal", active, None)]
+    inputs = names.sub_function(_SCREEN_INPUT)
+
+    def place(byte: int, bit: int) -> tuple[int, int] | None:
+        if 4 <= byte <= _LAST_DATA_BYTE:
+            return inputs, (byte - 4) * 8 + bit
+        return None
+
+    return _split(scope, index, term, place)
+
+
+_REMOTE_SHORT: Member = ("sub_function_remote", "Short")
+_REMOTE_LONG: Member = ("sub_function_remote", "Long")
+_REMOTE_NUMBER: Member = ("sub_function_remote", "RemoteNum")
+_REMOTE_NUMBER_TERM = _by_byte({4: (_REMOTE_NUMBER, _same)}, wide=False)
+
+
+def _remote_term(scope: _Scope, index: int, term: Term) -> list[State]:
+    """Byte 2 holds the short presses and byte 3 the long ones, one bit per
+    button. Byte 4 holds the remote's number."""
+    if term.byte_number == 4:
+        return _REMOTE_NUMBER_TERM(scope, index, term)
+    names = scope.names
+    buttons = {
+        2: names.sub_function(_REMOTE_SHORT),
+        3: names.sub_function(_REMOTE_LONG),
+    }
+
+    def place(byte: int, bit: int) -> tuple[int, int] | None:
+        sub_sf_id = buttons.get(byte)
+        return None if sub_sf_id is None else (sub_sf_id, bit)
+
+    return _split(scope, index, term, place)
+
+
+_WW_POWER: Member = ("sub_function_warm_white", "WwPower")
+_WW_COLDNESS: Member = ("sub_function_warm_white", "WwColdness")
+
+
+def _cct_term(scope: _Scope, index: int, term: Term) -> list[State]:
+    """Each io is a byte pair from byte 2: the power on the even byte and the
+    coldness on the odd one."""
+    byte = term.byte_number
+    if not _FIRST_DATA_BYTE <= byte <= _LAST_DATA_BYTE:
+        return [scope.unresolved(index, NO_FIELD, byte)]
+    member = _WW_POWER if byte % 2 == 0 else _WW_COLDNESS
+    sub_sf_id = scope.names.sub_function(member)
+    io = scope.layout.io_offset + byte // 2 - 1
+    return [_value(scope, index, term, sub_sf_id, io, _same, wide=False)]
+
+
+def _gesture_term(scope: _Scope, index: int, term: Term) -> list[State]:
+    """Byte 2 holds the gesture code."""
+    if term.byte_number != 2:
+        return [scope.unresolved(index, NO_FIELD, term.byte_number)]
+    layout = scope.layout
+    io = layout.io_offset
+    return [_value(scope, index, term, layout.sub_sf_id, io, _same, wide=False)]
+
+
+_AMPLIFIER: Mapping[int, tuple[SubId, _Convert]] = {
+    2: (("sub_function_amplifier", "MAMP_AMP_SRC"), _same),
+    3: (("sub_function_amplifier", "MAMP_AMP_VOL"), _same),
+    4: (("sub_function_amplifier", "MAMP_AMP_BASS"), lambda raw: raw - 100),
+    5: (("sub_function_amplifier", "MAMP_AMP_MID"), lambda raw: raw - 100),
+    6: (("sub_function_amplifier", "MAMP_AMP_TREBLE"), lambda raw: raw - 100),
+    7: (("sub_function_amplifier", "MAMP_AMP_TEMPERATURE"), lambda raw: raw - 100),
+}
+_TUNER: Mapping[int, tuple[SubId, _Convert]] = {
+    4: (("sub_function_tuner", "MAMP_TUNER_FREQ"), lambda raw: (raw + 875) / 10),
+    5: (("sub_function_tuner", "MAMP_TUNER_PROG_NUM"), _same),
+    6: (("sub_function_tuner", "MAMP_TUNER_RSSI"), _same),
+    7: (("sub_function_tuner", "MAMP_TUNER_STEREO"), _same),
+}
+
+
 # The trigger type of a layout's function -> its resolver.
 _RESOLVERS: Mapping[str, _Resolve] = {
     "binInOut": _per_term(_in_out_term),
@@ -565,6 +796,16 @@ _RESOLVERS: Mapping[str, _Resolve] = {
     "ampio16": _per_term(_word(lambda raw: (raw - 10000) / 10)),
     "TypeVal": _type_value,
     "u32": _int32,
+    "diag": _per_term(_by_byte(_DIAGNOSTICS, wide=False)),
+    "time": _per_term(_clock_term),
+    "mrt": _thermostats,
+    "roller": _roller,
+    "scNoInMask": _per_term(_screen_number_term),
+    "Rke": _per_term(_remote_term),
+    "CCT": _per_term(_cct_term),
+    "Gest": _per_term(_gesture_term),
+    "MampAmp": _per_term(_by_byte(_AMPLIFIER, wide=False)),
+    "MampTuner": _per_term(_by_byte(_TUNER, wide=False)),
 }
 
 
@@ -576,6 +817,19 @@ def trigger_members() -> Iterator[Member]:
     yield _MASK_INPUT
     for name in (*LUX_FUNCTIONS, VOLT_FUNCTION):
         yield ("special_function", name)
+    fields = (
+        *_CLOCK.values(),
+        *_THERMOSTAT_WORDS.values(),
+        *_THERMOSTAT_STATUS.values(),
+        *_AMPLIFIER.values(),
+        *_TUNER.values(),
+    )
+    for sub, _ in fields:
+        if not isinstance(sub, int):
+            yield sub
+    yield from (_ROLLER_POSITION, _ROLLER_MOVEMENT, _ROLLER_SLAT, _ROLLER_LOCK)
+    yield from (_SCREEN, _SCREEN_INPUT, _REMOTE_SHORT, _REMOTE_LONG, _REMOTE_NUMBER)
+    yield from (_WW_POWER, _WW_COLDNESS)
 
 
 class TriggerResolver:

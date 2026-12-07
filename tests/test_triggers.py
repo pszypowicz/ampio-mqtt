@@ -3,8 +3,12 @@ trigger and link members to leaf states."""
 
 from __future__ import annotations
 
+import base64
+import os
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
@@ -16,6 +20,8 @@ from ampio_mqtt.logic import (
     SpecialFunction,
     SubFunction,
     TableLayout,
+    extract_catalogue,
+    load_snapshot,
 )
 from ampio_mqtt.logic._catalogue import SUB_FUNCTION_ENUM_NAMES
 from ampio_mqtt.logic._codec import (
@@ -26,17 +32,27 @@ from ampio_mqtt.logic._codec import (
     TermSpec,
     TypeValue,
     build_record,
+    decode_record,
+    split_container,
 )
 from ampio_mqtt.logic._leaves import leaf_key, leaf_tree
 from ampio_mqtt.logic._legacy import SupportedFunction
-from ampio_mqtt.logic._modulemap import ModuleLayout, ModuleMap, ModuleMaps
+from ampio_mqtt.logic._modulemap import (
+    ModuleLayout,
+    ModuleMap,
+    ModuleMaps,
+    build_module_maps,
+)
 from ampio_mqtt.logic._triggers import (
     BIT_OUTSIDE,
     FUNCTION_MISMATCH,
     MASK_OUTSIDE,
+    NO_FIELD,
     NO_FUNCTION,
     NO_LAYOUT,
     NO_LINK_BIT,
+    NO_SCREEN,
+    NO_SUB_FUNCTION,
     NO_TRIGGER_TYPE,
     NO_VALUE,
     NOT_ONE_BIT,
@@ -1107,3 +1123,418 @@ def test_an_int32_block_names_its_number() -> None:
     assert values(replace(record, data=b"\x00")) == (
         Unresolved(None, SHORT_BLOCK, 24, via=Via.GENERIC),
     )
+
+
+DIAG, CLOCK, THERMOSTAT, ROLLER, SCREEN = 54, 55, 13, 5, 60
+REMOTE, WARM_WHITE, GESTURE, AMPLIFIER, TUNER = 298, 81, 297, 277, 278
+DEVICES = make_catalogue(
+    {
+        DIAG: function(
+            "IO_TYPE_DIAG",
+            "diag",
+            fixed=True,
+            not_a_leaf=True,
+            broadcasts={79: layout(0, 1, "diag")},
+            subs={1: sub("valueU16"), 2: sub("temperature")},
+        ),
+        CLOCK: function(
+            "IO_TYPE_SEND_TIME",
+            "time",
+            fixed=True,
+            broadcasts={16: layout(0, 1, "time")},
+            subs={sub_id: sub() for sub_id in range(1, 8)},
+        ),
+        THERMOSTAT: function(
+            "IO_TYPE_MRT",
+            "mrt",
+            fixed=True,
+            broadcasts={
+                200: layout(0, 32, "bin"),
+                201: layout(0, 1, "mrt"),
+                202: layout(1, 1, "mrt"),
+            },
+            subs={
+                1: sub("temperatureRW"),
+                2: sub("temperatureRO"),
+                3: sub("mrtDiffTemp"),
+                4: sub("mrtMode"),
+                5: sub("binary"),
+                6: sub("binary"),
+                7: sub("binary"),
+            },
+        ),
+        ROLLER: function(
+            "IO_TYPE_ROLLER",
+            "roller",
+            visual="blind",
+            subs={1: sub("blindBin"), 2: sub("blindSlat"), 3: sub("blindLock")},
+        ),
+        SCREEN: function(
+            "IO_LCD_SC_NO_IN_MASK",
+            "scNoInMask",
+            not_a_leaf=True,
+            subs={1: sub(), 2: sub()},
+        ),
+        REMOTE: function("RF_REMOTE_BR", "Rke", subs={1: sub(), 2: sub(), 3: sub()}),
+        WARM_WHITE: function("LED_WW_CNT", "CCT", subs={1: sub("Val"), 2: sub("Val")}),
+        GESTURE: function("GEST_BR", "Gest", visual="Gest"),
+        AMPLIFIER: function(
+            "MAMP_AMP", "MampAmp", subs={sub_id: sub("Val") for sub_id in range(1, 7)}
+        ),
+        TUNER: function(
+            "MAMP_TUNER",
+            "MampTuner",
+            subs={sub_id: sub("Val") for sub_id in range(1, 7)},
+        ),
+    }
+)
+
+
+def on(sf_id: int, sub_sf_id: int, io_offset: int, data_type: str) -> ModuleLayout:
+    return ModuleLayout(sf_id, sub_sf_id, io_offset, 6, data_type, None, None)
+
+
+DEVICE_MODULE = module(
+    supported=[
+        fn(DIAG, 1, (1, 1), (2, 1)),
+        fn(CLOCK, 1, *((sub_id, 1) for sub_id in range(1, 10))),
+        fn(THERMOSTAT, 2, *((sub_id, 2) for sub_id in range(1, 10))),
+        fn(ROLLER, 4, (1, 4), (2, 4), (3, 4)),
+        fn(SCREEN, 1, (1, 3), (2, 16)),
+        fn(REMOTE, 0, (1, 4), (2, 4), (3, 1)),
+        fn(WARM_WHITE, 6, (1, 6), (2, 6)),
+        fn(GESTURE, 1),
+        fn(AMPLIFIER, 1, *((sub_id, 1) for sub_id in range(1, 7))),
+        fn(TUNER, 1, *((sub_id, 1) for sub_id in range(1, 7))),
+    ],
+    broadcasts={
+        12: on(ROLLER, 0, 0, "u8"),
+        2: on(ROLLER, 1, 0, "rolBin"),
+        106: on(ROLLER, 3, 0, "rolBin"),
+        107: on(ROLLER, 4, 0, "rolBin"),
+        11: on(SCREEN, 0, 0, "scNoInMask"),
+        59: on(REMOTE, 0, 0, "Rke"),
+        98: on(WARM_WHITE, 0, 0, "WW"),
+        99: on(WARM_WHITE, 0, 3, "WW"),
+        75: on(GESTURE, 0, 0, "Gest"),
+        40: on(AMPLIFIER, 0, 0, "MampAmp"),
+        210: on(THERMOSTAT, 0, 1, "bin"),
+        39: on(TUNER, 2, 0, "RDS6_7_INFO"),
+    },
+)
+
+
+def device(record: ConditionRecord) -> tuple[object, ...]:
+    return resolve(record, DEVICE_MODULE, catalogue=DEVICES).states
+
+
+def via_module(
+    term: int | None,
+    leaf: tuple[int, int, int],
+    op: str,
+    value: float,
+    unit: str | None = None,
+) -> Predicate:
+    return Predicate(term, key(*leaf), op, value, unit, Via.MODULE, True)
+
+
+def via_fixed(
+    term: int | None,
+    leaf: tuple[int, int, int],
+    op: str,
+    value: float,
+    unit: str | None = None,
+) -> Predicate:
+    return Predicate(term, key(*leaf), op, value, unit, Via.FIXED, True)
+
+
+def test_diagnostics_read_the_voltage_and_the_temperature() -> None:
+    record = broadcast(
+        79, term(1, 2, 0xFF, 120), term(2, 3, 0xFF, 125), term(0, 4, 0xFF, 1)
+    )
+    assert device(record) == (
+        via_fixed(0, (DIAG, 1, 0), "less", 24.0, "V"),
+        via_fixed(1, (DIAG, 2, 0), "greater", 25, CELSIUS),
+        Unresolved(2, NO_FIELD, 79, 4, None, Via.FIXED),
+    )
+
+
+def test_the_clock_reads_each_field_by_its_byte_and_mask() -> None:
+    record = broadcast(
+        16,
+        term(0, 6, 0x80, 0x80),
+        term(0, 6, 0x7F, 14),
+        term(3, 2, 0xFF, 26),
+        term(0, 6, 0x3F, 1),
+        term(5, 6, 0x7F, 14),
+    )
+    assert device(record) == (
+        via_fixed(0, (CLOCK, 7, 0), "equal", 1),
+        via_fixed(1, (CLOCK, 5, 0), "equal", 14),
+        via_fixed(2, (CLOCK, 1, 0), "notEqual", 26),
+        Unresolved(3, NO_FIELD, 16, 6, None, Via.FIXED),
+        RawPredicate(4, (key(CLOCK, 5, 0),), "greaterEqual", 0x7F, 14, Via.FIXED, True),
+    )
+
+
+def test_a_thermostat_reads_its_temperatures_and_its_status_word() -> None:
+    record = broadcast(
+        202,
+        term(1, 2, 0xFFFF, 1215),
+        term(2, 4, 0xFFFF, 1180),
+        term(0, 6, 0x3000, 0x2000),
+        term(0, 6, 0x0200, 0x0200),
+        term(0, 6, 0x00FF, 120),
+        term(3, 6, 0x4000, 0x4000),
+        term(0, 6, 0x0100, 0x0100),
+        function=2,
+    )
+    assert device(record) == (
+        via_fixed(0, (THERMOSTAT, 2, 1), "less", 21.5, CELSIUS),
+        via_fixed(1, (THERMOSTAT, 1, 1), "greater", 18.0, CELSIUS),
+        via_fixed(2, (THERMOSTAT, 4, 1), "equal", 2),
+        via_fixed(3, (THERMOSTAT, 5, 1), "equal", 1),
+        via_fixed(4, (THERMOSTAT, 3, 1), "equal", 2.0),
+        via_fixed(5, (THERMOSTAT, 6, 1), "notEqual", 1),
+        Unresolved(6, NO_FIELD, 202, 6, None, Via.FIXED),
+    )
+
+
+@pytest.mark.parametrize(
+    ("spec", "sub_sf_id"),
+    [
+        (term(0, 6, 0x0200, 1), 5),
+        (term(2, 6, 0x0200, 1), 5),
+        (term(0, 6, 0x3000, 0x1001), 4),
+        (term(1, 6, 0x00FF, 120), 3),
+    ],
+)
+def test_a_field_term_a_conversion_would_change_keeps_its_comparison(
+    spec: TermSpec, sub_sf_id: int
+) -> None:
+    assert device(broadcast(202, spec, function=2)) == (
+        RawPredicate(
+            0,
+            (key(THERMOSTAT, sub_sf_id, 1),),
+            OPERATOR_NAMES[spec.operator],
+            spec.mask,
+            spec.value,
+            Via.FIXED,
+            True,
+        ),
+    )
+
+
+def test_the_thermostat_state_bits_are_one_bit_per_thermostat() -> None:
+    assert device(broadcast(200, term(0, 2, 0x02, 0x02))) == (
+        via_fixed(0, (THERMOSTAT, 0, 1), "equal", 1),
+    )
+
+
+def test_only_broadcast_type_200_carries_the_state_bits() -> None:
+    record = broadcast(210, term(0, 6, 0x0200, 0x0200), function=2)
+    assert device(record) == (via_module(0, (THERMOSTAT, 5, 1), "equal", 1),)
+
+
+def test_a_roller_position_is_a_byte_per_io() -> None:
+    assert device(broadcast(12, term(2, 3, 0xFF, 50), function=1)) == (
+        via_module(0, (ROLLER, 0, 1), "greater", 50),
+    )
+
+
+def test_a_roller_movement_splits_into_two_bit_states() -> None:
+    assert device(broadcast(2, term(0, 2, 0x0C, 0x08))) == (
+        via_module(0, (ROLLER, 1, 1), "equal", 2),
+    )
+    assert device(broadcast(2, term(0, 2, 0x0300, 0x0100), function=2)) == (
+        Predicate(0, key(ROLLER, 1, 4), "equal", 1, None, Via.MODULE, False),
+    )
+    assert device(broadcast(2, term(3, 2, 0x0F, 0x05), function=1)) == (
+        via_module(0, (ROLLER, 1, 0), "notEqual", 1),
+        via_module(0, (ROLLER, 1, 1), "notEqual", 1),
+    )
+
+
+@pytest.mark.parametrize(
+    "spec", [term(2, 2, 0x03, 0), term(0, 2, 0x01, 1), term(3, 2, 0x03, 1)]
+)
+def test_a_roller_term_that_does_not_split_exactly_keeps_its_mask(
+    spec: TermSpec,
+) -> None:
+    assert device(broadcast(2, spec)) == (
+        RawPredicate(
+            0,
+            (key(ROLLER, 1, 0),),
+            OPERATOR_NAMES[spec.operator],
+            spec.mask,
+            spec.value,
+            Via.MODULE,
+            True,
+        ),
+    )
+
+
+def test_a_roller_lock_counts_four_ios_per_byte() -> None:
+    assert device(broadcast(106, term(0, 7, 0xC0, 0x40))) == (
+        Predicate(0, key(ROLLER, 3, 23), "equal", 1, None, Via.MODULE, False),
+    )
+    assert device(broadcast(106, term(0, 1, 0x0C, 0x04))) == (
+        Unresolved(0, BIT_OUTSIDE, 106, 1, 2, Via.MODULE),
+    )
+    assert device(broadcast(107, term(0, 2, 0x03, 0x01))) == (
+        Unresolved(None, NO_SUB_FUNCTION, 107, via=Via.MODULE),
+    )
+
+
+def test_the_screen_number_names_one_screen_leaf() -> None:
+    record = broadcast(
+        11, term(0, 2, 0xFF, 2), term(3, 2, 0xFF, 1), term(0, 4, 0x01, 1)
+    )
+    assert device(record) == (
+        via_module(0, (SCREEN, 1, 2), "equal", 1),
+        via_module(1, (SCREEN, 1, 1), "equal", 0),
+        via_module(2, (SCREEN, 2, 0), "equal", 1),
+    )
+    for spec in (term(2, 2, 0xFF, 2), term(0, 2, 0x0F, 2)):
+        assert device(broadcast(11, spec)) == (
+            Unresolved(0, NO_SCREEN, 11, 2, None, Via.MODULE),
+        )
+    assert device(broadcast(11, term(0, 3, 0x01, 1))) == (
+        Unresolved(0, BIT_OUTSIDE, 11, 3, 0, Via.MODULE),
+    )
+
+
+def test_a_remote_reads_its_buttons_and_its_number() -> None:
+    record = broadcast(
+        59, term(0, 2, 0x02, 0x02), term(0, 3, 0x01, 0x01), term(0, 4, 0xFF, 7)
+    )
+    assert device(record) == (
+        via_module(0, (REMOTE, 1, 1), "equal", 1),
+        via_module(1, (REMOTE, 2, 0), "equal", 1),
+        via_module(2, (REMOTE, 3, 0), "equal", 7),
+    )
+    assert device(broadcast(59, term(0, 5, 0x01, 1))) == (
+        Unresolved(0, BIT_OUTSIDE, 59, 5, 0, Via.MODULE),
+    )
+
+
+def test_warm_white_pairs_power_and_coldness_from_the_layout_offset() -> None:
+    record = broadcast(99, term(0, 3, 0xFF, 40), term(1, 6, 0xFF, 80))
+    assert device(record) == (
+        via_module(0, (WARM_WHITE, 2, 3), "equal", 40),
+        via_module(1, (WARM_WHITE, 1, 5), "less", 80),
+    )
+    assert device(broadcast(98, term(0, 1, 0xFF, 1))) == (
+        Unresolved(0, NO_FIELD, 98, 1, None, Via.MODULE),
+    )
+
+
+def test_a_gesture_is_the_code_in_byte_2() -> None:
+    assert device(broadcast(75, term(0, 2, 0xFF, 4), term(0, 3, 0xFF, 1))) == (
+        via_module(0, (GESTURE, 0, 0), "equal", 4),
+        Unresolved(1, NO_FIELD, 75, 3, None, Via.MODULE),
+    )
+
+
+def test_the_amplifier_and_the_tuner_read_one_field_per_byte() -> None:
+    record = broadcast(
+        40, term(0, 2, 0xFF, 3), term(2, 4, 0xFF, 110), term(0, 1, 0xFF, 1)
+    )
+    assert device(record) == (
+        via_module(0, (AMPLIFIER, 1, 0), "equal", 3),
+        via_module(1, (AMPLIFIER, 3, 0), "greater", 10),
+        Unresolved(2, NO_FIELD, 40, 1, None, Via.MODULE),
+    )
+    record = broadcast(39, term(0, 4, 0xFF, 125), term(0, 2, 0xFF, 65))
+    assert device(record) == (
+        via_module(0, (TUNER, 3, 0), "equal", 100.0),
+        Unresolved(1, NO_FIELD, 39, 2, None, Via.MODULE),
+    )
+
+
+def test_the_device_sub_functions_come_from_the_catalogue() -> None:
+    moved = make_catalogue(
+        dict(DEVICES.special_functions),
+        sub_functions={
+            **SUB,
+            "sub_function_warm_white": members("WwPower=1 WwColdness=7"),
+        },
+    )
+    record = broadcast(99, term(0, 3, 0xFF, 40))
+    assert resolve(record, DEVICE_MODULE, catalogue=moved).states == (
+        Predicate(0, key(WARM_WHITE, 7, 3), "equal", 40, None, Via.MODULE, False),
+    )
+
+
+@pytest.mark.parametrize(
+    ("group", "name"),
+    [
+        ("sub_function_time", "DayNight"),
+        ("sub_function_roller", "LockBin"),
+        ("sub_function_screen", "BinInput"),
+        ("sub_function_remote", "RemoteNum"),
+        ("sub_function_warm_white", "WwColdness"),
+    ],
+)
+def test_the_resolver_names_check_covers_every_device_table(
+    group: str, name: str
+) -> None:
+    kept = {member: value for member, value in SUB[group].items() if member != name}
+    lacking = make_catalogue(
+        dict(DEVICES.special_functions), sub_functions={**SUB, group: kept}
+    )
+    with pytest.raises(CatalogueError, match=rf"{group}\.{name}$"):
+        TriggerResolver(module_maps(), lacking)
+
+
+_SNAPSHOT = os.environ.get("AMPIO_TEST_SNAPSHOT")
+_BUNDLE = os.environ.get("AMPIO_TEST_BUNDLE")
+
+
+@pytest.mark.skipif(
+    _SNAPSHOT is None or _BUNDLE is None,
+    reason="set AMPIO_TEST_SNAPSHOT to a snapshot and AMPIO_TEST_BUNDLE to its bundle",
+)
+def test_triggers_and_links_resolve_over_a_real_capture() -> None:
+    assert _SNAPSHOT is not None and _BUNDLE is not None
+    snapshot = load_snapshot(Path(_SNAPSHOT).read_text(encoding="utf-8"))
+    catalogue = extract_catalogue(Path(_BUNDLE).read_bytes())
+    devices = snapshot.device_list["devices"]
+    resolver = TriggerResolver(build_module_maps(devices, catalogue), catalogue)
+    objects = {item.leaf for item in snapshot.objects}
+    via: Counter[Via] = Counter()
+    unresolved: Counter[str] = Counter()
+    in_tree = known = matched = 0
+    for entry in devices:
+        if entry["protocol"] >= 25:
+            continue
+        blob = base64.b64decode(entry.get("conditions") or "")
+        table = LinkTable(base64.b64decode(entry.get("linkedConditions") or ""))
+        for raw in split_container(blob).records:
+            record = decode_record(raw)
+            found = resolver.trigger(record)
+            states: list[object] = []
+            if isinstance(found, BroadcastTrigger):
+                states += found.states
+                indices = {state.term for state in found.states}
+                assert None in indices or indices >= set(range(len(record.terms)))
+                known += found.known_source
+            for member in resolver.links(record, table):
+                if isinstance(member, LinkMember):
+                    states.append(member.state)
+            for state in states:
+                if isinstance(state, Unresolved):
+                    unresolved[state.reason] += 1
+                    continue
+                assert isinstance(state, Predicate | RawPredicate)
+                via[state.via] += 1
+                if state.in_tree:
+                    in_tree += 1
+                else:
+                    unresolved["the leaf is not in the source module's tree"] += 1
+                leaves = (state.leaf,) if isinstance(state, Predicate) else state.leaves
+                matched += sum(leaf in objects for leaf in leaves)
+    assert via[Via.MODULE] > 0
+    assert in_tree > sum(unresolved.values())
+    assert known > 0
+    assert matched > 0
