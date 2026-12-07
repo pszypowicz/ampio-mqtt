@@ -546,3 +546,170 @@ def encode_record(record: ConditionRecord) -> bytes:
         record.action_data,
     ]
     return bytes([record.length, record.action_offset]) + b"".join(parts)
+
+
+@dataclass(frozen=True, slots=True)
+class TermSpec:
+    """One term to write, in meaningful values."""
+
+    operator: int  # 0-7
+    byte_number: int  # 0-15
+    mask: int
+    value: int
+
+
+def _term_bytes(function: int, terms: Sequence[TermSpec]) -> bytes:
+    out = bytearray()
+    for index, term in enumerate(terms):
+        if not 0 <= term.operator <= 7:
+            raise CodecError(f"a term operator must be 0-7, got {term.operator}")
+        if not 0 <= term.byte_number <= 15:
+            raise CodecError(f"a term byte number must be 0-15, got {term.byte_number}")
+        header = term.operator << 4 | term.byte_number
+        if index == len(terms) - 1:
+            header |= 0x80
+        out.append(header)
+        out.append(term.mask & 255)
+        if function >= 2:
+            out.append(term.mask >> 8 & 255)
+        out.append(term.value & 255)
+        if function >= 2:
+            out.append(term.value >> 8 & 255)
+    return bytes(out)
+
+
+def _data_bytes(
+    function: int,
+    terms: Sequence[TermSpec],
+    type_value: TypeValue | None,
+    int32_value: Int32Value | None,
+) -> bytes:
+    if function <= 5:
+        return _term_bytes(function, terms)
+    if function == _FUNCTION_TYPE_VALUE:
+        if type_value is None:
+            raise CodecError("function 6 needs a type value")
+        return bytes(
+            [
+                type_value.data_type & 255,
+                type_value.data_number & 255,
+                type_value.value_type & 255,
+                type_value.operator & 255,
+            ]
+        ) + (type_value.value & 0xFFFF).to_bytes(2, "little")
+    if function == _FUNCTION_INT32:
+        if int32_value is None:
+            raise CodecError("function 7 needs an int32 value")
+        return bytes([int32_value.data_number & 255, int32_value.operator & 255]) + (
+            int32_value.value & 0xFFFFFFFF
+        ).to_bytes(4, "little")
+    return b""
+
+
+def _tail_bytes(
+    middle: int,
+    function: int,
+    seconds: float | None,
+    count: int | None,
+) -> bytes:
+    if middle == _FUNCTION_INT32:
+        raise CodecError("middle function 7 has no tail Designer can read back")
+    if middle in (1, 2, 5, 8) and seconds is None:
+        raise CodecError(f"middle function {middle} needs seconds")
+    if middle in (1, 5):
+        return bytes([0, int((seconds or 0) * 10) & 255])
+    if middle == 2:
+        if count is None:
+            raise CodecError("middle function 2 needs a count")
+        return bytes([0, 0, int((seconds or 0) * 10) & 255, count & 255])
+    if middle == 8:
+        ticks = int((seconds or 0) * 100) & 0xFFFFFF
+        return bytes(3) + ticks.to_bytes(3, "little")
+    if middle == 9:
+        return bytes([2 if 2 <= function <= 5 else 1])
+    if middle == 3:
+        return b"\x00"
+    return b""
+
+
+def build_record(
+    *,
+    trigger: int | None,
+    disabled: bool = False,
+    broadcast_type: int,
+    extra_types: bytes = b"",
+    id: int | None = None,
+    links: bytes | None = None,
+    links_or: bool = False,
+    function: int,
+    terms: Sequence[TermSpec] = (),
+    type_value: TypeValue | None = None,
+    int32_value: Int32Value | None = None,
+    middle_function: int = 0,
+    middle_seconds: float | None = None,
+    middle_count: int | None = None,
+    destination: int,
+    action_function: int,
+    action_data: bytes = b"",
+) -> ConditionRecord:
+    """Make a record from meaningful values, as Designer's serializer does.
+
+    Raises :class:`CodecError` for what Designer's own reader cannot place.
+    """
+    if not 0 <= middle_function <= 15:
+        raise CodecError(f"the middle function must be 0-15, got {middle_function}")
+    if len(extra_types) > 2:
+        raise CodecError("at most 2 extra types")
+    if links is not None and not 1 <= len(links) <= 15:
+        raise CodecError("a link list holds 1 to 15 indices")
+    if not 0 <= action_function <= 15:
+        raise CodecError(f"the action function must be 0-15, got {action_function}")
+    if not 0 <= destination <= 511:
+        raise CodecError(f"the destination must be 0-511, got {destination}")
+
+    flags = middle_function << 4
+    if links is not None:
+        flags |= _FLAG_LINK_BYTE | _FLAG_LINKS
+    if id is not None:
+        flags |= _FLAG_ID | _FLAG_LINKS
+    if extra_types:
+        flags |= _FLAG_EXTRA
+
+    if trigger is None:
+        head = bytes([0xC0 if disabled else 0x40])
+    else:
+        head = bytes(
+            [
+                (trigger >> 24) & 63 | (0x80 if disabled else 0),
+                (trigger >> 16) & 255,
+                (trigger >> 8) & 255,
+                trigger & 255,
+            ]
+        )
+
+    link_byte: int | None = None
+    if links is not None:
+        link_byte = len(links) | (0x10 if links_or else 0)
+
+    if destination & 256:
+        action_head = bytes([0xF0 | action_function, destination & 255])
+    elif destination & 0xF0 == 0xF0:
+        raise CodecError("a short destination cannot be 0xF0")
+    else:
+        action_head = bytes([destination & 0xF0 | action_function])
+
+    return ConditionRecord(
+        flags=flags,
+        extra_count=len(extra_types) if extra_types else None,
+        head=head,
+        broadcast_type=broadcast_type,
+        extra_types=extra_types,
+        id_bytes=b"" if id is None else (id & 0xFFFF).to_bytes(2, "little"),
+        link_byte=link_byte,
+        link_indices=b"" if links is None else links,
+        function=function,
+        data=_data_bytes(function, terms, type_value, int32_value),
+        tail=_tail_bytes(middle_function, function, middle_seconds, middle_count),
+        action_head=action_head,
+        action_data=action_data,
+    )

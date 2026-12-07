@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
 from ampio_mqtt.logic._codec import (
@@ -13,7 +15,9 @@ from ampio_mqtt.logic._codec import (
     LinkTable,
     Stop,
     Term,
+    TermSpec,
     TypeValue,
+    build_record,
     decode_record,
     encode_record,
     join_container,
@@ -373,3 +377,143 @@ def test_middle_function_5_reads_seconds() -> None:
 def test_an_int_field_out_of_range_is_refused(field: str, number: int) -> None:
     with pytest.raises(CodecError):
         _built("V3", **{field: number})
+
+
+BUILT: dict[str, dict[str, Any]] = {
+    "V1": {
+        "trigger": 0x1234,
+        "broadcast_type": 4,
+        "function": 0,
+        "terms": [TermSpec(0, 2, 1, 1)],
+        "destination": 0x00,
+        "action_function": 0,
+        "action_data": h("01 02"),
+    },
+    "V2": {
+        "trigger": None,
+        "disabled": True,
+        "broadcast_type": 0x10,
+        "id": 0x0405,
+        "function": 2,
+        "terms": [TermSpec(0, 2, 0xFFFF, 300)],
+        "middle_function": 1,
+        "middle_seconds": 2.5,
+        "destination": 0x101,
+        "action_function": 0,
+        "action_data": h("03 00"),
+    },
+    "V3": {
+        "trigger": 0xABCDEF,
+        "broadcast_type": 15,
+        "id": 7,
+        "links": h("00 01"),
+        "links_or": True,
+        "function": 1,
+        "terms": [TermSpec(2, 3, 0xFF, 10), TermSpec(0, 5, 4, 4)],
+        "middle_function": 8,
+        "middle_seconds": 60.0,
+        "destination": 0x90,
+        "action_function": 0,
+        "action_data": h("2a"),
+    },
+    "V4": {
+        "trigger": 0x102,
+        "broadcast_type": 0x20,
+        "extra_types": h("21 22"),
+        "function": 4,
+        "terms": [TermSpec(1, 4, 0xFFFF, -5)],
+        "middle_function": 2,
+        "middle_seconds": 1.0,
+        "middle_count": 3,
+        "destination": 0x50,
+        "action_function": 1,
+        "action_data": h("00 ff"),
+    },
+    "V5": {
+        "trigger": 0x102,
+        "broadcast_type": 0x20,
+        "function": 2,
+        "terms": [TermSpec(4, 2, 0, 0)],
+        "middle_function": 9,
+        "destination": 0x70,
+        "action_function": 0,
+        "action_data": h("01"),
+    },
+    "V6": {
+        "trigger": 0x102,
+        "broadcast_type": 0x13,
+        "function": 6,
+        "type_value": TypeValue(3, 1, 0, 2, -100),
+        "destination": 0x00,
+        "action_function": 0,
+        "action_data": h("05 01"),
+    },
+    "V7": {
+        "trigger": 0x102,
+        "broadcast_type": 0x14,
+        "function": 7,
+        "int32_value": Int32Value(0, 5, 100000),
+        "middle_function": 3,
+        "destination": 0x00,
+        "action_function": 0,
+        "action_data": h("05"),
+    },
+}
+
+
+@pytest.mark.parametrize("name", sorted(BUILT))
+def test_the_builder_writes_designers_bytes(name: str) -> None:
+    assert encode_record(build_record(**BUILT[name])) == VECTORS[name]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"middle_function": 7},
+        {"extra_types": h("01 02 03")},
+        {"links": bytes(16)},
+        {"links": b""},
+        {"terms": [TermSpec(0, 16, 1, 1)]},
+        {"terms": [TermSpec(8, 2, 1, 1)]},
+        {"destination": 0xF0},
+    ],
+)
+def test_the_builder_refuses_what_designer_cannot_read_back(
+    change: dict[str, Any],
+) -> None:
+    with pytest.raises(CodecError):
+        build_record(**{**BUILT["V1"], **change})
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"middle_function": 1},
+        {"middle_function": 2, "middle_seconds": 1.0},
+        {"function": 6},
+        {"function": 7},
+    ],
+)
+def test_the_builder_refuses_a_missing_value(change: dict[str, Any]) -> None:
+    with pytest.raises(CodecError):
+        build_record(**{**BUILT["V1"], **change})
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"middle_function": 16},
+        {"action_function": 16},
+        {"destination": 512},
+        {"destination": -1},
+    ],
+)
+def test_the_builder_refuses_a_field_out_of_range(change: dict[str, Any]) -> None:
+    with pytest.raises(CodecError):
+        build_record(**{**BUILT["V1"], **change})
+
+
+def test_a_function_above_seven_has_no_data() -> None:
+    record = build_record(**{**BUILT["V1"], "function": 9})
+    assert record.data == b""
+    assert record.terms == ()
