@@ -11,7 +11,7 @@ stored and reads the entries only when the length allows.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -132,3 +132,388 @@ class LinkTable:
 def link_table_from_entries(entries: Sequence[LinkEntry]) -> LinkTable:
     """Join link entries into a table, the inverse of :attr:`LinkTable.entries`."""
     return LinkTable(b"".join(entry.raw for entry in entries))
+
+
+# Middle function (flags >> 4) -> width of the tail before the action head.
+MIDDLE_TAIL: Mapping[int, int] = {
+    0: 0,
+    1: 2,
+    2: 4,
+    3: 1,
+    4: 0,
+    5: 2,
+    6: 0,
+    7: 4,
+    8: 6,
+    9: 1,
+    10: 0,
+    11: 0,
+    12: 0,
+    13: 0,
+    14: 0,
+    15: 0,
+}
+
+# Middle function -> how many bytes Designer reads from the end of the tail.
+MIDDLE_READ: Mapping[int, int] = {
+    0: 0,
+    1: 1,
+    2: 2,
+    3: 0,
+    4: 0,
+    5: 1,
+    6: 0,
+    7: 2,
+    8: 3,
+    9: 1,
+    10: 0,
+    11: 0,
+    12: 0,
+    13: 0,
+    14: 0,
+    15: 0,
+}
+
+_FLAG_EXTRA = 8
+_FLAG_LINKS = 4
+_FLAG_ID = 2
+_FLAG_LINK_BYTE = 1
+_FUNCTION_TYPE_VALUE = 6
+_FUNCTION_INT32 = 7
+_BLOCK_SIZE = 6
+
+
+@dataclass(frozen=True, slots=True)
+class Term:
+    """One term of a broadcast condition."""
+
+    operator: int  # header bits 4-6
+    byte_number: int  # header bits 0-3
+    last: bool  # header bit 7
+    mask: int
+    value: int  # signed for functions 4 and 5
+
+
+@dataclass(frozen=True, slots=True)
+class TypeValue:
+    """The block of broadcast function 6."""
+
+    data_type: int
+    data_number: int
+    value_type: int
+    operator: int
+    value: int  # s16
+
+
+@dataclass(frozen=True, slots=True)
+class Int32Value:
+    """The block of broadcast function 7."""
+
+    data_number: int
+    operator: int
+    value: int  # s32
+
+
+def _head_width(first: int) -> int:
+    return 1 if first & 0x40 else 4
+
+
+def _action_head_width(first: int) -> int:
+    return 2 if first & 0xF0 == 0xF0 else 1
+
+
+@dataclass(frozen=True, slots=True)
+class ConditionRecord:
+    """One stored condition record as its raw field slices.
+
+    The constructor refuses fields that disagree with the flags or with the
+    width rules, so every instance encodes to bytes that decode back to it.
+    """
+
+    flags: int
+    extra_count: int | None  # the raw count byte, present exactly when flags & 8
+    head: bytes  # 1 byte when head[0] & 0x40, else 4
+    broadcast_type: int
+    extra_types: bytes  # min(extra_count, 2) bytes
+    id_bytes: bytes  # 2 bytes when flags & 4 and flags & 2, else empty
+    link_byte: int | None  # present exactly when flags & 4 and flags & 1
+    link_indices: bytes  # link_byte & 15 bytes
+    function: int
+    data: bytes
+    tail: bytes  # MIDDLE_TAIL[flags >> 4] bytes
+    action_head: bytes  # 2 bytes when action_head[0] & 0xF0 == 0xF0, else 1
+    action_data: bytes
+
+    def __post_init__(self) -> None:
+        for name, number in (
+            ("flags", self.flags),
+            ("extra_count", self.extra_count),
+            ("broadcast_type", self.broadcast_type),
+            ("link_byte", self.link_byte),
+            ("function", self.function),
+        ):
+            if number is not None and not 0 <= number <= 255:
+                raise CodecError(f"{name} must be 0-255, got {number}")
+        if (self.extra_count is not None) != bool(self.flags & _FLAG_EXTRA):
+            raise CodecError(
+                "the extra-type count must be present exactly when flags & 8"
+            )
+        count = 0 if self.extra_count is None else self.extra_count
+        if len(self.extra_types) != min(count, 2):
+            raise CodecError("the extra types must be min(count, 2) bytes")
+        if not self.head or len(self.head) != _head_width(self.head[0]):
+            raise CodecError("the head must be 1 byte for an event and 4 for a mac")
+        has_id = bool(self.flags & _FLAG_LINKS and self.flags & _FLAG_ID)
+        if len(self.id_bytes) != (2 if has_id else 0):
+            raise CodecError(
+                "the id must be 2 bytes exactly when flags & 4 and flags & 2"
+            )
+        has_link = bool(self.flags & _FLAG_LINKS and self.flags & _FLAG_LINK_BYTE)
+        if (self.link_byte is not None) != has_link:
+            raise CodecError(
+                "the link byte must be present exactly when flags & 4 and flags & 1"
+            )
+        indices = 0 if self.link_byte is None else self.link_byte & 15
+        if len(self.link_indices) != indices:
+            raise CodecError("the link indices must be link_byte & 15 bytes")
+        if len(self.tail) != MIDDLE_TAIL[self.flags >> 4]:
+            raise CodecError("the tail width must match the middle function")
+        if not self.action_head or len(self.action_head) != _action_head_width(
+            self.action_head[0]
+        ):
+            raise CodecError("the action head must be 2 bytes when escaped, else 1")
+        if self.length > 255:
+            raise CodecError(f"a record is at most 255 bytes, got {self.length}")
+
+    @property
+    def middle_function(self) -> int:
+        return self.flags >> 4
+
+    @property
+    def disabled(self) -> bool:
+        return bool(self.head[0] & 0x80)
+
+    @property
+    def is_event(self) -> bool:
+        return bool(self.head[0] & 0x40)
+
+    @property
+    def address(self) -> int | None:
+        if self.is_event:
+            return None
+        return self.head[1] << 16 | self.head[2] << 8 | self.head[3]
+
+    @property
+    def id(self) -> int | None:
+        if not self.id_bytes:
+            return None
+        return self.id_bytes[0] | self.id_bytes[1] << 8
+
+    @property
+    def group(self) -> int | None:
+        identifier = self.id
+        return None if identifier is None else identifier & 1023
+
+    @property
+    def links_or(self) -> bool:
+        return self.link_byte is not None and bool(self.link_byte & 0x10)
+
+    @property
+    def terms(self) -> tuple[Term, ...]:
+        if self.function > 5:
+            return ()
+        size = 3 if self.function < 2 else 5
+        data = self.data
+        if len(data) % size:
+            return ()
+        signed = self.function in (4, 5)
+        terms: list[Term] = []
+        for offset in range(0, len(data), size):
+            header = data[offset]
+            if size == 3:
+                mask = data[offset + 1]
+                value = data[offset + 2]
+            else:
+                mask = data[offset + 1] | data[offset + 2] << 8
+                value = int.from_bytes(
+                    data[offset + 3 : offset + 5], "little", signed=signed
+                )
+            terms.append(
+                Term(
+                    operator=(header >> 4) & 7,
+                    byte_number=header & 15,
+                    last=bool(header & 0x80),
+                    mask=mask,
+                    value=value,
+                )
+            )
+        return tuple(terms)
+
+    @property
+    def type_value(self) -> TypeValue | None:
+        if self.function != _FUNCTION_TYPE_VALUE or len(self.data) != _BLOCK_SIZE:
+            return None
+        data = self.data
+        return TypeValue(
+            data_type=data[0],
+            data_number=data[1],
+            value_type=data[2],
+            operator=data[3],
+            value=int.from_bytes(data[4:6], "little", signed=True),
+        )
+
+    @property
+    def int32_value(self) -> Int32Value | None:
+        if self.function != _FUNCTION_INT32 or len(self.data) != _BLOCK_SIZE:
+            return None
+        data = self.data
+        return Int32Value(
+            data_number=data[0],
+            operator=data[1],
+            value=int.from_bytes(data[2:6], "little", signed=True),
+        )
+
+    @property
+    def event_number(self) -> int | None:
+        if not self.is_event:
+            return None
+        terms = self.terms
+        return terms[0].value if terms else -1
+
+    @property
+    def middle_values(self) -> bytes:
+        read = MIDDLE_READ[self.middle_function]
+        return self.tail[len(self.tail) - read :]
+
+    @property
+    def middle_unverified(self) -> bool:
+        return self.middle_function == 7
+
+    @property
+    def middle_seconds(self) -> float | None:
+        function = self.middle_function
+        if function in (1, 5):
+            return self.tail[-1] / 10
+        if function == 2:
+            return self.tail[-2] / 10
+        if function == 8:
+            tail = self.tail
+            return (tail[-1] << 16 | tail[-2] << 8 | tail[-3]) / 100
+        return None
+
+    @property
+    def middle_count(self) -> int | None:
+        return self.tail[-1] if self.middle_function == 2 else None
+
+    @property
+    def destination(self) -> int:
+        if len(self.action_head) == 2:
+            return 256 | self.action_head[1]
+        return self.action_head[0] & 0xF0
+
+    @property
+    def action_function(self) -> int:
+        return self.action_head[0] & 15
+
+    @property
+    def action_offset(self) -> int:
+        return (
+            3
+            + (self.extra_count is not None)
+            + len(self.head)
+            + 1
+            + len(self.extra_types)
+            + len(self.id_bytes)
+            + (self.link_byte is not None)
+            + len(self.link_indices)
+            + 1
+            + len(self.data)
+            + len(self.tail)
+        )
+
+    @property
+    def length(self) -> int:
+        return self.action_offset + len(self.action_head) + len(self.action_data)
+
+
+def decode_record(raw: bytes) -> ConditionRecord:
+    """Place the fields of one stored record, or raise :class:`CodecError`."""
+    if len(raw) < 3:
+        raise CodecError(f"short record: {len(raw)} bytes")
+    if raw[0] != len(raw):
+        raise CodecError(f"length byte {raw[0]} does not match {len(raw)} bytes")
+    action = raw[1]
+    flags = raw[2]
+    if action >= len(raw):
+        raise CodecError(f"no action head: offset {action} in {len(raw)} bytes")
+    end = action - MIDDLE_TAIL[flags >> 4]
+    if end < 3:
+        raise CodecError("trigger past the tail")
+    if raw[action] & 0xF0 == 0xF0 and action + 1 == len(raw):
+        raise CodecError("cut action head")
+
+    pos = 3
+
+    def take(width: int) -> bytes:
+        nonlocal pos
+        if pos + width > end:
+            raise CodecError("trigger past the tail")
+        field = raw[pos : pos + width]
+        pos += width
+        return field
+
+    extra_count: int | None = None
+    if flags & _FLAG_EXTRA:
+        extra_count = take(1)[0]
+    first = take(1)
+    pos -= 1
+    head = take(_head_width(first[0]))
+    broadcast_type = take(1)[0]
+    extra_types = take(min(extra_count or 0, 2))
+    id_bytes = b""
+    link_byte: int | None = None
+    if flags & _FLAG_LINKS:
+        if flags & _FLAG_ID:
+            id_bytes = take(2)
+        if flags & _FLAG_LINK_BYTE:
+            link_byte = take(1)[0]
+    link_indices = take((link_byte or 0) & 15)
+    function = take(1)[0]
+    data = raw[pos:end]
+    tail = raw[end:action]
+    head_width = _action_head_width(raw[action])
+    return ConditionRecord(
+        flags=flags,
+        extra_count=extra_count,
+        head=head,
+        broadcast_type=broadcast_type,
+        extra_types=extra_types,
+        id_bytes=id_bytes,
+        link_byte=link_byte,
+        link_indices=link_indices,
+        function=function,
+        data=data,
+        tail=tail,
+        action_head=raw[action : action + head_width],
+        action_data=raw[action + head_width :],
+    )
+
+
+def encode_record(record: ConditionRecord) -> bytes:
+    """Concatenate the fields of a record, deriving the length and action offset."""
+    parts = [
+        bytes([record.flags]),
+        b"" if record.extra_count is None else bytes([record.extra_count]),
+        record.head,
+        bytes([record.broadcast_type]),
+        record.extra_types,
+        record.id_bytes,
+        b"" if record.link_byte is None else bytes([record.link_byte]),
+        record.link_indices,
+        bytes([record.function]),
+        record.data,
+        record.tail,
+        record.action_head,
+        record.action_data,
+    ]
+    return bytes([record.length, record.action_offset]) + b"".join(parts)

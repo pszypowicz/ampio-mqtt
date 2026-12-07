@@ -6,10 +6,16 @@ import pytest
 
 from ampio_mqtt.logic._codec import (
     CodecError,
+    ConditionRecord,
     Container,
+    Int32Value,
     LinkEntry,
     LinkTable,
     Stop,
+    Term,
+    TypeValue,
+    decode_record,
+    encode_record,
     join_container,
     link_table_from_entries,
     split_container,
@@ -115,3 +121,193 @@ def test_a_table_of_another_length_keeps_its_bytes_and_has_no_entries() -> None:
 def test_a_link_entry_is_six_bytes() -> None:
     with pytest.raises(CodecError):
         LinkEntry(h("01 02 03"))
+
+
+VECTORS = {
+    "V1": h("0f 0c 00 00 00 12 34 04 00 82 01 01 00 01 02"),
+    "V2": h("13 0f 16 c0 10 05 04 02 82 ff ff 2c 01 00 19 f0 01 03 00"),
+    "V3": h(
+        "1c 1a 87 00 ab cd ef 0f 07 00 12 00 01 01 23 ff 0a 85 04 04 00 00 00 70 17 00 90 2a"
+    ),
+    "V4": h("18 15 28 02 00 00 01 02 20 21 22 04 94 ff ff fb ff 00 00 0a 03 51 00 ff"),
+    "V5": h("11 0f 90 00 00 01 02 20 02 c2 00 00 00 00 02 70 01"),
+    "V6": h("12 0f 00 00 00 01 02 13 06 03 01 00 02 9c ff 00 05 01"),
+    "V7": h("12 10 30 00 00 01 02 14 07 00 05 a0 86 01 00 00 00 05"),
+    "E1": h("0f 0c 01 00 00 12 34 04 00 82 01 01 00 01 02"),
+    "E2": h("0a 09 00 41 10 00 82 ff 05 00"),
+    "E3": h("0f 0c 00 20 00 12 34 04 00 82 01 01 00 01 02"),
+    "E4": h("0f 0e 05 00 00 12 34 04 31 00 00 82 01 01 00"),
+    "E5": h("0f 0c 00 00 00 12 34 04 00 02 01 01 00 01 02"),
+    "E6": h("10 0d 00 00 00 12 34 04 00 82 01 01 00 00 01 02"),
+    "E7": h("11 0e 00 00 00 01 02 13 06 03 01 00 02 9c 00 05 01"),
+    "E8": h("0f 0d 90 00 00 01 02 20 00 82 00 00 07 70 01"),
+    "E9": h("11 10 70 00 00 01 02 20 00 82 00 00 00 00 01 02 00"),
+    "E10": h("0f 0c c0 00 00 12 34 04 00 82 01 01 00 01 02"),
+    "E11": h("10 0f 08 03 00 00 12 34 04 05 06 00 82 01 01 00"),
+}
+
+
+@pytest.mark.parametrize("name", sorted(VECTORS))
+def test_every_vector_round_trips(name: str) -> None:
+    raw = VECTORS[name]
+    assert encode_record(decode_record(raw)) == raw
+
+
+def test_a_mac_trigger_record_reads_its_fields() -> None:
+    record = decode_record(VECTORS["V1"])
+    assert record.address == 0x1234
+    assert not record.is_event and not record.disabled
+    assert record.broadcast_type == 4
+    assert record.function == 0
+    assert record.terms == (
+        Term(operator=0, byte_number=2, last=True, mask=1, value=1),
+    )
+    assert record.middle_function == 0 and record.tail == b""
+    assert (record.destination, record.action_function, record.action_data) == (
+        0,
+        0,
+        h("01 02"),
+    )
+    assert record.id is None and record.group is None and record.link_byte is None
+    assert (record.action_offset, record.length) == (12, 15)
+
+
+def test_an_event_trigger_with_id_and_escaped_action_reads_its_fields() -> None:
+    record = decode_record(VECTORS["V2"])
+    assert record.is_event and record.disabled and record.address is None
+    assert record.event_number == 300
+    assert (record.id, record.group) == (0x0405, 0x0405 & 1023)
+    assert record.terms == (Term(0, 2, True, 0xFFFF, 300),)
+    assert (record.middle_function, record.middle_seconds) == (1, 2.5)
+    assert (record.destination, record.action_function, record.action_data) == (
+        0x101,
+        0,
+        h("03 00"),
+    )
+
+
+def test_links_or_terms_and_a_long_time_read() -> None:
+    record = decode_record(VECTORS["V3"])
+    assert record.address == 0xABCDEF and record.id == 7
+    assert record.links_or and record.link_indices == h("00 01")
+    assert record.terms == (Term(2, 3, False, 0xFF, 10), Term(0, 5, True, 4, 4))
+    assert record.middle_seconds == 60.0
+    assert record.destination == 0x90 and record.action_data == h("2a")
+
+
+def test_extra_types_a_counter_and_a_signed_value_read() -> None:
+    record = decode_record(VECTORS["V4"])
+    assert (record.extra_count, record.extra_types) == (2, h("21 22"))
+    assert record.terms == (Term(1, 4, True, 0xFFFF, -5),)
+    assert (record.middle_seconds, record.middle_count) == (1.0, 3)
+    assert (record.destination, record.action_function) == (0x50, 1)
+
+
+def test_different_prev_keeps_its_width_byte() -> None:
+    record = decode_record(VECTORS["V5"])
+    assert record.middle_function == 9 and record.middle_values == h("02")
+    assert record.terms == (Term(4, 2, True, 0, 0),)
+
+
+def test_type_value_and_int32_blocks_read() -> None:
+    assert decode_record(VECTORS["V6"]).type_value == TypeValue(3, 1, 0, 2, -100)
+    record = decode_record(VECTORS["V7"])
+    assert record.int32_value == Int32Value(0, 5, 100000)
+    assert (
+        record.middle_function == 3
+        and record.tail == h("00")
+        and record.middle_values == b""
+    )
+
+
+def test_edges_keep_what_designer_drops() -> None:
+    assert decode_record(VECTORS["E1"]).flags == 0x01
+    assert decode_record(VECTORS["E1"]).link_byte is None
+    event = decode_record(VECTORS["E2"])
+    assert event.head == h("41") and event.event_number == 5
+    assert decode_record(VECTORS["E3"]).address == 0x1234
+    links = decode_record(VECTORS["E4"])
+    assert (links.link_byte, links.links_or, links.link_indices) == (
+        0x31,
+        True,
+        h("00"),
+    )
+    assert decode_record(VECTORS["E5"]).terms[0].last is False
+    assert decode_record(VECTORS["E6"]).terms == ()
+    assert decode_record(VECTORS["E7"]).type_value is None
+    assert decode_record(VECTORS["E8"]).middle_values == h("07")
+    event_count = decode_record(VECTORS["E9"])
+    assert (
+        event_count.middle_values == h("01 02") and event_count.middle_seconds is None
+    )
+    assert event_count.middle_unverified
+    assert not decode_record(VECTORS["V1"]).middle_unverified
+    unknown = decode_record(VECTORS["E10"])
+    assert unknown.middle_function == 12 and unknown.tail == b""
+    extra = decode_record(VECTORS["E11"])
+    assert (extra.extra_count, extra.extra_types) == (3, h("05 06"))
+
+
+def test_a_mac_trigger_has_no_event_number() -> None:
+    assert decode_record(VECTORS["V1"]).event_number is None
+
+
+def test_an_event_trigger_without_terms_reads_minus_one() -> None:
+    record = decode_record(h("0e 0d 00 40 10 06 03 01 00 02 9c ff 00 00"))
+    assert record.event_number == -1
+
+
+@pytest.mark.parametrize(
+    ("raw", "cause"),
+    [
+        (h("09 09 00 41 10 00 82 ff 05"), "no action head"),
+        (h("0b 0a 00 41 10 00 82 ff 05 00 f0"), "cut action head"),
+        (h("0a 08 80 41 10 00 82 ff 05 00"), "trigger past the tail"),
+        (h("02 01"), "short"),
+        (h("05 04 00 41 10 00"), "length"),
+    ],
+)
+def test_a_record_the_reader_cannot_place_is_refused(raw: bytes, cause: str) -> None:
+    with pytest.raises(CodecError, match=cause):
+        decode_record(raw)
+
+
+def test_a_hand_built_record_must_agree_with_its_flags() -> None:
+    good = decode_record(VECTORS["V1"])
+    fields = {f: getattr(good, f) for f in ConditionRecord.__dataclass_fields__}
+    for change in (
+        {"flags": 0x08},  # count flag without a count
+        {"extra_count": 1},  # a count without the flag
+        {"head": h("41 00")},  # an event head is 1 byte
+        {"head": h("00 12")},  # a mac head is 4 bytes
+        {"tail": h("00")},  # simple has no tail
+        {"action_head": h("f0")},  # an escaped head is 2 bytes
+        {"action_head": h("00 01")},  # a short head is 1 byte
+        {"function": 256},
+        {"action_data": bytes(250)},  # over 255 bytes in all
+    ):
+        with pytest.raises(CodecError):
+            ConditionRecord(**{**fields, **change})
+
+
+def test_a_field_that_runs_past_the_tail_is_refused() -> None:
+    with pytest.raises(CodecError, match="trigger past the tail"):
+        decode_record(h("06 04 00 41 10 00"))
+
+
+def test_hand_built_widths_must_match_their_counts() -> None:
+    good = decode_record(VECTORS["V3"])
+    fields = {f: getattr(good, f) for f in ConditionRecord.__dataclass_fields__}
+    for change in (
+        {"extra_count": 2, "flags": good.flags | 8},  # no extra types for the count
+        {"id_bytes": h("07")},  # an id is 2 bytes
+        {"link_indices": h("00")},  # the link byte asks for 2
+        {"link_byte": None},  # flags still ask for a link byte
+    ):
+        with pytest.raises(CodecError):
+            ConditionRecord(**{**fields, **change})
+
+
+def test_a_block_function_with_the_wrong_length_has_no_view() -> None:
+    assert decode_record(VECTORS["V6"]).int32_value is None
+    assert decode_record(VECTORS["V7"]).type_value is None
