@@ -3,7 +3,11 @@ broadcast map and action map."""
 
 from __future__ import annotations
 
+import base64
+import os
 from collections.abc import Sequence
+from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
@@ -17,6 +21,8 @@ from ampio_mqtt.logic import (
     SpecialFunction,
     SubFunction,
     TableLayout,
+    extract_catalogue,
+    load_snapshot,
 )
 from ampio_mqtt.logic._legacy import (
     CASES,
@@ -52,8 +58,10 @@ from ampio_mqtt.logic._modulemap import (
     MapError,
     ModuleAction,
     ModuleLayout,
+    ModuleMap,
     action_map,
     broadcast_map,
+    build_module_maps,
     decode_supported_functions,
 )
 
@@ -915,3 +923,268 @@ def test_a_later_action_id_wins_a_destination() -> None:
 def test_the_action_map_skips_unknown_ids_and_is_ordered() -> None:
     written = action_map([ACTION["MROL_00"], 99, ACTION["OUT_BIN_00"]], LAYOUTS)
     assert list(written) == [0, 16]
+
+
+def b64(raw: bytes) -> str:
+    return base64.b64encode(raw).decode("ascii")
+
+
+def row(
+    *,
+    mac: int = 0x1000,
+    user: int | None = None,
+    protocol: int = 22,
+    typ: int = 4,
+    pcb: int = 8,
+    soft: int = 3,
+    functions: str = "",
+    tables: Sequence[str] = (),
+    actions: Sequence[str] = (),
+) -> dict[str, object]:
+    """A device entry as the device list carries it."""
+    pairs = [(item.sf_id, item.count) for item in stored(functions)]
+    entry: dict[str, object] = {
+        "macProd": mac,
+        "macUser": mac if user is None else user,
+        "protocol": protocol,
+        "typ": typ,
+        "pcb": pcb,
+        "soft": soft,
+        "supportedFunctions": b64(bytes(byte for pair in pairs for byte in pair)),
+    }
+    if tables:
+        entry["brTab"] = b64(bytes(TABLE[name] for name in tables))
+    if actions:
+        entry["actionTab"] = b64(bytes(ACTION[name] for name in actions))
+    return entry
+
+
+def build_one(entry: object) -> ModuleMap:
+    (module,) = build_module_maps([entry], LAYOUTS).modules
+    return module
+
+
+def test_typ_38_keeps_its_own_binary_layout() -> None:
+    module = build_one(row(typ=38, functions="IO_TYPE_IN_BIN:9"))
+    assert module.broadcasts[15].sf_id == MRDN
+    assert all(entry.sf_id != VIRTUAL for entry in module.supported)
+    at_24 = build_one(row(protocol=24, typ=38, functions="IO_TYPE_IN_BIN:9"))
+    assert at_24.broadcasts[15] == VIRTUAL_15
+
+
+def test_typ_73_reads_its_outputs_from_a_sub_function() -> None:
+    module = build_one(row(typ=73, functions="IO_TYPE_IN_BIN:18 IO_TYPE_OUT_BIN:2"))
+    assert module.broadcasts[15] == ModuleLayout(
+        SF["R14_BIN_IN_OUT"], 2, 18, 16, "binInOut", 5, None
+    )
+
+
+@pytest.mark.parametrize(
+    ("typ", "pcb", "inputs"), [(51, 6, 10), (51, 7, 10), (64, 7, 2)]
+)
+def test_the_lcd_mask_replaces_the_inputs(typ: int, pcb: int, inputs: int) -> None:
+    module = build_one(row(typ=typ, pcb=pcb, functions="IO_TYPE_IN_BIN:10"))
+    mask = SF["IO_LCD_SC_MASK_IN_MASK"]
+    assert module.broadcasts[15].sf_id == mask
+    (entry,) = (entry for entry in module.supported if entry.sf_id == mask)
+    assert entry.sub_counts == ((1, inputs), (2, 6))
+
+
+@pytest.mark.parametrize(("typ", "pcb"), [(5, 2), (15, 0), (17, 7), (69, 0)])
+def test_the_renamed_in_out_entry_owns_type_15(typ: int, pcb: int) -> None:
+    module = build_one(row(typ=typ, pcb=pcb, functions="IO_TYPE_OUT_BIN:4"))
+    assert module.broadcasts[15] == ModuleLayout(
+        SF["IN_OUT_BIN_STATE"], 0, 0, 48, "binInOut", None, None
+    )
+
+
+def test_a_stored_table_yields_to_a_function_on_a_shared_type() -> None:
+    stored_only = build_one(
+        row(protocol=24, functions="IO_TYPE_ROLLER:4", tables=["ROLLER_ANALOG"])
+    )
+    built = build_one(row(typ=3))
+    for module in (stored_only, built):
+        assert module.broadcasts == {12: ROLLER_12, 13: ROLLER_13, 106: TABLE_106}
+    assert built.actions == {16: ModuleAction(ACTION["MROL_00"], ROLLER, "rol")}
+
+
+def test_a_legacy_action_id_follows_the_stored_ones() -> None:
+    module = build_one(
+        row(typ=12, pcb=10, functions="IO_TYPE_RGBW:4", actions=["OUT_BIN_00"])
+    )
+    assert module.action_ids == (ACTION["OUT_BIN_00"], ACTION["RGBW_00"])
+    assert module.actions == {
+        0: ModuleAction(ACTION["RGBW_00"], SF["IO_TYPE_RGBW"], "rgbw")
+    }
+
+
+def refused(**changes: object) -> dict[str, object]:
+    entry = row()
+    for key, value in changes.items():
+        if value is ...:
+            del entry[key]
+        else:
+            entry[key] = value
+    return entry
+
+
+@pytest.mark.parametrize(
+    ("entry", "reason"),
+    [
+        (refused(macProd=...), "the device field 'macProd' is missing or not an integer"),
+        (refused(macProd=True), "the device field 'macProd' is missing or not an integer"),
+        (refused(macUser="1000"), "the device field 'macUser' is missing or not an integer"),
+        (refused(protocol=...), "the device field 'protocol' is missing or not an integer"),
+        (refused(protocol=25), "the module map of protocol 25 and above is not supported"),
+        (refused(typ=None), "the device field 'typ' is missing or not an integer"),
+        (refused(pcb=1.5), "the device field 'pcb' is missing or not an integer"),
+        (refused(soft=...), "the device field 'soft' is missing or not an integer"),
+        (refused(supportedFunctions=...), "the device field 'supportedFunctions' is missing"),
+        (refused(supportedFunctions=None), "the device field 'supportedFunctions' is not a string"),
+        (refused(supportedFunctions="AQ"), "the device field 'supportedFunctions' is not base64"),
+        (refused(supportedFunctions="AQID"), "the device field 'supportedFunctions' has an odd byte count"),
+        (refused(brTab=None), "the device field 'brTab' is not a string"),
+        (refused(actionTab="%%%%"), "the device field 'actionTab' is not base64"),
+    ],
+)  # fmt: skip
+def test_an_unreadable_field_refuses_its_entry(
+    entry: dict[str, object], reason: str
+) -> None:
+    module = build_one(entry)
+    assert module.refusal == reason
+    assert (module.supported, module.broadcasts, module.actions) == ((), {}, {})
+
+
+def test_an_entry_that_is_not_an_object_is_refused() -> None:
+    maps = build_module_maps([[1, 2]], LAYOUTS)
+    assert maps.modules == (ModuleMap(None, None, "the device entry is not an object"),)
+    assert (maps.by_factory_mac, maps.by_user_mac) == ({}, {})
+
+
+def test_a_refused_entry_keeps_its_macs_and_the_others_build() -> None:
+    maps = build_module_maps(
+        [refused(macProd=1, macUser=2, protocol=26), row(mac=3, typ=3)], LAYOUTS
+    )
+    first, second = maps.modules
+    assert (first.factory_mac, first.user_mac) == (1, 2)
+    assert first.refusal == "the module map of protocol 25 and above is not supported"
+    assert second.refusal is None and second.broadcasts[106] == TABLE_106
+    assert maps.by_factory_mac == {1: first, 3: second}
+
+
+def test_a_repeated_factory_mac_refuses_the_later_entry() -> None:
+    maps = build_module_maps([row(mac=1), row(mac=1, user=5)], LAYOUTS)
+    first, second = maps.modules
+    assert second.refusal == "the factory mac repeats an earlier device entry"
+    assert maps.by_factory_mac == {1: first}
+    assert maps.by_user_mac[5] == (second,)
+
+
+def test_the_map_is_keyed_by_factory_mac_and_a_source_by_user_mac() -> None:
+    maps = build_module_maps(
+        [
+            row(mac=0x100, user=0x200),
+            row(mac=0x200, user=0x201),
+            row(mac=0x300, user=0x200),
+        ],
+        LAYOUTS,
+    )
+    a, b, c = maps.modules
+    assert maps.by_factory_mac == {0x100: a, 0x200: b, 0x300: c}
+    assert maps.by_user_mac == {0x200: (a, c), 0x201: (b,)}
+    assert (maps.source(0x200), maps.source(0x201), maps.source(0x100)) == (c, b, None)
+
+
+def test_a_missing_name_fails_before_any_entry_is_read() -> None:
+    lacking = make_catalogue(
+        {name: value for name, value in SF.items() if name != "MULTITOUCH"},
+        action_id=ACTION,
+        broadcast_table=TABLE,
+    )
+    for devices in ([], [[1, 2]]):
+        with pytest.raises(CatalogueError, match=r"special_function\.MULTITOUCH$"):
+            build_module_maps(devices, lacking)
+
+
+_SNAPSHOT = os.environ.get("AMPIO_TEST_SNAPSHOT")
+_BUNDLE = os.environ.get("AMPIO_TEST_BUNDLE")
+
+
+def _contributes(function: SpecialFunction) -> bool:
+    """Whether the function writes any type into a module's broadcast map."""
+    layers = [
+        function.broadcasts,
+        *(s.broadcasts for s in function.sub_functions.values()),
+    ]
+    return not function.fixed and any(layers)
+
+
+def _shape(layout: ModuleLayout) -> tuple[int, int, int, int, str]:
+    """A layout without the fields only one writer sets."""
+    return (
+        layout.sf_id,
+        layout.sub_sf_id,
+        layout.io_offset,
+        layout.io_count,
+        layout.data_type,
+    )
+
+
+@pytest.mark.skipif(
+    _SNAPSHOT is None or _BUNDLE is None,
+    reason="set AMPIO_TEST_SNAPSHOT to a snapshot and AMPIO_TEST_BUNDLE to its bundle",
+)
+def test_the_module_maps_build_from_a_real_capture() -> None:
+    assert _SNAPSHOT is not None and _BUNDLE is not None
+    snapshot = load_snapshot(Path(_SNAPSHOT).read_text(encoding="utf-8"))
+    catalogue = extract_catalogue(Path(_BUNDLE).read_bytes())
+    assert snapshot.bundle is None or snapshot.bundle.sha256 == catalogue.bundle_sha256
+    devices = snapshot.device_list["devices"]
+    maps = build_module_maps(devices, catalogue)
+    names = check_module_names(catalogue)
+    assert len(maps.modules) == len(devices)
+    legacy = changed = 0
+    for entry, module in zip(devices, maps.modules, strict=True):
+        if module.refusal is not None:
+            assert module.refusal
+            assert (module.supported, module.broadcasts, module.actions) == ((), {}, {})
+            assert entry["protocol"] >= 24
+            continue
+        if entry["protocol"] >= 24:
+            continue
+        legacy += 1
+        if not module.broadcasts:
+            for function in module.supported:
+                known = catalogue.special_functions.get(function.sf_id)
+                assert known is None or not _contributes(known)
+        device = Device(entry["protocol"], entry["typ"], entry["pcb"], entry["soft"])
+        built = FunctionLists([], [], [])
+        run_steps(legacy_steps(device.typ), device, built, names)
+        stored_functions = decode_supported_functions(
+            base64.b64decode(entry["supportedFunctions"])
+        )
+        stored_counts: dict[int, int] = {}
+        for function in stored_functions:
+            stored_counts.setdefault(function.sf_id, function.count)
+        for function in built.supported:
+            if function.sf_id in stored_counts:
+                assert stored_counts[function.sf_id] == function.count
+        for key, built_ids in (("brTab", built.tables), ("actionTab", built.actions)):
+            stored_ids = set(base64.b64decode(entry.get(key, "")))
+            assert not stored_ids or set(built_ids) <= stored_ids
+        tables_only = broadcast_map(module.broadcast_tables, (), catalogue)
+        functions_only = broadcast_map((), module.supported, catalogue)
+        for br_type in tables_only.keys() & functions_only.keys():
+            assert _shape(tables_only[br_type]) == _shape(functions_only[br_type])
+        at_24 = complete_lists(
+            replace(device, protocol=24),
+            stored_functions,
+            tuple(base64.b64decode(entry.get("brTab", ""))),
+            tuple(base64.b64decode(entry.get("actionTab", ""))),
+            names,
+        )
+        changed += module.broadcasts != broadcast_map(
+            at_24.tables, at_24.supported, catalogue
+        )
+    assert legacy > 0
+    assert changed > 0

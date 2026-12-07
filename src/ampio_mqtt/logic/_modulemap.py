@@ -10,11 +10,18 @@ other entries still build.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from dataclasses import dataclass
+import base64
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 
-from ._catalogue import Catalogue
-from ._legacy import SupportedFunction
+from ._catalogue import Catalogue, is_kind
+from ._legacy import (
+    Device,
+    Names,
+    SupportedFunction,
+    check_module_names,
+    complete_lists,
+)
 
 
 class MapError(Exception):
@@ -121,3 +128,127 @@ def action_map(
                 action_id, entry.sf_id, entry.action_type
             )
     return dict(sorted(written.items()))
+
+
+@dataclass(frozen=True, slots=True)
+class ModuleMap:
+    """One device entry's maps, or the reason it has none."""
+
+    factory_mac: int | None  # `macProd`; None when the entry lacks an integer
+    user_mac: int | None  # `macUser`; None when the entry lacks an integer
+    refusal: str | None  # why the entry has no maps; None when they built
+    supported: tuple[SupportedFunction, ...] = ()
+    broadcast_tables: tuple[int, ...] = ()
+    action_ids: tuple[int, ...] = ()
+    broadcasts: Mapping[int, ModuleLayout] = field(default_factory=dict)
+    actions: Mapping[int, ModuleAction] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class ModuleMaps:
+    """Every device entry's maps, in device-list order, with the mac lookups."""
+
+    modules: tuple[ModuleMap, ...]
+    by_factory_mac: Mapping[int, ModuleMap]  # the first entry with each factory mac
+    by_user_mac: Mapping[int, tuple[ModuleMap, ...]]  # every entry, in list order
+
+    def source(self, user_mac: int) -> ModuleMap | None:
+        """The module a trigger or link source address names: the last entry
+        with that user mac, as Designer keeps it."""
+        found = self.by_user_mac.get(user_mac, ())
+        return found[-1] if found else None
+
+
+def build_module_maps(devices: Sequence[object], catalogue: Catalogue) -> ModuleMaps:
+    """Every device entry's maps, in device-list order.
+
+    Raises :class:`CatalogueError` before reading any entry when the catalogue
+    lacks a member name the module map uses.
+    """
+    names = check_module_names(catalogue)
+    claimed: set[int] = set()
+    modules = tuple(_module(row, catalogue, names, claimed) for row in devices)
+    by_factory: dict[int, ModuleMap] = {}
+    by_user: dict[int, list[ModuleMap]] = {}
+    for module in modules:
+        if module.factory_mac is not None:
+            by_factory.setdefault(module.factory_mac, module)
+        if module.user_mac is not None:
+            by_user.setdefault(module.user_mac, []).append(module)
+    return ModuleMaps(
+        modules,
+        by_factory,
+        {mac: tuple(found) for mac, found in by_user.items()},
+    )
+
+
+def _module(
+    row: object, catalogue: Catalogue, names: Names, claimed: set[int]
+) -> ModuleMap:
+    if not isinstance(row, dict):
+        return ModuleMap(None, None, "the device entry is not an object")
+    factory = _integer_or_none(row, "macProd")
+    user = _integer_or_none(row, "macUser")
+    try:
+        if factory is None:
+            raise MapError(_not_integer("macProd"))
+        if factory in claimed:
+            raise MapError("the factory mac repeats an earlier device entry")
+        claimed.add(factory)
+        if user is None:
+            raise MapError(_not_integer("macUser"))
+        protocol = _integer(row, "protocol")
+        if protocol >= 25:
+            raise MapError("the module map of protocol 25 and above is not supported")
+        device = Device(
+            protocol, _integer(row, "typ"), _integer(row, "pcb"), _integer(row, "soft")
+        )
+        supported = decode_supported_functions(
+            _field_bytes(row, "supportedFunctions", required=True)
+        )
+        tables = tuple(_field_bytes(row, "brTab", required=False))
+        actions = tuple(_field_bytes(row, "actionTab", required=False))
+    except MapError as err:
+        return ModuleMap(factory, user, str(err))
+    lists = complete_lists(device, supported, tables, actions, names)
+    return ModuleMap(
+        factory,
+        user,
+        None,
+        tuple(lists.supported),
+        tuple(lists.tables),
+        tuple(lists.actions),
+        broadcast_map(lists.tables, lists.supported, catalogue),
+        action_map(lists.actions, catalogue),
+    )
+
+
+def _not_integer(key: str) -> str:
+    return f"the device field {key!r} is missing or not an integer"
+
+
+def _integer_or_none(row: Mapping[str, object], key: str) -> int | None:
+    value = row.get(key)
+    return value if is_kind(value, int) else None
+
+
+def _integer(row: Mapping[str, object], key: str) -> int:
+    value = _integer_or_none(row, key)
+    if value is None:
+        raise MapError(_not_integer(key))
+    return value
+
+
+def _field_bytes(row: Mapping[str, object], key: str, *, required: bool) -> bytes:
+    """The bytes of a base64 field. An absent optional field reads as empty."""
+    if key not in row:
+        if required:
+            raise MapError(f"the device field {key!r} is missing")
+        return b""
+    value = row[key]
+    if not isinstance(value, str):
+        raise MapError(f"the device field {key!r} is not a string")
+    try:
+        return base64.b64decode(value, validate=True)
+    except ValueError as err:
+        raise MapError(f"the device field {key!r} is not base64") from err
