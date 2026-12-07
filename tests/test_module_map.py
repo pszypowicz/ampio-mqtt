@@ -24,6 +24,7 @@ from ampio_mqtt.logic import (
     extract_catalogue,
     load_snapshot,
 )
+from ampio_mqtt.logic._catalogue import SUB_FUNCTION_ENUM_NAMES
 from ampio_mqtt.logic._legacy import (
     CASES,
     PREAMBLE,
@@ -74,6 +75,7 @@ def make_catalogue(
     special_functions: dict[int, SpecialFunction] | None = None,
     broadcast_tables: dict[int, dict[int, TableLayout]] | None = None,
     action_ids: dict[int, ActionId] | None = None,
+    sub_functions: dict[str, dict[str, int]] | None = None,
 ) -> Catalogue:
     """A catalogue with the given enums and entries, and nothing else."""
     return Catalogue(
@@ -94,6 +96,10 @@ def make_catalogue(
             "action_type": {},
             "data_type": {},
             "trigger_type": {},
+            **{
+                name: (sub_functions or {}).get(name, {})
+                for name in SUB_FUNCTION_ENUM_NAMES
+            },
         },
     )
 
@@ -278,7 +284,32 @@ TABLE = members("ROLLER_ANALOG=10 LAMEL_ANALOG=11 MLED_ANALOG_0C=34")
 SF_NAME = {value: name for name, value in SF.items()}
 ACTION_NAME = {value: name for name, value in ACTION.items()}
 TABLE_NAME = {value: name for name, value in TABLE.items()}
-FULL = make_catalogue(SF, action_id=ACTION, broadcast_table=TABLE)
+ALARM = members("""
+    Input=1 Output=2 Armed=3 Alarmed=4 EntryTime=5 ExitTimeAbove10s=6
+    ExitTimeBelove10s=7 Zone=8 PinFunc=9
+""")
+SUB = {
+    "sub_function_in_out": members("in=1 out=2"),
+    "sub_function_lcd_type": members("LcdType=0 Multizone=1"),
+    "sub_function_thermostat": members("""
+        SetTemp=1 MeansTemp=2 DiffTemp=3 Mode=4 OnOff=5 Lock=6 Colling=7 LcdLeaf=8
+        LcdMultizone=9
+    """),
+    "sub_function_time": members(
+        "Year=1 Mon=2 MDay=3 WDay=4 Hour=5 Min=6 DayNight=7 HourLcd=8 DateLcd=9"
+    ),
+    "sub_function_alarm": ALARM,
+    "sub_function_satel": ALARM,
+    "sub_function_amplifier": members("""
+        MAMP_AMP_SRC=1 MAMP_AMP_VOL=2 MAMP_AMP_BASS=3 MAMP_AMP_MID=4
+        MAMP_AMP_TREBLE=5 MAMP_AMP_TEMPERATURE=6
+    """),
+    "sub_function_tuner": members("""
+        RDS0_5=1 RDS6_7=2 MAMP_TUNER_FREQ=3 MAMP_TUNER_PROG_NUM=4 MAMP_TUNER_RSSI=5
+        MAMP_TUNER_STEREO=6
+    """),
+}
+FULL = make_catalogue(SF, action_id=ACTION, broadcast_table=TABLE, sub_functions=SUB)
 NAMES = check_names(FULL, [])
 
 
@@ -679,17 +710,17 @@ def test_protocol_24_keeps_the_stored_lists() -> None:
 
 def test_below_protocol_24_the_event_entry_and_the_legacy_steps_run() -> None:
     assert complete(22, 3, 8, functions="IO_TYPE_OUT_BIN:8") == (
-        "IO_TYPE_EVENT:1 IO_TYPE_FLAG_BIN:32 IO_TYPE_ROLLER:4",
+        "IO_TYPE_EVENT:1 IO_TYPE_FLAG_BIN:32 IO_TYPE_ROLLER:4[1=4,2=4,3=4]",
         "ROLLER_ANALOG",
         "MROL_00",
     )
     assert complete(23, 24, 11, 3) == (
-        "IO_TYPE_EVENT:1 IO_TYPE_FLAG_BIN:32 IO_TYPE_DIAG:1",
+        "IO_TYPE_EVENT:1 IO_TYPE_FLAG_BIN:32 IO_TYPE_DIAG:1[1=1,2=1]",
         "",
         "",
     )
     assert complete(22, 3, functions="IO_TYPE_ROLLER:2")[0] == (
-        "IO_TYPE_ROLLER:2 IO_TYPE_EVENT:1 IO_TYPE_FLAG_BIN:32"
+        "IO_TYPE_ROLLER:2[1=2,2=2,3=2] IO_TYPE_EVENT:1 IO_TYPE_FLAG_BIN:32"
     )
 
 
@@ -708,7 +739,7 @@ def test_below_protocol_24_the_event_entry_and_the_legacy_steps_run() -> None:
             "IO_TYPE_OUT_BIN:4 IO_TYPE_OUT_BIN:6 IO_VIRTUAL_IN_OUT_BIN:0[1=0,2=6]",
         ),
         ("IO_TYPE_IN_BIN:4", "IO_TYPE_IN_BIN:4 IO_VIRTUAL_IN_OUT_BIN:0[1=4,2=0]"),
-        ("IO_TYPE_ROLLER:4", "IO_TYPE_ROLLER:4"),
+        ("IO_TYPE_ROLLER:4", "IO_TYPE_ROLLER:4[1=4,2=4,3=4]"),
     ],
 )
 def test_the_in_out_entry_takes_the_last_counts(functions: str, expected: str) -> None:
@@ -762,7 +793,10 @@ def test_each_entry_expands_in_list_order() -> None:
 
 def test_an_entry_the_legacy_steps_add_expands_too() -> None:
     assert complete(23, 25, 3, 107) == (
-        f"IO_TYPE_EVENT:1 IO_TYPE_FLAG_BIN:32 IO_TYPE_DIAG:1 MODBUS1_TYPE:1 {MODBUS}",
+        (
+            "IO_TYPE_EVENT:1 IO_TYPE_FLAG_BIN:32 IO_TYPE_DIAG:1[1=1,2=1]"
+            f" MODBUS1_TYPE:1 {MODBUS}"
+        ),
         "",
         "MODBUS_70",
     )
@@ -816,14 +850,118 @@ def test_typ_38_drops_the_in_out_entry_below_protocol_24_only() -> None:
 def test_the_module_names_cover_the_table_and_the_expansions() -> None:
     found = set(module_members())
     counts = {enum: sum(e == enum for e, _ in found) for enum, _ in found}
-    assert counts == {"special_function": 83, "action_id": 22, "broadcast_table": 3}
+    assert counts == {
+        "special_function": 87,
+        "action_id": 22,
+        "broadcast_table": 3,
+        "sub_function_in_out": 2,
+        "sub_function_lcd_type": 1,
+        "sub_function_thermostat": 2,
+        "sub_function_time": 2,
+        "sub_function_alarm": 9,
+        "sub_function_satel": 9,
+        "sub_function_amplifier": 6,
+        "sub_function_tuner": 6,
+    }
     assert check_module_names(FULL).special_function["IO_TYPE_DALI"] == 51
     lacking = make_catalogue(
         {name: value for name, value in SF.items() if name != "IO_TYPE_DALI"},
         action_id=ACTION,
         broadcast_table=TABLE,
+        sub_functions=SUB,
     )
     with pytest.raises(CatalogueError, match=r"special_function\.IO_TYPE_DALI$"):
+        check_module_names(lacking)
+
+
+@pytest.mark.parametrize(
+    ("functions", "expected"),
+    [
+        ("IO_TYPE_MRT:2", "IO_TYPE_MRT:2[1=2,2=2,3=2,4=2,5=2,6=2,7=2,8=2,9=2]"),
+        (
+            "IO_TYPE_SEND_TIME:1",
+            "IO_TYPE_SEND_TIME:1[1=1,2=1,3=1,4=1,5=1,6=1,7=1,8=1,9=1]",
+        ),
+        ("IO_TYPE_LCD_TYPE:3", "IO_TYPE_LCD_TYPE:3[1=1]"),
+        ("ICON_CNT:5", "ICON_CNT:5[1=5]"),
+        ("IO_TYPE_DIAG:1", "IO_TYPE_DIAG:1[1=1,2=1]"),
+        ("IO_TYPE_ROLLER:4", "IO_TYPE_ROLLER:4[1=4,2=4,3=4]"),
+        ("SATEL_TYPE:1", "SATEL_TYPE:1[1=256,2=256,3=32,4=32,5=32,6=32,7=32,8=32,9=1]"),
+        ("JABLOTRON:1", "JABLOTRON:1[1=128,2=128,3=16,4=16,5=1,6=16,7=128]"),
+        ("MALARM:1", "MALARM:1[1=128,2=8,3=32,4=32,5=32,6=32,7=32,8=32,9=1]"),
+        ("MAMP_AMP:1", "MAMP_AMP:1[1=1,2=1,3=1,4=1,5=1,6=1]"),
+        ("MAMP_TUNER:1", "MAMP_TUNER:1[1=1,2=1,3=1,4=1,5=1,6=1]"),
+        ("LED_WW_CNT:3", "LED_WW_CNT:3[1=3,2=3]"),
+    ],
+)
+def test_the_walk_gives_each_expanded_entry_its_sub_counts(
+    functions: str, expected: str
+) -> None:
+    assert complete(24, 4, functions=functions)[0] == expected
+
+
+def test_the_screen_mask_takes_the_last_led_and_screen_counts() -> None:
+    functions = "LED_S_CNT:3 IO_LCD_SC_NO_IN_MASK:1 IO_TYPE_SCREN_CNT:2 LED_S_CNT:4"
+    assert complete(24, 4, functions=functions)[0] == (
+        "LED_S_CNT:3 IO_LCD_SC_NO_IN_MASK:1[1=2,2=4,3=4,4=1,5=1,6=4]"
+        " IO_TYPE_SCREN_CNT:2 LED_S_CNT:4"
+    )
+    assert complete(24, 4, functions="IO_LCD_SC_NO_IN_MASK:1")[0] == (
+        "IO_LCD_SC_NO_IN_MASK:1[1=0,2=0,3=0,4=1,5=1,6=0]"
+    )
+
+
+def test_sub_counts_replace_the_pairs_an_entry_had_and_follow_each_repeat() -> None:
+    lists = complete_lists(
+        Device(24, 4, 0, 0),
+        [fn(SF["IO_TYPE_ROLLER"], 2, (9, 9)), fn(SF["IO_TYPE_ROLLER"], 5)],
+        [],
+        [],
+        NAMES,
+    )
+    assert render(lists)[0] == (
+        "IO_TYPE_ROLLER:2[1=2,2=2,3=2] IO_TYPE_ROLLER:5[1=5,2=5,3=5]"
+    )
+
+
+def test_an_entry_the_legacy_steps_add_gets_its_sub_counts() -> None:
+    assert complete(22, 19)[0] == (
+        "IO_TYPE_EVENT:1 IO_TYPE_FLAG_BIN:32 IO_TYPE_MRT:1[1=1,2=1,3=1,4=1,5=1,6=1,7=1,8=1,9=1]"
+        " IO_TYPE_SEND_TIME:1[1=1,2=1,3=1,4=1,5=1,6=1,7=1,8=1,9=1]"
+    )
+
+
+def test_named_sub_functions_take_their_ids_from_the_catalogue() -> None:
+    moved = {
+        **SUB,
+        "sub_function_in_out": members("in=5 out=6"),
+        "sub_function_thermostat": {**SUB["sub_function_thermostat"], "LcdLeaf": 18},
+    }
+    names = check_module_names(
+        make_catalogue(SF, action_id=ACTION, broadcast_table=TABLE, sub_functions=moved)
+    )
+    lists = complete_lists(
+        Device(24, 4, 0, 0), stored("IO_TYPE_IN_BIN:2 IO_TYPE_MRT:1"), [], [], names
+    )
+    assert render(lists)[0] == (
+        "IO_TYPE_IN_BIN:2 IO_TYPE_MRT:1[1=1,2=1,3=1,4=1,5=1,6=1,7=1,18=1,9=1]"
+        " IO_VIRTUAL_IN_OUT_BIN:0[5=2,6=0]"
+    )
+
+
+def test_a_catalogue_without_a_sub_function_name_is_refused() -> None:
+    tuner = {
+        name: value
+        for name, value in SUB["sub_function_tuner"].items()
+        if name != "MAMP_TUNER_RSSI"
+    }
+    lacking = make_catalogue(
+        SF,
+        action_id=ACTION,
+        broadcast_table=TABLE,
+        sub_functions={**SUB, "sub_function_tuner": tuner},
+    )
+    with pytest.raises(CatalogueError, match=r"sub_function_tuner\.MAMP_TUNER_RSSI$"):
         check_module_names(lacking)
 
 
@@ -872,6 +1010,7 @@ LAYOUTS = make_catalogue(
     SF,
     action_id=ACTION,
     broadcast_table=TABLE,
+    sub_functions=SUB,
     special_functions={
         SF["IO_TYPE_FLAG_BIN"]: special(
             fixed=True, broadcasts={128: BroadcastLayout(0, 32, "bin")}
@@ -1200,6 +1339,7 @@ def test_a_missing_name_fails_before_any_entry_is_read() -> None:
         {name: value for name, value in SF.items() if name != "MULTITOUCH"},
         action_id=ACTION,
         broadcast_table=TABLE,
+        sub_functions=SUB,
     )
     for devices in ([], [[1, 2]]):
         with pytest.raises(CatalogueError, match=r"special_function\.MULTITOUCH$"):

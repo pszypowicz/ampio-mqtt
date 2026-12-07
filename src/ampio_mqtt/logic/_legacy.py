@@ -4,8 +4,10 @@ the module's maps.
 A module reports its supported functions, broadcast tables and action ids.
 For a module below protocol 24, Designer adds to these lists by the module's
 ``typ``, ``pcb`` and ``soft``. Every protocol then gets the virtual in/out
-entry and the DALI and Modbus expansions. The additions for protocol below 24
-are a data table of steps, and :func:`run_steps` interprets it.
+entry and the expansion walk: a DALI or Modbus entry appends functions, and an
+entry of another expanded function gets its sub-function counts. The additions
+for protocol below 24 are a data table of steps, and :func:`run_steps`
+interprets it.
 """
 
 from __future__ import annotations
@@ -14,7 +16,7 @@ from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Literal
 
-from ._catalogue import Catalogue, CatalogueError
+from ._catalogue import SUB_FUNCTION_ENUM_NAMES, Catalogue, CatalogueError
 
 type Member = tuple[str, str]  # (catalogue enum name, member name)
 
@@ -55,6 +57,13 @@ class Names:
     special_function: Mapping[str, int]
     broadcast_table: Mapping[str, int]
     action_id: Mapping[str, int]
+    # each sub-function enum by its catalogue name
+    sub_functions: Mapping[str, Mapping[str, int]]
+
+    def sub_function(self, member: Member) -> int:
+        """The value of a sub-function enum member."""
+        enum, name = member
+        return self.sub_functions[enum][name]
 
 
 def check_names(catalogue: Catalogue, members: Iterable[Member]) -> Names:
@@ -69,6 +78,7 @@ def check_names(catalogue: Catalogue, members: Iterable[Member]) -> Names:
         catalogue.enums["special_function"],
         catalogue.enums["broadcast_table"],
         catalogue.enums["action_id"],
+        {name: catalogue.enums[name] for name in SUB_FUNCTION_ENUM_NAMES},
     )
 
 
@@ -711,6 +721,9 @@ EVENT = Append("IO_TYPE_EVENT", 1)
 IN_BIN = "IO_TYPE_IN_BIN"
 OUT_BIN = "IO_TYPE_OUT_BIN"
 VIRTUAL_IN_OUT = "IO_VIRTUAL_IN_OUT_BIN"
+# The sub-functions of the virtual in/out entry.
+INPUTS: Member = ("sub_function_in_out", "in")
+OUTPUTS: Member = ("sub_function_in_out", "out")
 # A DALI entry appends these functions, and four more when its count is 2.
 DALI = "IO_TYPE_DALI"
 DALI_FUNCTIONS: tuple[tuple[str, int], ...] = (
@@ -739,14 +752,95 @@ MODBUS_FUNCTIONS: tuple[tuple[str, int], ...] = (
 )
 
 
+# A sub-function by its enum member, where Designer names one, or by number.
+type SubId = int | Member
+# A sub-function count: a number, the entry's own count, or the count of the
+# last LED or screen entry in the list (0 without one).
+type SubCount = int | Literal["count", "leds", "screens"]
+
+# The functions whose entry the walk gives sub-function counts, and the
+# (sub-function, count) pairs it sets. They replace any pairs the entry had.
+SUB_COUNTS: Mapping[str, tuple[tuple[SubId, SubCount], ...]] = {
+    "IO_TYPE_MRT": (
+        *((sub, "count") for sub in range(1, 8)),
+        (("sub_function_thermostat", "LcdLeaf"), "count"),
+        (("sub_function_thermostat", "LcdMultizone"), "count"),
+    ),
+    "IO_TYPE_SEND_TIME": (
+        *((sub, "count") for sub in range(1, 8)),
+        (("sub_function_time", "HourLcd"), "count"),
+        (("sub_function_time", "DateLcd"), "count"),
+    ),
+    "IO_TYPE_LCD_TYPE": ((("sub_function_lcd_type", "Multizone"), 1),),
+    "IO_LCD_SC_NO_IN_MASK": (
+        (1, "screens"),
+        (2, "leds"),
+        (3, "leds"),
+        (4, 1),
+        (5, 1),
+        (6, "leds"),
+    ),
+    "ICON_CNT": ((1, "count"),),
+    "IO_TYPE_DIAG": ((1, 1), (2, 1)),
+    "IO_TYPE_ROLLER": ((1, "count"), (2, "count"), (3, "count")),
+    "SATEL_TYPE": (
+        (("sub_function_satel", "Input"), 256),
+        (("sub_function_satel", "Output"), 256),
+        (("sub_function_satel", "Armed"), 32),
+        (("sub_function_satel", "Alarmed"), 32),
+        (("sub_function_satel", "EntryTime"), 32),
+        (("sub_function_satel", "ExitTimeAbove10s"), 32),
+        (("sub_function_satel", "ExitTimeBelove10s"), 32),
+        (("sub_function_satel", "Zone"), 32),
+        (("sub_function_satel", "PinFunc"), 1),
+    ),
+    "JABLOTRON": ((1, 128), (2, 128), (3, 16), (4, 16), (5, 1), (6, 16), (7, 128)),
+    "MALARM": (
+        (("sub_function_alarm", "Input"), 128),
+        (("sub_function_alarm", "Output"), 8),
+        (("sub_function_alarm", "Armed"), 32),
+        (("sub_function_alarm", "Alarmed"), 32),
+        (("sub_function_alarm", "EntryTime"), 32),
+        (("sub_function_alarm", "ExitTimeAbove10s"), 32),
+        (("sub_function_alarm", "ExitTimeBelove10s"), 32),
+        (("sub_function_alarm", "Zone"), 32),
+        (("sub_function_alarm", "PinFunc"), 1),
+    ),
+    "MAMP_AMP": (
+        (("sub_function_amplifier", "MAMP_AMP_SRC"), 1),
+        (("sub_function_amplifier", "MAMP_AMP_VOL"), 1),
+        (("sub_function_amplifier", "MAMP_AMP_BASS"), 1),
+        (("sub_function_amplifier", "MAMP_AMP_MID"), 1),
+        (("sub_function_amplifier", "MAMP_AMP_TREBLE"), 1),
+        (("sub_function_amplifier", "MAMP_AMP_TEMPERATURE"), 1),
+    ),
+    "MAMP_TUNER": (
+        (("sub_function_tuner", "RDS0_5"), 1),
+        (("sub_function_tuner", "RDS6_7"), 1),
+        (("sub_function_tuner", "MAMP_TUNER_FREQ"), 1),
+        (("sub_function_tuner", "MAMP_TUNER_PROG_NUM"), 1),
+        (("sub_function_tuner", "MAMP_TUNER_RSSI"), 1),
+        (("sub_function_tuner", "MAMP_TUNER_STEREO"), 1),
+    ),
+    "LED_WW_CNT": ((1, "count"), (2, "count")),
+}
+# The last counts of these two functions size the screen-mask entry.
+LEDS = "LED_S_CNT"
+SCREENS = "IO_TYPE_SCREN_CNT"
+
+
 def module_members() -> Iterator[Member]:
     """Every member name that completing a module's lists can use."""
     yield from legacy_members()
     yield from EVENT.members()
-    singles = (IN_BIN, OUT_BIN, VIRTUAL_IN_OUT, DALI, MODBUS)
+    singles = (IN_BIN, OUT_BIN, VIRTUAL_IN_OUT, DALI, MODBUS, LEDS, SCREENS)
     expanded = (*DALI_FUNCTIONS, *DALI_COUNT_TWO_FUNCTIONS, *MODBUS_FUNCTIONS)
-    for name in (*singles, *(name for name, _ in expanded)):
+    for name in (*singles, *(name for name, _ in expanded), *SUB_COUNTS):
         yield ("special_function", name)
+    yield INPUTS
+    yield OUTPUTS
+    for pairs in SUB_COUNTS.values():
+        yield from (sub for sub, _ in pairs if not isinstance(sub, int))
 
 
 def check_module_names(catalogue: Catalogue) -> Names:
@@ -787,18 +881,24 @@ def _add_in_out(supported: list[SupportedFunction], names: Names) -> None:
         if entry.sf_id == names.special_function[OUT_BIN]:
             outputs = entry.count
     if inputs > 0 or outputs > 0:
+        pairs = (
+            (names.sub_function(INPUTS), inputs),
+            (names.sub_function(OUTPUTS), outputs),
+        )
         supported.append(
-            SupportedFunction(
-                names.special_function[VIRTUAL_IN_OUT], 0, ((1, inputs), (2, outputs))
-            )
+            SupportedFunction(names.special_function[VIRTUAL_IN_OUT], 0, pairs)
         )
 
 
 def _expand(supported: list[SupportedFunction], names: Names) -> None:
-    """Append the functions each DALI and Modbus entry adds, in list order.
+    """Expand each entry in list order, as Designer's walk does.
 
-    The walk visits the entries an expansion appends, as Designer's does.
+    A DALI or Modbus entry appends functions, and the walk visits them too.
+    An entry of a function in :data:`SUB_COUNTS` gets its sub-function counts.
     """
+    sub_counts = {
+        names.special_function[name]: pairs for name, pairs in SUB_COUNTS.items()
+    }
     index = 0
     while index < len(supported):
         entry = supported[index]
@@ -809,8 +909,36 @@ def _expand(supported: list[SupportedFunction], names: Names) -> None:
                 added += DALI_COUNT_TWO_FUNCTIONS
         elif entry.sf_id == names.special_function[MODBUS]:
             added = MODBUS_FUNCTIONS
+        elif entry.sf_id in sub_counts:
+            pairs = tuple(
+                (
+                    sub if isinstance(sub, int) else names.sub_function(sub),
+                    _sub_count(count, entry, supported, names),
+                )
+                for sub, count in sub_counts[entry.sf_id]
+            )
+            supported[index] = replace(entry, sub_counts=pairs)
         supported.extend(
             SupportedFunction(names.special_function[name], count)
             for name, count in added
         )
         index += 1
+
+
+def _sub_count(
+    count: SubCount,
+    entry: SupportedFunction,
+    supported: Sequence[SupportedFunction],
+    names: Names,
+) -> int:
+    """The number a sub-function count names, for one entry of the list."""
+    if isinstance(count, int):
+        return count
+    if count == "count":
+        return entry.count
+    sf_id = names.special_function[LEDS if count == "leds" else SCREENS]
+    last = 0
+    for other in supported:
+        if other.sf_id == sf_id:
+            last = other.count
+    return last
