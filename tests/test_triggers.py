@@ -3,17 +3,59 @@ trigger and link members to leaf states."""
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from dataclasses import replace
+
+import pytest
+
 from ampio_mqtt.logic import (
     EXTRACTOR,
     BroadcastLayout,
     Catalogue,
+    CatalogueError,
     SpecialFunction,
     SubFunction,
     TableLayout,
 )
 from ampio_mqtt.logic._catalogue import SUB_FUNCTION_ENUM_NAMES
+from ampio_mqtt.logic._codec import (
+    OPERATOR_NAMES,
+    ConditionRecord,
+    Int32Value,
+    LinkTable,
+    TermSpec,
+    TypeValue,
+    build_record,
+)
 from ampio_mqtt.logic._leaves import leaf_key, leaf_tree
 from ampio_mqtt.logic._legacy import SupportedFunction
+from ampio_mqtt.logic._modulemap import ModuleLayout, ModuleMap, ModuleMaps
+from ampio_mqtt.logic._triggers import (
+    BIT_OUTSIDE,
+    FUNCTION_MISMATCH,
+    MASK_OUTSIDE,
+    NO_FUNCTION,
+    NO_LAYOUT,
+    NO_LINK_BIT,
+    NO_TRIGGER_TYPE,
+    NOT_ONE_BIT,
+    NOT_WHOLE_TERMS,
+    PROTOCOL_25,
+    SHORT_BLOCK,
+    BroadcastTrigger,
+    DanglingLink,
+    EventTrigger,
+    Layout,
+    LinkMember,
+    Predicate,
+    RawPredicate,
+    TriggerResolver,
+    Unresolved,
+    Via,
+    lookup,
+    no_resolver,
+    refused_source,
+)
 
 
 def members(text: str) -> dict[str, int]:
@@ -200,3 +242,495 @@ def test_repeated_entries_add_up_to_the_largest_count() -> None:
     assert leaf_tree(0xAB, [fn(1, 1), fn(1, 3), fn(1, 2)], TREE) == keys(
         (1, 0, 0), (1, 0, 1), (1, 0, 2)
     )
+
+
+SOURCE = 0x1A2B
+
+
+def module(
+    *,
+    user: int = SOURCE,
+    factory: int = 0xC0DE,
+    index: int = 0,
+    supported: Sequence[SupportedFunction] = (),
+    broadcasts: dict[int, ModuleLayout] | None = None,
+    refusal: str | None = None,
+) -> ModuleMap:
+    """A device entry's maps with only the fields the resolvers read."""
+    return ModuleMap(
+        factory,
+        user,
+        refusal,
+        tuple(supported),
+        (),
+        (),
+        broadcasts or {},
+        {},
+        None,
+        index=index,
+    )
+
+
+def module_maps(*modules: ModuleMap) -> ModuleMaps:
+    """The mac lookups over ``modules``, as the module map builds them."""
+    by_factory: dict[int, ModuleMap] = {}
+    by_user: dict[int, list[ModuleMap]] = {}
+    for entry in modules:
+        if entry.factory_mac is not None:
+            by_factory.setdefault(entry.factory_mac, entry)
+        if entry.user_mac is not None:
+            by_user.setdefault(entry.user_mac, []).append(entry)
+    return ModuleMaps(
+        modules, by_factory, {mac: tuple(found) for mac, found in by_user.items()}
+    )
+
+
+def term(op: int, byte: int, mask: int, value: int) -> TermSpec:
+    return TermSpec(op, byte, mask, value)
+
+
+def broadcast(
+    broadcast_type: int,
+    *terms: TermSpec,
+    function: int = 0,
+    source: int = SOURCE,
+    links: bytes | None = None,
+    type_value: TypeValue | None = None,
+    int32_value: Int32Value | None = None,
+) -> ConditionRecord:
+    """A record whose trigger is a broadcast from ``source``."""
+    return build_record(
+        trigger=source,
+        broadcast_type=broadcast_type,
+        function=function,
+        terms=terms,
+        links=links,
+        type_value=type_value,
+        int32_value=int32_value,
+        destination=0,
+        action_function=0,
+    )
+
+
+def key(sf_id: int, sub_id: int, io: int, mac: int = SOURCE, group: int = 0) -> str:
+    return leaf_key(group, mac, sf_id, sub_id, io)
+
+
+FLAG, ALARM_BITS, VIRTUAL, MRDN, MASK = 3, 37, 257, 280, 282
+EVENT, RGBW, LCD = 12, 30, 1006
+BITS = make_catalogue(
+    {
+        FLAG: function(
+            "IO_TYPE_FLAG_BIN",
+            "bin",
+            fixed=True,
+            broadcasts={128: layout(0, 32, "bin")},
+        ),
+        ALARM_BITS: function(
+            "ALARM_BITS", "bin", fixed=True, broadcasts={132: layout(48, 48, "bin")}
+        ),
+        VIRTUAL: function(
+            "IO_VIRTUAL_IN_OUT_BIN",
+            "binInOut",
+            generic=True,
+            not_a_leaf=True,
+            broadcasts={15: layout(0, 48, "binInOut")},
+            subs={1: sub(), 2: sub()},
+        ),
+        MRDN: function("MRDN_BINARY", "bin", broadcasts={15: layout(0, 48, "bin")}),
+        MASK: function(
+            "IO_LCD_SC_MASK_IN_MASK",
+            "ScMaskInMask",
+            not_a_leaf=True,
+            subs={1: sub(), 2: sub()},
+        ),
+        EVENT: function(
+            "IO_TYPE_EVENT", "event", fixed=True, broadcasts={43: layout(0, 1, "event")}
+        ),
+        RGBW: function(
+            "IO_TYPE_RGBW", "u8", fixed=True, broadcasts={73: layout(0, 4, "u8")}
+        ),
+        LCD: function(
+            "GENERIC_BR_LCD", generic=True, broadcasts={45: layout(0, 1, "LcdOldA")}
+        ),
+        1100: function(
+            "FIXED_BR_TYPE_VAL",
+            "TypeVal",
+            fixed=True,
+            broadcasts={133: layout(0, 256, "TypeVal")},
+        ),
+    }
+)
+ON_MODULE = ModuleLayout(MRDN, 0, 0, 48, "bin", None, None)
+SOURCE_MODULE = module(
+    supported=[fn(FLAG, 32), fn(ALARM_BITS, 96), fn(VIRTUAL, 0, (1, 24), (2, 4))]
+)
+
+
+def resolve(
+    record: ConditionRecord,
+    *modules: ModuleMap,
+    catalogue: Catalogue = BITS,
+) -> BroadcastTrigger:
+    found = TriggerResolver(module_maps(*modules), catalogue).trigger(record)
+    assert isinstance(found, BroadcastTrigger)
+    return found
+
+
+def states(record: ConditionRecord, *modules: ModuleMap) -> tuple[object, ...]:
+    return resolve(record, *(modules or (SOURCE_MODULE,))).states
+
+
+def test_the_fixed_set_wins_then_the_module_map_then_the_generic_set() -> None:
+    remapped = module(broadcasts={15: ON_MODULE, 128: ON_MODULE})
+    assert lookup(128, remapped, BITS) == Layout(FLAG, 0, 0, 32, "bin", None, Via.FIXED)
+    assert lookup(15, remapped, BITS) == Layout(MRDN, 0, 0, 48, "bin", None, Via.MODULE)
+    assert lookup(15, module(), BITS) == Layout(
+        VIRTUAL, 0, 0, 48, "binInOut", None, Via.GENERIC
+    )
+    assert lookup(15, None, BITS) == lookup(15, module(), BITS)
+    assert lookup(99, module(), BITS) == NO_LAYOUT
+
+
+def test_a_refused_source_ends_the_lookup_after_the_fixed_set() -> None:
+    refused = module(refusal="the device entry is not an object")
+    assert lookup(15, refused, BITS) == refused_source(
+        "the device entry is not an object"
+    )
+    assert lookup(128, refused, BITS) == lookup(128, None, BITS)
+    assert refused_source("x") == "the source module has no map: x"
+
+
+def test_a_protocol_25_type_is_not_supported() -> None:
+    assert lookup(0xF3, module(), BITS) == PROTOCOL_25
+    assert resolve(broadcast(0xF3, term(0, 2, 1, 1))).states == (
+        Unresolved(None, PROTOCOL_25, 0xF3),
+    )
+
+
+def test_a_module_layout_keeps_its_start_byte() -> None:
+    mapped = ModuleLayout(MRDN, 2, 24, 24, "bin", 5, None)
+    found = lookup(15, module(broadcasts={15: mapped}), BITS)
+    assert found == Layout(MRDN, 2, 24, 24, "bin", 5, Via.MODULE)
+
+
+def test_an_event_trigger_hears_its_first_term() -> None:
+    resolver = TriggerResolver(module_maps(), BITS)
+
+    def event(*terms: TermSpec, function: int = 2) -> object:
+        return resolver.trigger(
+            build_record(
+                trigger=None,
+                broadcast_type=43,
+                function=function,
+                terms=terms,
+                destination=0,
+                action_function=0,
+            )
+        )
+
+    assert event(term(0, 2, 0xFFFF, 1234), term(0, 4, 0xFFFF, 9)) == EventTrigger(1234)
+    assert event() == EventTrigger(None)
+    assert event(term(0, 2, 0xFFFF, -1), function=4) == EventTrigger(-1)
+
+
+def test_the_source_is_known_when_a_device_entry_has_its_user_mac() -> None:
+    record = broadcast(15, term(0, 2, 1, 1))
+    assert resolve(record, SOURCE_MODULE).known_source
+    unknown = resolve(record)
+    assert not unknown.known_source
+    assert unknown.source == SOURCE
+    assert unknown.states == (
+        Predicate(0, key(VIRTUAL, 1, 0), "equal", 1, None, Via.GENERIC, False),
+    )
+
+
+@pytest.mark.parametrize(
+    ("record", "reason", "via"),
+    [
+        (broadcast(99, term(0, 2, 1, 1)), NO_LAYOUT, None),
+        (broadcast(45, term(0, 2, 1, 1)), NO_TRIGGER_TYPE, Via.GENERIC),
+        (
+            broadcast(43, term(0, 2, 0xFFFF, 1), function=2),
+            no_resolver("event"),
+            Via.FIXED,
+        ),
+        (broadcast(133, term(0, 2, 1, 1)), NO_FUNCTION, Via.FIXED),
+        (
+            broadcast(133, function=6, type_value=TypeValue(99, 0, 0, 0, 1)),
+            NO_FUNCTION,
+            Via.FIXED,
+        ),
+        (
+            broadcast(133, function=6, type_value=TypeValue(FLAG, 0, 0, 0, 1)),
+            FUNCTION_MISMATCH,
+            Via.FIXED,
+        ),
+        (
+            replace(
+                broadcast(133, function=6, type_value=TypeValue(FLAG, 0, 0, 0, 1)),
+                data=b"\x01\x02",
+            ),
+            SHORT_BLOCK,
+            Via.FIXED,
+        ),
+        (
+            replace(broadcast(15, term(0, 2, 1, 1)), data=b"\x82\x01"),
+            NOT_WHOLE_TERMS,
+            Via.GENERIC,
+        ),
+        (broadcast(15, function=8), FUNCTION_MISMATCH, Via.GENERIC),
+    ],
+)
+def test_a_record_the_lookup_or_the_dispatch_cannot_read_is_unresolved(
+    record: ConditionRecord, reason: str, via: Via | None
+) -> None:
+    assert states(record) == (Unresolved(None, reason, record.broadcast_type, via=via),)
+
+
+def test_a_record_without_terms_tests_nothing_once_its_resolver_is_found() -> None:
+    assert states(broadcast(15)) == ()
+    assert states(broadcast(99)) == (Unresolved(None, NO_LAYOUT, 99),)
+    assert states(broadcast(43)) == (
+        Unresolved(None, no_resolver("event"), 43, via=Via.FIXED),
+    )
+
+
+def test_an_extra_type_names_the_function_of_a_type_value_layout() -> None:
+    record = build_record(
+        trigger=SOURCE,
+        broadcast_type=133,
+        extra_types=bytes([FLAG]),
+        function=0,
+        terms=[term(0, 3, 0x04, 0x04)],
+        destination=0,
+        action_function=0,
+    )
+    assert states(record) == (
+        Predicate(0, key(FLAG, 0, 10), "equal", 1, None, Via.FIXED, True),
+    )
+
+
+def test_a_resolver_needs_the_in_out_names() -> None:
+    lacking = make_catalogue(dict(BITS.special_functions), sub_functions={})
+    with pytest.raises(CatalogueError, match=r"sub_function_in_out\.in, "):
+        TriggerResolver(module_maps(), lacking)
+
+
+def test_an_exact_in_out_term_splits_into_one_state_per_bit() -> None:
+    record = broadcast(15, term(0, 2, 0x04, 0x04), term(0, 6, 0x01, 0x00))
+    assert states(record) == (
+        Predicate(0, key(VIRTUAL, 1, 2), "equal", 1, None, Via.GENERIC, True),
+        Predicate(1, key(VIRTUAL, 2, 8), "equal", 0, None, Via.GENERIC, False),
+    )
+
+
+def test_or_with_not_equal_splits_into_flipped_states() -> None:
+    record = broadcast(15, term(3, 5, 0x03, 0x01), function=1)
+    assert states(record) == (
+        Predicate(0, key(VIRTUAL, 2, 0), "equal", 0, None, Via.GENERIC, True),
+        Predicate(0, key(VIRTUAL, 2, 1), "equal", 1, None, Via.GENERIC, True),
+    )
+
+
+def test_a_two_byte_term_reads_sixteen_bits_across_the_in_out_split() -> None:
+    record = broadcast(15, term(0, 4, 0x0180, 0x0100), function=2)
+    assert states(record) == (
+        Predicate(0, key(VIRTUAL, 1, 23), "equal", 0, None, Via.GENERIC, True),
+        Predicate(0, key(VIRTUAL, 2, 0), "equal", 1, None, Via.GENERIC, True),
+    )
+
+
+@pytest.mark.parametrize(
+    ("record", "op"),
+    [
+        (broadcast(15, term(3, 2, 0x03, 0x01)), "notEqual"),
+        (broadcast(15, term(0, 2, 0x03, 0x01), function=1), "equal"),
+        (broadcast(15, term(2, 2, 0x03, 0x01)), "greater"),
+        (broadcast(15, term(0, 2, 0x03, 0x05)), "equal"),
+    ],
+)
+def test_a_term_that_does_not_split_exactly_keeps_its_mask(
+    record: ConditionRecord, op: str
+) -> None:
+    (found,) = states(record)
+    assert found == RawPredicate(
+        0,
+        (key(VIRTUAL, 1, 0), key(VIRTUAL, 1, 1)),
+        op,
+        0x03,
+        record.terms[0].value,
+        Via.GENERIC,
+        True,
+    )
+
+
+def test_a_raw_term_is_in_the_tree_only_when_every_leaf_is() -> None:
+    (found,) = states(broadcast(15, term(2, 5, 0x81, 0)))
+    assert isinstance(found, RawPredicate)
+    assert found.leaves == (key(VIRTUAL, 2, 0), key(VIRTUAL, 2, 7))
+    assert not found.in_tree
+
+
+def test_a_term_outside_the_data_bytes_is_unresolved_bit_by_bit() -> None:
+    assert states(broadcast(15, term(0, 1, 0x01, 1))) == (
+        Unresolved(0, BIT_OUTSIDE, 15, 1, 0, Via.GENERIC),
+    )
+    assert states(broadcast(15, term(2, 7, 0x0101, 0), function=2)) == (
+        Unresolved(0, MASK_OUTSIDE, 15, 7, None, Via.GENERIC),
+    )
+    assert states(broadcast(15, term(0, 7, 0x0101, 0x0101), function=2)) == (
+        Predicate(0, key(VIRTUAL, 2, 16), "equal", 1, None, Via.GENERIC, False),
+        Unresolved(0, BIT_OUTSIDE, 15, 8, 0, Via.GENERIC),
+    )
+
+
+@pytest.mark.parametrize("op", [0, 2])
+def test_a_term_with_an_empty_mask_keeps_its_comparison(op: int) -> None:
+    assert states(broadcast(15, term(op, 2, 0, 0))) == (
+        RawPredicate(0, (), OPERATOR_NAMES[op], 0, 0, Via.GENERIC, True),
+    )
+
+
+def test_a_binary_term_adds_the_layout_offset() -> None:
+    assert states(broadcast(132, term(0, 3, 0x02, 0x02))) == (
+        Predicate(0, key(ALARM_BITS, 0, 57), "equal", 1, None, Via.FIXED, True),
+    )
+
+
+def test_a_binary_term_counts_from_the_start_byte() -> None:
+    mapped = ModuleLayout(MRDN, 2, 8, 24, "bin", 5, None)
+    source = module(broadcasts={15: mapped})
+    assert states(broadcast(15, term(0, 6, 0x01, 1)), source) == (
+        Predicate(0, key(MRDN, 2, 16), "equal", 1, None, Via.MODULE, False),
+    )
+    assert states(broadcast(15, term(0, 4, 0x01, 1)), source) == (
+        Unresolved(0, BIT_OUTSIDE, 15, 4, 0, Via.MODULE),
+    )
+
+
+def test_the_module_map_decides_a_shared_type() -> None:
+    source = module(supported=[fn(MRDN, 9)], broadcasts={15: ON_MODULE})
+    assert states(broadcast(15, term(0, 3, 0x01, 1)), source) == (
+        Predicate(0, key(MRDN, 0, 8), "equal", 1, None, Via.MODULE, True),
+    )
+
+
+def test_the_screen_mask_reads_inputs_in_bytes_2_to_4_and_screens_after() -> None:
+    mapped = ModuleLayout(MASK, 0, 0, 1, "ScMaskInMask", None, None)
+    source = module(supported=[fn(MASK, 1, (1, 6), (2, 10))], broadcasts={15: mapped})
+    record = broadcast(15, term(0, 3, 0x01, 1), term(0, 5, 0x04, 0x04))
+    assert states(record, source) == (
+        Predicate(0, key(MASK, 2, 8), "equal", 1, None, Via.MODULE, True),
+        Predicate(1, key(MASK, 1, 2), "equal", 1, None, Via.MODULE, True),
+    )
+    assert states(broadcast(15, term(0, 1, 0x01, 1)), source) == (
+        Unresolved(0, BIT_OUTSIDE, 15, 1, 0, Via.MODULE),
+    )
+
+
+def entry(
+    mac: int, broadcast_type: int, byte: int, bit: int, *, negated: bool = False
+) -> bytes:
+    """One link table entry."""
+    top = mac >> 24 & 31 | (0x80 if negated else 0)
+    return bytes(
+        [
+            mac & 255,
+            mac >> 8 & 255,
+            mac >> 16 & 255,
+            top,
+            broadcast_type,
+            bit << 4 | byte,
+        ]
+    )
+
+
+def links(
+    table: bytes | None, *indices: int, modules: Sequence[ModuleMap] = ()
+) -> tuple[object, ...]:
+    record = broadcast(15, term(0, 2, 1, 1), links=bytes(indices))
+    resolver = TriggerResolver(module_maps(*(modules or (SOURCE_MODULE,))), BITS)
+    return resolver.links(record, None if table is None else LinkTable(table))
+
+
+def test_a_link_entry_resolves_to_one_bit_with_its_negation() -> None:
+    table = entry(SOURCE, 15, 6, 1, negated=True) + entry(SOURCE, 15, 3, 7)
+    assert links(table, 1, 0) == (
+        LinkMember(
+            1,
+            False,
+            SOURCE,
+            True,
+            Predicate(None, key(VIRTUAL, 1, 15), "equal", 1, None, Via.GENERIC, True),
+        ),
+        LinkMember(
+            0,
+            True,
+            SOURCE,
+            True,
+            Predicate(None, key(VIRTUAL, 2, 9), "equal", 1, None, Via.GENERIC, False),
+        ),
+    )
+
+
+def test_a_binary_link_adds_the_layout_offset() -> None:
+    (member,) = links(entry(SOURCE, 132, 2, 3), 0)
+    assert isinstance(member, LinkMember)
+    assert member.state == Predicate(
+        None, key(ALARM_BITS, 0, 51), "equal", 1, None, Via.FIXED, True
+    )
+
+
+@pytest.mark.parametrize(
+    ("raw", "reason", "via"),
+    [
+        (entry(SOURCE, 15, 1, 0), NO_LINK_BIT, None),
+        (entry(SOURCE, 15, 8, 0), NO_LINK_BIT, None),
+        (entry(SOURCE, 15, 2, 8), NO_LINK_BIT, None),
+        (entry(SOURCE, 73, 2, 0), NOT_ONE_BIT, Via.FIXED),
+        (entry(SOURCE, 99, 2, 0, negated=True), NO_LAYOUT, None),
+    ],
+)
+def test_a_link_entry_without_a_single_bit_keeps_its_coordinates(
+    raw: bytes, reason: str, via: Via | None
+) -> None:
+    (member,) = links(raw, 0)
+    assert isinstance(member, LinkMember)
+    assert member.negated == bool(raw[3] & 0x80)
+    assert member.state == Unresolved(
+        None, reason, raw[4], raw[5] & 15, raw[5] >> 4, via
+    )
+
+
+def test_a_link_bit_before_the_start_byte_is_unresolved() -> None:
+    mapped = ModuleLayout(MRDN, 2, 0, 24, "bin", 5, None)
+    (member,) = links(
+        entry(SOURCE, 15, 4, 0), 0, modules=[module(broadcasts={15: mapped})]
+    )
+    assert isinstance(member, LinkMember)
+    assert member.state == Unresolved(None, BIT_OUTSIDE, 15, 4, 0, Via.MODULE)
+
+
+def test_a_link_source_follows_the_trigger_lookup() -> None:
+    other = 0x2B3C
+    (unknown,) = links(entry(other, 15, 2, 0), 0)
+    assert isinstance(unknown, LinkMember)
+    assert (unknown.source, unknown.known_source) == (other, False)
+    assert unknown.state == Predicate(
+        None, key(VIRTUAL, 1, 0, other), "equal", 1, None, Via.GENERIC, False
+    )
+    refused = module(user=other, factory=0x77, index=1, refusal="no maps")
+    (member,) = links(entry(other, 15, 2, 0), 0, modules=[SOURCE_MODULE, refused])
+    assert isinstance(member, LinkMember)
+    assert member.known_source
+    assert member.state == Unresolved(None, refused_source("no maps"), 15, 2, 0)
+
+
+def test_an_index_past_the_table_dangles() -> None:
+    whole = entry(SOURCE, 15, 2, 0)
+    assert links(whole, 1) == (DanglingLink(1),)
+    assert links(None, 0) == (DanglingLink(0),)
+    found = links(whole + whole[:5], 0, 1)
+    assert isinstance(found[0], LinkMember)
+    assert found[1] == DanglingLink(1)

@@ -1,0 +1,544 @@
+"""Resolve a condition's trigger and its link members to leaf states.
+
+A broadcast trigger names its source module by user mac, and a broadcast
+type. The lookup finds the type's layout in the fixed set, then in the source
+module's map, then in the generic set. The trigger type of the layout's
+function picks a resolver, which turns each term into states of the source
+module's leaves. A link entry resolves through the same lookup to one
+single-bit leaf.
+
+The resolvers report what the module compares, from the layouts and the
+record writer. Where Designer's condition view reads a term another way, the
+term's own meaning wins.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass
+from enum import StrEnum
+
+from ._catalogue import Catalogue
+from ._codec import OPERATOR_NAMES, ConditionRecord, LinkEntry, LinkTable, Term
+from ._leaves import CAN_GROUP, leaf_key, leaf_tree
+from ._legacy import INPUTS, OUTPUTS, Member, Names, check_names
+from ._modulemap import ModuleMap, ModuleMaps
+
+
+class Via(StrEnum):
+    """Where the lookup found a broadcast type's layout."""
+
+    FIXED = "fixed"
+    MODULE = "module"
+    GENERIC = "generic"
+
+
+@dataclass(frozen=True, slots=True)
+class Layout:
+    """The layout the lookup found for a broadcast type, and where."""
+
+    sf_id: int
+    sub_sf_id: int
+    io_offset: int
+    io_count: int
+    data_type: str  # data-type member name
+    start_byte: int | None
+    via: Via
+
+
+@dataclass(frozen=True, slots=True)
+class Predicate:
+    """One leaf state: the leaf compares to ``value`` by ``op``."""
+
+    term: int | None  # the index into the record's terms; None for a block or a link
+    leaf: str
+    op: str  # operator name
+    value: float  # an int where the resolver applies no scale
+    unit: str | None
+    via: Via
+    in_tree: bool  # the leaf is in the source module's leaf tree
+
+
+@dataclass(frozen=True, slots=True)
+class RawPredicate:
+    """A term that tests no single leaf state: the term's bytes, masked by
+    ``mask``, compare to ``value`` by ``op``. ``leaves`` are the leaves the
+    mask covers, low bit first."""
+
+    term: int
+    leaves: tuple[str, ...]
+    op: str  # operator name
+    mask: int
+    value: int
+    via: Via
+    in_tree: bool  # every leaf is in the source module's leaf tree
+
+
+@dataclass(frozen=True, slots=True)
+class Unresolved:
+    """A term, a block, a whole record or a link entry that names no leaf,
+    with the coordinates it gives."""
+
+    term: int | None  # the term index; None when no single term is at fault
+    reason: str
+    broadcast_type: int
+    byte: int | None = None  # the byte number; None for a block or a whole record
+    bit: int | None = None  # the io's first bit in that byte; None for a value
+    via: Via | None = None  # where the lookup found the layout; None without one
+
+
+type State = Predicate | RawPredicate | Unresolved
+
+
+@dataclass(frozen=True, slots=True)
+class BroadcastTrigger:
+    """The leaf states a broadcast trigger tests, in term order."""
+
+    source: int  # the 29-bit source address, a user mac
+    known_source: bool  # a device entry has the source as its user mac
+    states: tuple[State, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class EventTrigger:
+    """The event an event trigger hears."""
+
+    number: int | None  # the first term's value; None without a term
+
+
+@dataclass(frozen=True, slots=True)
+class LinkMember:
+    """One link index of a record and the single-bit leaf its entry names."""
+
+    index: int
+    negated: bool
+    source: int  # the entry's 29-bit address, a user mac
+    known_source: bool
+    state: Predicate | Unresolved
+
+
+@dataclass(frozen=True, slots=True)
+class DanglingLink:
+    """A link index past the end of the holder's link table."""
+
+    index: int
+
+
+# Lookup and dispatch reasons.
+PROTOCOL_25 = "protocol-25 broadcast types are not supported"
+NO_LAYOUT = "no layout for the broadcast type"
+NO_TRIGGER_TYPE = "the function has no trigger type"
+NO_FUNCTION = "the typeVal data type names no special function"
+FUNCTION_MISMATCH = "the broadcast function does not match the layout"
+SHORT_BLOCK = "the block is not 6 bytes"
+# Link reasons.
+NO_LINK_BIT = "the link names no bit of the data bytes"
+NOT_ONE_BIT = "the link layout is not one bit per io"
+# Term reasons.
+NOT_WHOLE_TERMS = "the data is not a whole number of terms"
+BIT_OUTSIDE = "the bit is outside the layout's bytes"
+MASK_OUTSIDE = "the mask covers a bit outside the layout's bytes"
+
+
+def refused_source(refusal: str) -> str:
+    """The reason a refused source module gives every lookup that reaches it."""
+    return f"the source module has no map: {refusal}"
+
+
+def no_resolver(trigger_type: str) -> str:
+    """The reason a trigger type without a resolver gives."""
+    return f"the trigger type {trigger_type} has no resolver"
+
+
+_EQUAL = 0
+_NOT_EQUAL = 3
+_ANY = 4
+_FIRST_DATA_BYTE = 2
+_LAST_DATA_BYTE = 7
+_ENTRY_SIZE = 6
+
+# A leaf (sub-function, io) from a byte number and the io's place in that
+# byte, or None outside the layout.
+type _Place = Callable[[int, int], tuple[int, int] | None]
+
+
+def lookup(
+    broadcast_type: int, module: ModuleMap | None, catalogue: Catalogue
+) -> Layout | str:
+    """The layout of ``broadcast_type`` from ``module``, or why there is none.
+
+    The fixed set wins, then the module's map, then the generic set. A
+    module with a refusal ends the lookup, because Designer reads that
+    module's own map. ``module`` is None for a source no device entry has.
+    """
+    if broadcast_type & 0xF0 == 0xF0:
+        return PROTOCOL_25
+    fixed = catalogue.fixed_broadcasts.get(broadcast_type)
+    if fixed is not None:
+        return Layout(
+            fixed.sf_id,
+            fixed.sub_sf_id,
+            fixed.io_offset,
+            fixed.io_count,
+            fixed.data_type,
+            None,
+            Via.FIXED,
+        )
+    if module is not None:
+        if module.refusal is not None:
+            return refused_source(module.refusal)
+        mapped = module.broadcasts.get(broadcast_type)
+        if mapped is not None:
+            return Layout(
+                mapped.sf_id,
+                mapped.sub_sf_id,
+                mapped.io_offset,
+                mapped.io_count,
+                mapped.data_type,
+                mapped.start_byte,
+                Via.MODULE,
+            )
+    generic = catalogue.generic_broadcasts.get(broadcast_type)
+    if generic is not None:
+        return Layout(
+            generic.sf_id,
+            generic.sub_sf_id,
+            generic.io_offset,
+            generic.io_count,
+            generic.data_type,
+            None,
+            Via.GENERIC,
+        )
+    return NO_LAYOUT
+
+
+def _halves(low: int, high: int) -> _Place:
+    """One bit per io: sub-function ``low`` in bytes 2-4, ``high`` in bytes 5-7."""
+
+    def place(byte: int, bit: int) -> tuple[int, int] | None:
+        if 2 <= byte <= 4:
+            return low, (byte - 2) * 8 + bit
+        if 5 <= byte <= _LAST_DATA_BYTE:
+            return high, (byte - 5) * 8 + bit
+        return None
+
+    return place
+
+
+def _in_out_place(names: Names) -> _Place:
+    """Inputs in bytes 2-4 and outputs in bytes 5-7."""
+    return _halves(names.sub_function(INPUTS), names.sub_function(OUTPUTS))
+
+
+def _bin_place(layout: Layout) -> _Place:
+    """One bit per io from the layout's start byte, after its io offset."""
+    start = _FIRST_DATA_BYTE if layout.start_byte is None else layout.start_byte
+
+    def place(byte: int, bit: int) -> tuple[int, int] | None:
+        if start <= byte <= _LAST_DATA_BYTE:
+            return layout.sub_sf_id, layout.io_offset + (byte - start) * 8 + bit
+        return None
+
+    return place
+
+
+@dataclass(frozen=True, slots=True)
+class _Scope:
+    """What the resolver of one trigger reads."""
+
+    record: ConditionRecord
+    source: int
+    layout: Layout
+    sf_id: int  # the function that picked the resolver
+    tree: frozenset[str]
+    names: Names
+    catalogue: Catalogue
+
+    @property
+    def wide(self) -> bool:
+        """Whether the record's terms are 2 bytes wide."""
+        return self.record.function >= 2
+
+    def key(self, sub_sf_id: int, io: int, group: int = CAN_GROUP) -> str:
+        return leaf_key(group, self.source, self.sf_id, sub_sf_id, io)
+
+    def predicate(
+        self,
+        term: int | None,
+        sub_sf_id: int,
+        io: int,
+        op: str,
+        value: float,
+        unit: str | None,
+        *,
+        group: int = CAN_GROUP,
+    ) -> Predicate:
+        leaf = self.key(sub_sf_id, io, group)
+        return Predicate(
+            term, leaf, op, value, unit, self.layout.via, leaf in self.tree
+        )
+
+    def raw(self, index: int, spots: list[tuple[int, int]], term: Term) -> RawPredicate:
+        leaves = tuple(self.key(sub_sf_id, io) for sub_sf_id, io in spots)
+        return RawPredicate(
+            index,
+            leaves,
+            OPERATOR_NAMES[term.operator],
+            term.mask,
+            term.value,
+            self.layout.via,
+            all(leaf in self.tree for leaf in leaves),
+        )
+
+    def unresolved(
+        self,
+        term: int | None,
+        reason: str,
+        byte: int | None = None,
+        bit: int | None = None,
+    ) -> Unresolved:
+        """A state of this record that names no leaf, after the lookup."""
+        return Unresolved(
+            term, reason, self.record.broadcast_type, byte, bit, self.layout.via
+        )
+
+
+type _Resolve = Callable[[_Scope], list[State]]
+type _ReadTerm = Callable[[_Scope, int, Term], list[State]]
+
+
+def _per_term(read: _ReadTerm) -> _Resolve:
+    """A resolver that reads each term of a record of functions 0 to 5."""
+
+    def resolve(scope: _Scope) -> list[State]:
+        record = scope.record
+        if record.function > 5:
+            return [scope.unresolved(None, FUNCTION_MISMATCH)]
+        terms = record.terms
+        if record.data and not terms:
+            return [scope.unresolved(None, NOT_WHOLE_TERMS)]
+        states: list[State] = []
+        for index, term in enumerate(terms):
+            states.extend(read(scope, index, term))
+        return states
+
+    return resolve
+
+
+def _exact(scope: _Scope, term: Term, width: int) -> bool:
+    """Whether a term splits into one state per io without losing meaning:
+    AND with equal or OR with notEqual, and no value bit outside the mask."""
+    pattern = term.value & ((1 << width) - 1)
+    if pattern & ~term.mask:
+        return False
+    combine = scope.record.combine
+    return (combine == "and" and term.operator == _EQUAL) or (
+        combine == "or" and term.operator == _NOT_EQUAL
+    )
+
+
+def _split(
+    scope: _Scope, index: int, term: Term, place: _Place, size: int = 1
+) -> list[State]:
+    """The states of a term on ``size`` bits per io, 1 or 2.
+
+    ``place`` maps a byte number and the io's place in that byte to a leaf.
+    An exact term whose mask covers whole ios gives one state per io: a
+    one-bit io equals 0 or 1, and a two-bit io keeps the operator. Any other
+    term, a mask that covers no io included, gives one raw predicate over the
+    leaves its mask covers.
+    """
+    width = 16 if scope.wide else 8
+    full = (1 << size) - 1
+    per_byte = 8 // size
+    fields = [
+        field for field in range(width // size) if term.mask >> (size * field) & full
+    ]
+    places = [
+        (term.byte_number + field // per_byte, field % per_byte) for field in fields
+    ]
+    spots = [place(byte, position) for byte, position in places]
+    whole = all(term.mask >> (size * field) & full == full for field in fields)
+    if fields and whole and _exact(scope, term, width):
+        states: list[State] = []
+        for field, (byte, position), spot in zip(fields, places, spots, strict=True):
+            if spot is None:
+                bit = position * size
+                states.append(scope.unresolved(index, BIT_OUTSIDE, byte, bit))
+                continue
+            value = term.value >> (size * field) & full
+            op = OPERATOR_NAMES[term.operator]
+            if size == 1 and term.operator == _NOT_EQUAL:
+                op, value = "equal", 1 - value
+            states.append(scope.predicate(index, *spot, op, value, None))
+        return states
+    placed = [spot for spot in spots if spot is not None]
+    if len(placed) < len(spots):
+        return [scope.unresolved(index, MASK_OUTSIDE, term.byte_number)]
+    return [scope.raw(index, placed, term)]
+
+
+def _in_out_term(scope: _Scope, index: int, term: Term) -> list[State]:
+    return _split(scope, index, term, _in_out_place(scope.names))
+
+
+def _bin_term(scope: _Scope, index: int, term: Term) -> list[State]:
+    return _split(scope, index, term, _bin_place(scope.layout))
+
+
+# The sub-functions of the screen-mask layout.
+_MASK_SCREEN: Member = ("sub_function_screen_mask", "Screen")
+_MASK_INPUT: Member = ("sub_function_screen_mask", "BinInput")
+
+
+def _screen_mask_term(scope: _Scope, index: int, term: Term) -> list[State]:
+    """Inputs in bytes 2-4 and screens in bytes 5-7, one bit each."""
+    names = scope.names
+    place = _halves(names.sub_function(_MASK_INPUT), names.sub_function(_MASK_SCREEN))
+    return _split(scope, index, term, place)
+
+
+# The trigger type of a layout's function -> its resolver.
+_RESOLVERS: Mapping[str, _Resolve] = {
+    "binInOut": _per_term(_in_out_term),
+    "bin": _per_term(_bin_term),
+    "ScMaskInMask": _per_term(_screen_mask_term),
+}
+
+
+def trigger_members() -> Iterator[Member]:
+    """Every catalogue member name the resolvers use."""
+    yield INPUTS
+    yield OUTPUTS
+    yield _MASK_SCREEN
+    yield _MASK_INPUT
+
+
+class TriggerResolver:
+    """Resolves the triggers and link members of one device list's records.
+
+    Raises :class:`CatalogueError` when the catalogue lacks a member name the
+    resolvers use.
+    """
+
+    def __init__(self, maps: ModuleMaps, catalogue: Catalogue) -> None:
+        self._names = check_names(catalogue, trigger_members())
+        self._maps = maps
+        self._catalogue = catalogue
+        self._functions = frozenset(catalogue.enums["special_function"].values())
+        self._trees: dict[int, frozenset[str]] = {}
+
+    def trigger(self, record: ConditionRecord) -> BroadcastTrigger | EventTrigger:
+        """The leaf states a record's trigger tests, or the event it hears."""
+        source = record.address
+        if source is None:
+            terms = record.terms
+            return EventTrigger(terms[0].value if terms else None)
+        module = self._maps.source(source)
+        found = lookup(record.broadcast_type, module, self._catalogue)
+        if isinstance(found, str):
+            states: list[State] = [Unresolved(None, found, record.broadcast_type)]
+        else:
+            states = self._resolve(record, source, module, found)
+        return BroadcastTrigger(source, module is not None, tuple(states))
+
+    def links(
+        self, record: ConditionRecord, table: LinkTable | None
+    ) -> tuple[LinkMember | DanglingLink, ...]:
+        """Each link index of a record, resolved through ``table``.
+
+        ``table`` is the holder's link table, or None when it has none. An
+        index reads the 6 bytes at that place in the table as stored.
+        """
+        raw = b"" if table is None else table.raw
+        members: list[LinkMember | DanglingLink] = []
+        for index in record.link_indices:
+            chunk = raw[_ENTRY_SIZE * index : _ENTRY_SIZE * (index + 1)]
+            if len(chunk) < _ENTRY_SIZE:
+                members.append(DanglingLink(index))
+                continue
+            entry = LinkEntry(chunk)
+            module = self._maps.source(entry.address)
+            members.append(
+                LinkMember(
+                    index,
+                    entry.negated,
+                    entry.address,
+                    module is not None,
+                    self._link_state(entry, module),
+                )
+            )
+        return tuple(members)
+
+    def _resolve(
+        self,
+        record: ConditionRecord,
+        source: int,
+        module: ModuleMap | None,
+        layout: Layout,
+    ) -> list[State]:
+        def unresolved(reason: str) -> list[State]:
+            return [Unresolved(None, reason, record.broadcast_type, via=layout.via)]
+
+        sf_id = layout.sf_id
+        if layout.data_type == "TypeVal":
+            if record.function == 6:
+                block = record.type_value
+                if block is None:
+                    return unresolved(SHORT_BLOCK)
+                named = block.data_type
+            else:
+                named = record.extra_types[0] if record.extra_types else 0
+            if named not in self._functions:
+                return unresolved(NO_FUNCTION)
+            sf_id = named
+        function = self._catalogue.special_functions.get(sf_id)
+        trigger_type = None if function is None else function.trigger_type
+        if trigger_type is None:
+            return unresolved(NO_TRIGGER_TYPE)
+        resolve = _RESOLVERS.get(trigger_type)
+        if resolve is None:
+            return unresolved(no_resolver(trigger_type))
+        scope = _Scope(
+            record,
+            source,
+            layout,
+            sf_id,
+            self._tree(module),
+            self._names,
+            self._catalogue,
+        )
+        return resolve(scope)
+
+    def _link_state(
+        self, entry: LinkEntry, module: ModuleMap | None
+    ) -> Predicate | Unresolved:
+        broadcast_type, byte, bit = entry.broadcast_type, entry.byte_number, entry.bit
+        if not _FIRST_DATA_BYTE <= byte <= _LAST_DATA_BYTE or bit > 7:
+            return Unresolved(None, NO_LINK_BIT, broadcast_type, byte, bit)
+        found = lookup(broadcast_type, module, self._catalogue)
+        if isinstance(found, str):
+            return Unresolved(None, found, broadcast_type, byte, bit)
+        if found.data_type == "binInOut":
+            place = _in_out_place(self._names)
+        elif found.data_type == "bin":
+            place = _bin_place(found)
+        else:
+            return Unresolved(None, NOT_ONE_BIT, broadcast_type, byte, bit, found.via)
+        spot = place(byte, bit)
+        if spot is None:
+            return Unresolved(None, BIT_OUTSIDE, broadcast_type, byte, bit, found.via)
+        leaf = leaf_key(CAN_GROUP, entry.address, found.sf_id, *spot)
+        return Predicate(
+            None, leaf, "equal", 1, None, found.via, leaf in self._tree(module)
+        )
+
+    def _tree(self, module: ModuleMap | None) -> frozenset[str]:
+        """The leaf tree of a source module, empty for none or a refused one."""
+        if module is None or module.user_mac is None or module.refusal is not None:
+            return frozenset()
+        tree = self._trees.get(module.index)
+        if tree is None:
+            tree = leaf_tree(module.user_mac, module.supported, self._catalogue)
+            self._trees[module.index] = tree
+        return tree
