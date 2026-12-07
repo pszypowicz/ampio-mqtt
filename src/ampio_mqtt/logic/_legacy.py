@@ -10,7 +10,7 @@ are a data table of steps, and :func:`run_steps` interprets it.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Literal
 
@@ -702,3 +702,115 @@ def legacy_members() -> Iterator[Member]:
     yield from step_members(PREAMBLE)
     for steps in (*CASES.values(), *RENAMES.values()):
         yield from step_members(steps)
+
+
+# Every module below protocol 24 gets one event entry before its steps run.
+EVENT = Append("IO_TYPE_EVENT", 1)
+# The last counts of these two functions size the virtual in/out entry.
+IN_BIN = "IO_TYPE_IN_BIN"
+OUT_BIN = "IO_TYPE_OUT_BIN"
+VIRTUAL_IN_OUT = "IO_VIRTUAL_IN_OUT_BIN"
+# A DALI entry appends these functions, and four more when its count is 2.
+DALI = "IO_TYPE_DALI"
+DALI_FUNCTIONS: tuple[tuple[str, int], ...] = (
+    ("DALI_DEVICE_CNT", 64),
+    ("DALI_BROADCAST_CNT", 1),
+    ("DALI_GROUP_CNT", 16),
+    ("DALI_DEVICE_BIN", 64),
+)
+DALI_COUNT_TWO_FUNCTIONS: tuple[tuple[str, int], ...] = (
+    ("DALI_GROUP_BIN_CNT", 16),
+    ("DALI_MOTION_CNT", 64),
+    ("DALI_PRESENCE_CNT", 64),
+    ("DALI_LUX_CNT", 64),
+)
+# A Modbus entry appends these functions.
+MODBUS = "MODBUS1_TYPE"
+MODBUS_FUNCTIONS: tuple[tuple[str, int], ...] = (
+    ("MODBUS1_QUERY_TAB", 1),
+    ("MODBUS1_CMD_TAB", 1),
+    ("MODBUS1_ORDERS", 1),
+    ("MODBUS1_REG", 1),
+    ("GENERIC_BR_TEMPERATURE", 6),
+    ("GENERIC_BR_U8", 18),
+    ("GENERIC_BR_AU16", 9),
+    ("GENERIC_BR_I32", 32),
+)
+
+
+def module_members() -> Iterator[Member]:
+    """Every member name that completing a module's lists can use."""
+    yield from legacy_members()
+    yield from EVENT.members()
+    singles = (IN_BIN, OUT_BIN, VIRTUAL_IN_OUT, DALI, MODBUS)
+    expanded = (*DALI_FUNCTIONS, *DALI_COUNT_TWO_FUNCTIONS, *MODBUS_FUNCTIONS)
+    for name in (*singles, *(name for name, _ in expanded)):
+        yield ("special_function", name)
+
+
+def check_module_names(catalogue: Catalogue) -> Names:
+    """The catalogue's member values, once it holds every name in
+    :func:`module_members`. Raises :class:`CatalogueError` otherwise."""
+    return check_names(catalogue, module_members())
+
+
+def complete_lists(
+    device: Device,
+    supported: Sequence[SupportedFunction],
+    tables: Sequence[int],
+    actions: Sequence[int],
+    names: Names,
+) -> FunctionLists:
+    """The lists Designer builds a module's maps from.
+
+    Below protocol 24 the event entry and the typ's steps run first. Every
+    protocol then gets the in/out entry and the expansions. Below protocol 24
+    the typ's renames run last.
+    """
+    lists = FunctionLists(list(supported), list(tables), list(actions))
+    if device.protocol < 24:
+        run_steps((EVENT, *legacy_steps(device.typ)), device, lists, names)
+    _add_in_out(lists.supported, names)
+    _expand(lists.supported, names)
+    if device.protocol < 24:
+        run_steps(RENAMES.get(device.typ, ()), device, lists, names)
+    return lists
+
+
+def _add_in_out(supported: list[SupportedFunction], names: Names) -> None:
+    """Append the virtual in/out entry when the last input or output count is set."""
+    inputs = outputs = 0
+    for entry in supported:
+        if entry.sf_id == names.special_function[IN_BIN]:
+            inputs = entry.count
+        if entry.sf_id == names.special_function[OUT_BIN]:
+            outputs = entry.count
+    if inputs > 0 or outputs > 0:
+        supported.append(
+            SupportedFunction(
+                names.special_function[VIRTUAL_IN_OUT], 0, ((1, inputs), (2, outputs))
+            )
+        )
+
+
+def _expand(supported: list[SupportedFunction], names: Names) -> None:
+    """Append the functions each DALI and Modbus entry adds, in list order.
+
+    The walk reads the length on each pass, so it visits the appended entries
+    too. None of them expands.
+    """
+    index = 0
+    while index < len(supported):
+        entry = supported[index]
+        added: tuple[tuple[str, int], ...] = ()
+        if entry.sf_id == names.special_function[DALI]:
+            added = DALI_FUNCTIONS
+            if entry.count == 2:
+                added += DALI_COUNT_TWO_FUNCTIONS
+        elif entry.sf_id == names.special_function[MODBUS]:
+            added = MODBUS_FUNCTIONS
+        supported.extend(
+            SupportedFunction(names.special_function[name], count)
+            for name, count in added
+        )
+        index += 1

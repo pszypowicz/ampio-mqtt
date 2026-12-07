@@ -36,10 +36,13 @@ from ampio_mqtt.logic._legacy import (
     Step,
     SupportedFunction,
     When,
+    check_module_names,
     check_names,
+    complete_lists,
     js_remainder,
     legacy_members,
     legacy_steps,
+    module_members,
     run_steps,
     step_members,
 )
@@ -582,3 +585,171 @@ def test_a_catalogue_without_a_table_name_is_refused() -> None:
     )
     with pytest.raises(CatalogueError, match=r"special_function\.MRDN_BINARY$"):
         check_names(lacking, legacy_members())
+
+
+def complete(
+    protocol: int,
+    typ: int,
+    pcb: int = 0,
+    soft: int = 0,
+    *,
+    functions: str = "",
+    tables: Sequence[str] = (),
+    actions: Sequence[str] = (),
+) -> tuple[str, str, str]:
+    lists = complete_lists(
+        Device(protocol, typ, pcb, soft),
+        stored(functions),
+        [TABLE[name] for name in tables],
+        [ACTION[name] for name in actions],
+        NAMES,
+    )
+    return render(lists)
+
+
+def test_protocol_24_keeps_the_stored_lists() -> None:
+    assert complete(
+        24,
+        3,
+        8,
+        functions="IO_TYPE_OUT_BIN:8",
+        tables=["LAMEL_ANALOG"],
+        actions=["OUT_BIN_00"],
+    ) == (
+        "IO_TYPE_OUT_BIN:8 IO_VIRTUAL_IN_OUT_BIN:0[1=0,2=8]",
+        "LAMEL_ANALOG",
+        "OUT_BIN_00",
+    )
+
+
+def test_below_protocol_24_the_event_entry_and_the_legacy_steps_run() -> None:
+    assert complete(22, 3, 8, functions="IO_TYPE_OUT_BIN:8") == (
+        "IO_TYPE_EVENT:1 IO_TYPE_FLAG_BIN:32 IO_TYPE_ROLLER:4",
+        "ROLLER_ANALOG",
+        "MROL_00",
+    )
+    assert complete(23, 24, 11, 3) == (
+        "IO_TYPE_EVENT:1 IO_TYPE_FLAG_BIN:32 IO_TYPE_DIAG:1",
+        "",
+        "",
+    )
+    assert complete(22, 3, functions="IO_TYPE_ROLLER:2")[0] == (
+        "IO_TYPE_ROLLER:2 IO_TYPE_EVENT:1 IO_TYPE_FLAG_BIN:32"
+    )
+
+
+@pytest.mark.parametrize(
+    ("functions", "expected"),
+    [
+        (
+            "IO_TYPE_IN_BIN:4 IO_TYPE_IN_BIN:6 IO_TYPE_OUT_BIN:2",
+            (
+                "IO_TYPE_IN_BIN:4 IO_TYPE_IN_BIN:6 IO_TYPE_OUT_BIN:2"
+                " IO_VIRTUAL_IN_OUT_BIN:0[1=6,2=2]"
+            ),
+        ),
+        ("IO_TYPE_IN_BIN:4", "IO_TYPE_IN_BIN:4 IO_VIRTUAL_IN_OUT_BIN:0[1=4,2=0]"),
+        ("IO_TYPE_ROLLER:4", "IO_TYPE_ROLLER:4"),
+    ],
+)
+def test_the_in_out_entry_takes_the_last_counts(functions: str, expected: str) -> None:
+    assert complete(24, 4, functions=functions)[0] == expected
+
+
+def test_a_removed_input_and_output_leave_no_in_out_entry() -> None:
+    assert complete(22, 73, functions="IO_TYPE_IN_BIN:18 IO_TYPE_OUT_BIN:2") == (
+        (
+            "IO_TYPE_EVENT:1 IO_TYPE_FLAG_BIN:32 IO_TYPE_BUZZER:1"
+            " IO_TYPE_BACKLIGHT_RGBW:18 IO_TYPE_STATUSLIGHT_RGB:18"
+            " CON_KEY_PIN_TYPE:1 CON_KEY_CARD_TYPE:1 MULTITOUCH:1"
+            " R14_BIN_IN_OUT:0[1=18,2=2]"
+        ),
+        "",
+        "BACKLIGHT_P_50 BACKLIGHT_S_60 BUZZER_70 R14_OUT_BIN_101",
+    )
+
+
+DALI_ONE = (
+    "DALI_DEVICE_CNT:64 DALI_BROADCAST_CNT:1 DALI_GROUP_CNT:16 DALI_DEVICE_BIN:64"
+)
+DALI_TWO = (
+    "DALI_GROUP_BIN_CNT:16 DALI_MOTION_CNT:64 DALI_PRESENCE_CNT:64 DALI_LUX_CNT:64"
+)
+MODBUS = (
+    "MODBUS1_QUERY_TAB:1 MODBUS1_CMD_TAB:1 MODBUS1_ORDERS:1 MODBUS1_REG:1"
+    " GENERIC_BR_TEMPERATURE:6 GENERIC_BR_U8:18 GENERIC_BR_AU16:9 GENERIC_BR_I32:32"
+)
+
+
+def test_the_expansions_append_after_the_in_out_entry() -> None:
+    assert complete(24, 4, functions="IO_TYPE_DALI:2 IO_TYPE_OUT_BIN:4")[0] == (
+        "IO_TYPE_DALI:2 IO_TYPE_OUT_BIN:4 IO_VIRTUAL_IN_OUT_BIN:0[1=0,2=4]"
+        f" {DALI_ONE} {DALI_TWO}"
+    )
+
+
+def test_each_entry_expands_in_list_order() -> None:
+    functions = "IO_TYPE_DALI:1 MODBUS1_TYPE:1 IO_TYPE_DALI:2"
+    assert complete(24, 4, functions=functions)[0] == (
+        f"{functions} {DALI_ONE} {MODBUS} {DALI_ONE} {DALI_TWO}"
+    )
+
+
+def test_an_entry_the_legacy_steps_add_expands_too() -> None:
+    assert complete(23, 25, 3, 107) == (
+        f"IO_TYPE_EVENT:1 IO_TYPE_FLAG_BIN:32 IO_TYPE_DIAG:1 MODBUS1_TYPE:1 {MODBUS}",
+        "",
+        "MODBUS_70",
+    )
+
+
+@pytest.mark.parametrize(
+    ("typ", "pcb", "added", "tables", "actions"),
+    [
+        (5, 2, "MDIM_CNT:8", "", "MDIM_00"),
+        (15, 0, "LED_U8_CNT:8", "", "LED_U8_00"),
+        (17, 7, "IO_TYPE_MLED:16", "MLED_ANALOG_0C", "MLED_00"),
+        (69, 0, "", "", "MDIM_00"),
+    ],
+)
+def test_the_rename_runs_after_the_in_out_entry(
+    typ: int, pcb: int, added: str, tables: str, actions: str
+) -> None:
+    functions = " ".join(
+        word
+        for word in (
+            "IO_TYPE_OUT_BIN:4 IO_TYPE_EVENT:1 IO_TYPE_FLAG_BIN:32",
+            added,
+            "IN_OUT_BIN_STATE:0[1=0,2=4]",
+        )
+        if word
+    )
+    assert complete(22, typ, pcb, functions="IO_TYPE_OUT_BIN:4") == (
+        functions,
+        tables,
+        actions,
+    )
+
+
+def test_typ_38_drops_the_in_out_entry_below_protocol_24_only() -> None:
+    assert complete(22, 38, functions="IO_TYPE_IN_BIN:9")[0] == (
+        "IO_TYPE_IN_BIN:9 IO_TYPE_EVENT:1 IO_TYPE_FLAG_BIN:32 MRDN_VOLTAGE:7"
+        " MRDN_BINARY:9"
+    )
+    assert complete(24, 38, functions="IO_TYPE_IN_BIN:9")[0] == (
+        "IO_TYPE_IN_BIN:9 IO_VIRTUAL_IN_OUT_BIN:0[1=9,2=0]"
+    )
+
+
+def test_the_module_names_cover_the_table_and_the_expansions() -> None:
+    found = set(module_members())
+    counts = {enum: sum(e == enum for e, _ in found) for enum, _ in found}
+    assert counts == {"special_function": 83, "action_id": 22, "broadcast_table": 3}
+    assert check_module_names(FULL).special_function["IO_TYPE_DALI"] == 51
+    lacking = make_catalogue(
+        {name: value for name, value in SF.items() if name != "IO_TYPE_DALI"},
+        action_id=ACTION,
+        broadcast_table=TABLE,
+    )
+    with pytest.raises(CatalogueError, match=r"special_function\.IO_TYPE_DALI$"):
+        check_module_names(lacking)
