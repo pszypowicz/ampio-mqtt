@@ -12,6 +12,44 @@ The prior 1.x.x stream (`1.0.0` through `1.7.0`) was a development series cut
 while the HA integration was taking shape; it has been retired in favour of the
 explicit beta posture above and is no longer the supported upgrade path.
 
+## 0.80.0
+
+This release reads the M-SENS measurement map on the M-SENS leaf classes only. A
+`lin_wej` object on any other leaf, such as a bridged Modbus register, is a
+`value_<n>` slot with the unit that Designer stores.
+
+This is a breaking release for any consumer that calls `classify()` or lists the
+`analog_` key prefix.
+
+### Fixed
+
+- **A `lin_wej` off the M-SENS leaf classes is a `value_<n>` slot** (#341).
+  `classify()` read every `lin_wej` number through the M-SENS channel map. A
+  bridged Modbus register on leaf class 1003 thus became humidity, illuminance
+  or CO2, with the unit and device class of that sensor. Designer writes the
+  leaf channel plus one, plus an offset that the leaf class sets, into both
+  `funkcja` and `interpretacja`. Only the M-SENS classes 73, 74 and 75 number
+  their channels 1 to 7, so the map applies on those classes alone. A `lin_wej`
+  on a generic analog input (20), a 0-10 V input (285) or a bridge slot (1003)
+  joins the `value_<interpretacja>` family. Its `kind` changes, for example from
+  `humidity` to `value_1`, and `AmpioObject.unit` serves the unit that Designer
+  stores.
+
+### Changed
+
+- **`classify()` takes the object's `ModuleAddress`** (#341). The third argument
+  was an optional `sub_sf_id`. It is now a required `address`, and `classify()`
+  reads the leaf class and the sub-function from it. `AmpioObject.kind` passes
+  the object's own address, so a consumer that reads `kind` needs no change.
+
+### Removed
+
+- **The `analog_<n>` key family** (#341). It covered a `lin_wej` whose number
+  the M-SENS map does not hold. Designer can write only the numbers 1 to 7 on an
+  M-SENS leaf, and a number outside that range comes from a hand edit. Such an
+  object is now a `value_<n>` slot. `SENSOR_KIND_KEY_PREFIXES` is `("value_",)`,
+  so a consumer that lists `analog_` in an exhaustiveness check must remove it.
+
 ## 0.79.0
 
 This release makes `connect()` report a connection that stops for good during
