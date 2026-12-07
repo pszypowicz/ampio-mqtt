@@ -255,3 +255,450 @@ def step_members(steps: Iterable[Step]) -> Iterator[Member]:
     """Yield the catalogue members each step names."""
     for step in steps:
         yield from step.members()
+
+
+# Steps every module below protocol 24 runs, before the steps of its typ.
+PREAMBLE: tuple[Step, ...] = (
+    Add("IO_TYPE_FLAG_BIN", 32),
+    When(Protocol(23), (Add("IO_TYPE_DIAG", 1),)),
+)
+
+# Steps by typ for a module below protocol 24, run after the preamble.
+CASES: Mapping[int, tuple[Step, ...]] = {
+    3: (
+        Remove("IO_TYPE_OUT_BIN"),
+        Add("IO_TYPE_ROLLER", 4),
+        BrTab("ROLLER_ANALOG"),
+        ActionTab("MROL_00"),
+    ),
+    4: (When(Pcb("<=", 7), (ActionTab("OUT_BIN_00"),)),),
+    5: (
+        When(
+            Pcb("==", 2),
+            (
+                Add("MDIM_CNT", 8),
+                Add("IO_TYPE_OUT_BIN", 8),
+                ActionTab("MDIM_00"),
+            ),
+        ),
+    ),
+    6: (
+        When(
+            PcbIn((1, 3, 5)),
+            (
+                Add("MAMP_AMP", 1),
+                Add("MAMP_TUNER", 1),
+                Add("GENERIC_BR_LCD", 1),
+                ActionTab("OUT_BIN_00"),
+                ActionTab("MAMP_AMP_60"),
+                ActionTab("MAMP_TUNER_70"),
+            ),
+        ),
+    ),
+    8: (
+        When(
+            Pcb("<=", 3),
+            (
+                Add("BUZZER_OLD", 1),
+                Add("BACKLIGHT_RGB_OLD", 4),
+                Add("IO_TYPE_STATUSLIGHT_RGB", 4),
+                ActionTab("OUT_BIN_00"),
+                ActionTab("BACKLIGHT_S_60"),
+                ActionTab("BACKLIGHT_P_OLD_50"),
+            ),
+            (
+                When(
+                    Pcb("==", 4),
+                    (
+                        Add("LIGHT_PERCENT_NO_LCD", 1),
+                        Add("MULTITOUCH", 1),
+                    ),
+                ),
+            ),
+        ),
+    ),
+    9: (
+        When(
+            Pcb("<=", 4),
+            (
+                Add("BUZZER_OLD", 1),
+                Add("BACKLIGHT_RGB_OLD", 18),
+                ActionTab("OUT_BIN_00"),
+                ActionTab("BACKLIGHT_S_60"),
+            ),
+            (
+                When(
+                    Pcb("==", 5),
+                    (
+                        Add("LIGHT_PERCENT_NO_LCD", 1),
+                        Add("MULTITOUCH", 1),
+                    ),
+                ),
+            ),
+        ),
+    ),
+    10: (
+        When(
+            Pcb("==", 6),
+            (
+                ActionTab("LORA_10"),
+                Add("IO_TYPE_SEND_TIME", 1),
+            ),
+        ),
+    ),
+    11: (
+        When(
+            Pcb("<=", 11),
+            (
+                Add("BUZZER_OLD", 1),
+                Add("BACKLIGHT_RGB_OLD", 9),
+                Add("IO_TYPE_STATUSLIGHT_RGB", 9),
+                ActionTab("OUT_BIN_00"),
+                ActionTab("BACKLIGHT_P_OLD_50"),
+                ActionTab("BACKLIGHT_S_60"),
+            ),
+            (
+                When(
+                    Pcb("==", 12),
+                    (
+                        Add("LIGHT_PERCENT_NO_LCD", 1),
+                        Add("MULTITOUCH", 1),
+                    ),
+                ),
+            ),
+        ),
+    ),
+    12: (
+        Add("IO_TYPE_RGBW", 4),
+        When(PcbIn((10, 11, 14)), (ActionTab("RGBW_00"),)),
+    ),
+    14: (Add("OC_U8_CNT", 8),),
+    15: (
+        Add("LED_U8_CNT", 8),
+        Add("IO_TYPE_OUT_BIN", 8),
+        ActionTab("LED_U8_00"),
+    ),
+    17: (
+        When(
+            Pcb("<", 8),
+            (
+                Add("IO_TYPE_MLED", 16),
+                BrTab("MLED_ANALOG_0C"),
+                ActionTab("MLED_00"),
+            ),
+        ),
+    ),
+    18: (
+        Add("MDIM_CNT", 1),
+        ActionTab("MDIM_00"),
+    ),
+    19: (
+        Add("IO_TYPE_MRT", 1),
+        Add("IO_TYPE_SEND_TIME", 1),
+    ),
+    20: (
+        Add("IO_TYPE_MRT", 4),
+        Add("IO_TYPE_SEND_TIME", 1),
+    ),
+    21: (
+        Add("IO_TYPE_MRT", 8),
+        Add("IO_TYPE_SEND_TIME", 1),
+    ),
+    22: (
+        Add("IO_TYPE_MRT", 16),
+        Add("IO_TYPE_SEND_TIME", 1),
+    ),
+    23: (
+        Add("IO_TYPE_MRT", 32),
+        Add("IO_TYPE_SEND_TIME", 1),
+    ),
+    25: (
+        When(
+            PcbIn((2, 4, 6)),
+            (
+                When(
+                    SoftMod100(1),
+                    (
+                        Add("SATEL_TYPE", 1),
+                        ActionTab("SATEL_70"),
+                    ),
+                    (
+                        When(
+                            SoftMod100(3),
+                            (
+                                Add("RS232_INT_SYS", 1),
+                                ActionTab("RS232_INT_SYS_70"),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        ),
+        When(
+            PcbIn((3, 5, 7)),
+            (
+                When(
+                    SoftMod100(7),
+                    (
+                        Add("MODBUS1_TYPE", 1),
+                        ActionTab("MODBUS_70"),
+                    ),
+                ),
+                When(
+                    SoftMod100(8),
+                    (
+                        Add("JABLOTRON", 1),
+                        ActionTab("JABLOTRON_70"),
+                    ),
+                ),
+            ),
+        ),
+    ),
+    26: (
+        When(
+            Pcb("<", 15),
+            (
+                Add("IO_TYPE_OUT_BIN", 4),
+                Add("OC_U8_CNT", 4),
+            ),
+        ),
+    ),
+    27: (
+        When(
+            Pcb("==", 3),
+            (
+                Add("BUZZER_OLD", 1),
+                Add("BACKLIGHT_RGB_OLD", 15),
+                Add("IO_TYPE_STATUSLIGHT_RGB", 15),
+                ActionTab("OUT_BIN_00"),
+                ActionTab("BACKLIGHT_S_60"),
+            ),
+        ),
+    ),
+    29: (When(Pcb("==", 2), (Add("IN_0_10V_PLUS_10K_CNT", 8),)),),
+    30: (
+        Add("IO_TYPE_IR", 1),
+        ActionTab("IR_70"),
+    ),
+    31: (
+        Add("IO_TYPE_ROLLER", 1),
+        Add("TYPE_CHANGE", 1),
+        BrTab("ROLLER_ANALOG"),
+        BrTab("LAMEL_ANALOG"),
+        ActionTab("MROL_00"),
+    ),
+    32: (
+        When(
+            Pcb("<=", 6),
+            (
+                Add("BUZZER_OLD", 1),
+                Add("BACKLIGHT_RGB_OLD", 6),
+                Add("IO_TYPE_STATUSLIGHT_RGB", 6),
+                ActionTab("OUT_BIN_00"),
+                ActionTab("BACKLIGHT_S_60"),
+            ),
+        ),
+    ),
+    33: (
+        When(
+            Pcb("<=", 4),
+            (
+                Add("BUZZER_OLD", 1),
+                Add("BACKLIGHT_RGB_OLD", 2),
+                Add("IO_TYPE_STATUSLIGHT_RGB", 2),
+                ActionTab("OUT_BIN_00"),
+                ActionTab("BACKLIGHT_P_OLD_50"),
+                ActionTab("BACKLIGHT_S_60"),
+            ),
+            (
+                When(
+                    Pcb("==", 5),
+                    (
+                        Add("LIGHT_PERCENT_NO_LCD", 1),
+                        Add("MULTITOUCH", 1),
+                    ),
+                ),
+            ),
+        ),
+    ),
+    36: (Add("GEST_BR", 1),),
+    37: (
+        Add("ZWAVE_TYPE", 1),
+        ActionTab("ZWAVE_70"),
+    ),
+    38: (
+        Add("MRDN_VOLTAGE", 7),
+        Add("MRDN_BINARY", 9),
+    ),
+    39: (
+        ActionTab("OUT_0_10V_00"),
+        Add("CURVE_CNT", 4),
+        When(
+            Pcb("==", 2),
+            (
+                Remove("IO_TYPE_IN_ANALOG_U8"),
+                Remove("IN_0_10V_CNT"),
+                Add("IN_0_10V_PLUS_10K_CNT", 4),
+            ),
+        ),
+    ),
+    40: (ActionTab("OUT_BIN_00"),),
+    41: (
+        Remove("IO_TYPE_OUT_BIN"),
+        Add("OC_BIN_CNT", 32),
+    ),
+    44: (
+        When(
+            PcbIn((1, 2)),
+            (
+                Add("TEMPERATURE_INTERNAL_CNT", 1),
+                Add("HUMIDITY_PRESSURE", 3),
+                Remove("IO_TYPE_FLAG_BIN"),
+            ),
+            (
+                When(
+                    PcbIn((3, 5)),
+                    (
+                        Add("TEMPERATURE_INTERNAL_CNT", 3),
+                        Add("HUMIDITY_PRESSURE_MIC", 3),
+                        Add("LUX_IAQ_PRESSURE", 3),
+                        Add("CO2", 1),
+                        Add("IO_TYPE_IR", 1),
+                        ActionTab("IR_70"),
+                    ),
+                    (
+                        When(
+                            Pcb("==", 4),
+                            (
+                                Add("TEMPERATURE_INTERNAL_CNT", 1),
+                                Add("HUMIDITY_PRESSURE", 3),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        ),
+    ),
+    49: (Append("RF_REMOTE_BR", 0, ((1, 4), (2, 4), (3, 1))),),
+    51: (
+        When(
+            PcbIn((6, 7)),
+            (
+                Remove("IO_TYPE_IN_BIN"),
+                Remove("IO_TYPE_OUT_BIN"),
+                Remove("IO_LCD_SC_NO_IN_MASK"),
+                Remove("IO_TYPE_IN_BIN_EXT"),
+                Remove("IO_TYPE_OUT_BIN_EXT"),
+                Remove("IO_TYPE_SCREN_CNT"),
+                Remove("IO_TYPE_BUZZER"),
+                Append("IO_LCD_SC_MASK_IN_MASK", 1, ((1, 10), (2, 6))),
+                Add("BUZZER_OLD", 1),
+                Add("BACKLIGHT_RGB_OLD", 6),
+            ),
+            (
+                When(
+                    Pcb("==", 8),
+                    (
+                        Add("IO_TYPE_KEY_LOCK", 1),
+                        Add("MULTITOUCH", 1),
+                        Add("IO_TYPE_BACKLIGHT_RGBW", 6),
+                        Add("IO_TYPE_STATUSLIGHT_RGB", 6),
+                        Add("LIGHT_PERCENT", 1),
+                        Add("TEXT_STATIC", 1),
+                        Add("LCD_SET_SC_NO", 1),
+                        Add("LCD_SET_MULTIZONE", 1),
+                        Add("LIGHT_PERCENT", 1),
+                        Rekey("IO_TYPE_IN_BIN_EXT", "ICON_BIN_IN_CNT"),
+                    ),
+                ),
+            ),
+        ),
+    ),
+    54: (Add("TEMPERATURE_CNT", 3),),
+    56: (
+        Add("MP3", 1),
+        ActionTab("MP3_50"),
+    ),
+    61: (Add("IO_TYPE_SEND_TIME", 1),),
+    64: (
+        When(
+            Pcb("==", 7),
+            (
+                Remove("IO_TYPE_IN_BIN"),
+                Remove("IO_TYPE_OUT_BIN"),
+                Remove("IO_LCD_SC_NO_IN_MASK"),
+                Remove("IO_TYPE_IN_BIN_EXT"),
+                Remove("IO_TYPE_OUT_BIN_EXT"),
+                Remove("IO_TYPE_SCREN_CNT"),
+                Remove("IO_TYPE_BUZZER"),
+                Append("IO_LCD_SC_MASK_IN_MASK", 1, ((1, 2), (2, 6))),
+                Add("BUZZER_OLD", 1),
+                Add("BACKLIGHT_RGB_OLD", 6),
+            ),
+        ),
+    ),
+    66: (Add("MALARM", 1),),
+    67: (
+        Add("IO_TYPE_LORA", 1),
+        ActionTab("LORA_10"),
+    ),
+    68: (
+        When(
+            Pcb("==", 1),
+            (
+                Add("IO_TYPE_KEY_LOCK", 1),
+                Add("IO_TYPE_BACKLIGHT_RGBW", 18),
+                Add("IO_TYPE_STATUSLIGHT_RGB", 18),
+                Add("IO_TYPE_LCD_LIC_MASK", 63),
+                Add("TEXT_STATIC", 1),
+                Add("ICON_BIN_IN_CNT", 48),
+                Add("LCD_SET_SC_NO", 1),
+                Add("LCD_SET_MULTIZONE", 1),
+                Add("LIGHT_PERCENT", 1),
+                Add("CON_KEY_PIN_TYPE", 1),
+                Add("MULTITOUCH", 1),
+            ),
+        ),
+    ),
+    69: (
+        Add("IO_TYPE_OUT_BIN", 2),
+        ActionTab("MDIM_00"),
+    ),
+    70: (Add("LIGHT", 1),),
+    73: (
+        Remove("IO_TYPE_OUT_BIN"),
+        Remove("IO_TYPE_IN_BIN"),
+        Add("IO_TYPE_BUZZER", 1),
+        Add("IO_TYPE_BACKLIGHT_RGBW", 18),
+        Add("IO_TYPE_STATUSLIGHT_RGB", 18),
+        Add("CON_KEY_PIN_TYPE", 1),
+        Add("CON_KEY_CARD_TYPE", 1),
+        Add("MULTITOUCH", 1),
+        ActionTab("BACKLIGHT_P_50"),
+        ActionTab("BACKLIGHT_S_60"),
+        ActionTab("BUZZER_70"),
+        Append("R14_BIN_IN_OUT", 0, ((1, 18), (2, 2))),
+        ActionTab("R14_OUT_BIN_101"),
+    ),
+}
+
+# Steps by typ that run after the in/out entry and the expansions.
+RENAMES: Mapping[int, tuple[Step, ...]] = {
+    5: (Rekey("IO_VIRTUAL_IN_OUT_BIN", "IN_OUT_BIN_STATE"),),
+    15: (Rekey("IO_VIRTUAL_IN_OUT_BIN", "IN_OUT_BIN_STATE"),),
+    17: (Rekey("IO_VIRTUAL_IN_OUT_BIN", "IN_OUT_BIN_STATE"),),
+    38: (Remove("IO_VIRTUAL_IN_OUT_BIN"),),
+    69: (Rekey("IO_VIRTUAL_IN_OUT_BIN", "IN_OUT_BIN_STATE"),),
+}
+
+
+def legacy_steps(typ: int) -> tuple[Step, ...]:
+    """The steps a module below protocol 24 runs before its in/out entry."""
+    return (*PREAMBLE, *CASES.get(typ, ()))
+
+
+def legacy_members() -> Iterator[Member]:
+    """Every member name of the preamble, the cases and the renames."""
+    yield from step_members(PREAMBLE)
+    for steps in (*CASES.values(), *RENAMES.values()):
+        yield from step_members(steps)
