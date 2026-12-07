@@ -7,19 +7,55 @@ functions.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
+from dataclasses import dataclass
 
+from ..errors import AmpioError
 from ._catalogue import Catalogue
 from ._legacy import SupportedFunction
 
 # The mac group of every module in the device list.
 CAN_GROUP = 0
 
+_DECIMAL = "(0|[1-9][0-9]*)"
+_LEAF_KEY = re.compile(
+    rf"leaf_{_DECIMAL}_(0|[1-9a-f][0-9a-f]*)_{_DECIMAL}_{_DECIMAL}_{_DECIMAL}"
+)
+
+
+class LeafKeyError(AmpioError, ValueError):
+    """Raised when a string is not a leaf key."""
+
+
+@dataclass(frozen=True, slots=True)
+class LeafAddress:
+    """The fields of a leaf key."""
+
+    group: int  # the mac group
+    mac: int
+    sf_id: int
+    sub_sf_id: int
+    io: int  # counted from 0
+
 
 def leaf_key(group: int, mac: int, sf_id: int, sub_sf_id: int, io: int) -> str:
     """The key of a leaf: the mac group, the mac in lower-case hex without
     padding, then the function, the sub-function and the io counted from 0."""
     return f"leaf_{group}_{mac:x}_{sf_id}_{sub_sf_id}_{io}"
+
+
+def parse_leaf_key(key: str) -> LeafAddress:
+    """The fields of ``key``, the inverse of :func:`leaf_key`.
+
+    Raises :class:`LeafKeyError` for any string that :func:`leaf_key` does
+    not give for non-negative fields.
+    """
+    match = _LEAF_KEY.fullmatch(key)
+    if match is None:
+        raise LeafKeyError(f"{key!r} is not a leaf key")
+    group, mac, sf_id, sub_sf_id, io = match.groups()
+    return LeafAddress(int(group), int(mac, 16), int(sf_id), int(sub_sf_id), int(io))
 
 
 def leaf_tree(

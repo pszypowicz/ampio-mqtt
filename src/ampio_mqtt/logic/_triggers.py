@@ -45,6 +45,11 @@ class Layout:
     start_byte: int | None
     via: Via
 
+    @property
+    def end(self) -> int:
+        """The first io past the layout: ``io_offset + io_count``."""
+        return self.io_offset + self.io_count
+
 
 @dataclass(frozen=True, slots=True)
 class Predicate:
@@ -57,13 +62,20 @@ class Predicate:
     unit: str | None
     via: Via
     in_tree: bool  # the leaf is in the source module's leaf tree
+    byte: int | None = None  # the byte the state reads; None for a block
+    # the io's first bit in that byte; None for a value or a block
+    bit: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class RawPredicate:
     """A term that tests no single leaf state: the term's bytes, masked by
-    ``mask``, compare to ``value`` by ``op``. ``leaves`` are the leaves the
-    mask covers, low bit first."""
+    ``mask``, compare to ``value`` by ``op``.
+
+    On a one-bit or two-bit layout, ``leaves`` are the leaves of the ios the
+    mask covers, low bit first, and none for a mask of 0. On a whole value or
+    a field, ``leaves`` is that value's one leaf.
+    """
 
     term: int
     leaves: tuple[str, ...]
@@ -96,24 +108,36 @@ class BroadcastTrigger:
 
     source: int  # the 29-bit source address, a user mac
     known_source: bool  # a device entry has the source as its user mac
+    # the mac group of the source's leaves: KNX_GROUP for a typeVal record
+    # from a source with the KNX bits, else CAN_GROUP
+    group: int
     states: tuple[State, ...]
 
 
 @dataclass(frozen=True, slots=True)
 class EventTrigger:
-    """The event an event trigger hears."""
+    """The event an event trigger hears, or why it hears no single one.
 
-    number: int | None  # the first term's value; None without a term
+    The number is the value of the record's one term, read as unsigned
+    16-bit, when that term tests equal on the whole of bytes 2 and 3.
+    """
+
+    number: int | None  # None for any other record
+    reason: str | None  # why there is no number; None with a number
 
 
 @dataclass(frozen=True, slots=True)
 class LinkMember:
-    """One link index of a record and the single-bit leaf its entry names."""
+    """One link index of a record, the coordinates its entry gives, and the
+    single-bit leaf the entry names."""
 
     index: int
     negated: bool
     source: int  # the entry's 29-bit address, a user mac
     known_source: bool
+    broadcast_type: int
+    byte: int  # the entry's byte number, as stored
+    bit: int  # the entry's bit, as stored
     state: Predicate | Unresolved
 
 
@@ -143,6 +167,12 @@ WIDTH_MISMATCH = "the term width does not match the value"
 NO_FIELD = "no field of the layout at this byte and mask"
 NO_SCREEN = "the screen-number term tests no single screen"
 NO_SUB_FUNCTION = "the layout's sub-function has no resolver"
+# The reason for a state that names a leaf the source module's tree lacks. A
+# state carries that fact as ``in_tree``, and a consumer that reports such a
+# state as unresolved gives this reason.
+NOT_IN_TREE = "the leaf is not in the source module's tree"
+# The event reason.
+NOT_EVENT_TERM = "the event term is not a single equal on the number"
 
 
 def refused_source(refusal: str) -> str:
@@ -159,8 +189,8 @@ _EQUAL = 0
 _NOT_EQUAL = 3
 _ANY = 4
 _ORDERED = (1, 2, 5, 6)  # less, greater, greaterEqual, lessEqual
-# The broadcast functions whose 2-byte terms are signed.
-_SIGNED_FUNCTIONS = (4, 5)
+_TYPE_VALUE_FUNCTION = 6
+_INT32_FUNCTION = 7
 _FIRST_DATA_BYTE = 2
 _LAST_DATA_BYTE = 7
 _ENTRY_SIZE = 6
@@ -168,6 +198,11 @@ _ENTRY_SIZE = 6
 # A leaf (sub-function, io) from a byte number and the io's place in that
 # byte, or None outside the layout.
 type _Place = Callable[[int, int], tuple[int, int] | None]
+
+# A typeVal record whose source address has these bits comes from a KNX
+# device, and its leaves are in the KNX mac group.
+_KNX_BITS = 0x11010000
+KNX_GROUP = 5
 
 
 def lookup(
@@ -220,8 +255,21 @@ def lookup(
     return NO_LAYOUT
 
 
-def _halves(low: int, high: int) -> _Place:
-    """One bit per io: sub-function ``low`` in bytes 2-4, ``high`` in bytes 5-7."""
+def _bounded(place: _Place, layout: Layout) -> _Place:
+    """``place``, with every io at or past the layout's end outside the layout."""
+
+    def bounded(byte: int, position: int) -> tuple[int, int] | None:
+        spot = place(byte, position)
+        if spot is None or spot[1] >= layout.end:
+            return None
+        return spot
+
+    return bounded
+
+
+def _halves(low: int, high: int, layout: Layout) -> _Place:
+    """One bit per io: sub-function ``low`` in bytes 2-4 and ``high`` in bytes
+    5-7, each counted from io 0 and bounded by the layout's end."""
 
     def place(byte: int, bit: int) -> tuple[int, int] | None:
         if 2 <= byte <= 4:
@@ -230,30 +278,33 @@ def _halves(low: int, high: int) -> _Place:
             return high, (byte - 5) * 8 + bit
         return None
 
-    return place
+    return _bounded(place, layout)
 
 
-def _in_out_place(names: Names) -> _Place:
+def _in_out_place(names: Names, layout: Layout) -> _Place:
     """Inputs in bytes 2-4 and outputs in bytes 5-7."""
-    return _halves(names.sub_function(INPUTS), names.sub_function(OUTPUTS))
+    return _halves(names.sub_function(INPUTS), names.sub_function(OUTPUTS), layout)
 
 
 def _bin_place(layout: Layout) -> _Place:
-    """One bit per io from the layout's start byte, after its io offset.
-
-    An io at or past the layout's io count is outside the layout.
-    """
+    """One bit per io from the layout's start byte, after its io offset, up to
+    the layout's end."""
     start = _FIRST_DATA_BYTE if layout.start_byte is None else layout.start_byte
-    end = layout.io_offset + layout.io_count
 
     def place(byte: int, bit: int) -> tuple[int, int] | None:
         if start <= byte <= _LAST_DATA_BYTE:
-            io = layout.io_offset + (byte - start) * 8 + bit
-            if io < end:
-                return layout.sub_sf_id, io
+            return layout.sub_sf_id, layout.io_offset + (byte - start) * 8 + bit
         return None
 
-    return place
+    return _bounded(place, layout)
+
+
+def _source_group(record: ConditionRecord, source: int) -> int:
+    """The mac group of the leaves a broadcast record from ``source`` names."""
+    knx = source & _KNX_BITS == _KNX_BITS
+    if record.function == _TYPE_VALUE_FUNCTION and knx:
+        return KNX_GROUP
+    return CAN_GROUP
 
 
 @dataclass(frozen=True, slots=True)
@@ -262,6 +313,7 @@ class _Scope:
 
     record: ConditionRecord
     source: int
+    group: int  # the mac group of every leaf the record names
     layout: Layout
     sf_id: int  # the function that picked the resolver
     tree: frozenset[str]
@@ -273,8 +325,8 @@ class _Scope:
         """Whether the record's terms are 2 bytes wide."""
         return self.record.function >= 2
 
-    def key(self, sub_sf_id: int, io: int, group: int = CAN_GROUP) -> str:
-        return leaf_key(group, self.source, self.sf_id, sub_sf_id, io)
+    def key(self, sub_sf_id: int, io: int) -> str:
+        return leaf_key(self.group, self.source, self.sf_id, sub_sf_id, io)
 
     def predicate(
         self,
@@ -285,11 +337,20 @@ class _Scope:
         value: float,
         unit: str | None,
         *,
-        group: int = CAN_GROUP,
+        byte: int | None,
+        bit: int | None = None,
     ) -> Predicate:
-        leaf = self.key(sub_sf_id, io, group)
+        leaf = self.key(sub_sf_id, io)
         return Predicate(
-            term, leaf, op, value, unit, self.layout.via, leaf in self.tree
+            term,
+            leaf,
+            op,
+            value,
+            unit,
+            self.layout.via,
+            leaf in self.tree,
+            byte,
+            bit,
         )
 
     def raw(self, index: int, spots: list[tuple[int, int]], term: Term) -> RawPredicate:
@@ -339,12 +400,15 @@ def _per_term(read: _ReadTerm) -> _Resolve:
     return resolve
 
 
-def _exact(scope: _Scope, term: Term, width: int) -> bool:
-    """Whether a term splits into one state per io without losing meaning:
-    AND with equal or OR with notEqual, and no value bit outside the mask."""
+def _exact(scope: _Scope, term: Term, width: int, ios: int) -> bool:
+    """Whether a term on ``ios`` ios splits into one state per io without
+    losing meaning: no value bit outside the mask, and equal or notEqual on one
+    io, or AND with equal or OR with notEqual on several."""
     pattern = term.value & ((1 << width) - 1)
     if pattern & ~term.mask:
         return False
+    if ios == 1:
+        return term.operator in (_EQUAL, _NOT_EQUAL)
     combine = scope.record.combine
     return (combine == "and" and term.operator == _EQUAL) or (
         combine == "or" and term.operator == _NOT_EQUAL
@@ -357,10 +421,10 @@ def _split(
     """The states of a term on ``size`` bits per io, 1 or 2.
 
     ``place`` maps a byte number and the io's place in that byte to a leaf.
-    An exact term whose mask covers whole ios gives one state per io: a
-    one-bit io equals 0 or 1, and a two-bit io keeps the operator. Any other
-    term, a mask that covers no io included, gives one raw predicate over the
-    leaves its mask covers.
+    An exact term whose mask covers whole ios gives one state per io, with the
+    io's byte and first bit: a one-bit io equals 0 or 1, and a two-bit io keeps
+    the operator. Any other term, a mask that covers no io included, gives one
+    raw predicate over the leaves its mask covers.
     """
     width = 16 if scope.wide else 8
     full = (1 << size) - 1
@@ -373,18 +437,20 @@ def _split(
     ]
     spots = [place(byte, position) for byte, position in places]
     whole = all(term.mask >> (size * field) & full == full for field in fields)
-    if fields and whole and _exact(scope, term, width):
+    if fields and whole and _exact(scope, term, width, len(fields)):
         states: list[State] = []
         for field, (byte, position), spot in zip(fields, places, spots, strict=True):
+            bit = position * size
             if spot is None:
-                bit = position * size
                 states.append(scope.unresolved(index, BIT_OUTSIDE, byte, bit))
                 continue
             value = term.value >> (size * field) & full
             op = OPERATOR_NAMES[term.operator]
             if size == 1 and term.operator == _NOT_EQUAL:
                 op, value = "equal", 1 - value
-            states.append(scope.predicate(index, *spot, op, value, None))
+            states.append(
+                scope.predicate(index, *spot, op, value, None, byte=byte, bit=bit)
+            )
         return states
     placed = [spot for spot in spots if spot is not None]
     if len(placed) < len(spots):
@@ -393,7 +459,7 @@ def _split(
 
 
 def _in_out_term(scope: _Scope, index: int, term: Term) -> list[State]:
-    return _split(scope, index, term, _in_out_place(scope.names))
+    return _split(scope, index, term, _in_out_place(scope.names, scope.layout))
 
 
 def _bin_term(scope: _Scope, index: int, term: Term) -> list[State]:
@@ -408,8 +474,8 @@ _MASK_INPUT: Member = ("sub_function_screen_mask", "BinInput")
 def _screen_mask_term(scope: _Scope, index: int, term: Term) -> list[State]:
     """Inputs in bytes 2-4 and screens in bytes 5-7, one bit each."""
     names = scope.names
-    place = _halves(names.sub_function(_MASK_INPUT), names.sub_function(_MASK_SCREEN))
-    return _split(scope, index, term, place)
+    inputs, screens = (names.sub_function(m) for m in (_MASK_INPUT, _MASK_SCREEN))
+    return _split(scope, index, term, _halves(inputs, screens, scope.layout))
 
 
 _CELSIUS = "\u00b0C"
@@ -489,27 +555,32 @@ def _value(
 ) -> State:
     """The state of a term on one whole value, one byte or two when wide.
 
-    Operator any, or a mask over the whole value, gives a leaf state with the
-    converted value. Any other mask keeps the raw comparison. The term is
-    signed by its function and the value by ``signed``. Equal and notEqual
-    read the term's bits in the value's signedness. An ordered operator
-    across the two signednesses keeps the raw comparison.
+    An io at or past the layout's end reads unresolved. Operator any gives a
+    leaf state with the converted value. So does a mask over the whole value
+    with equal or notEqual, which read the term's bits in the value's
+    signedness, or with an ordered operator when the term and the value share
+    a signedness. The term is signed by its function and the value by
+    ``signed``. Any other term keeps the raw comparison.
     """
+    byte = term.byte_number
+    if io >= scope.layout.end:
+        return scope.unresolved(index, NO_VALUE, byte)
     if scope.wide != wide:
-        return scope.unresolved(index, WIDTH_MISMATCH, term.byte_number)
-    if term.operator == _ANY or term.mask == (0xFFFF if wide else 0xFF):
+        return scope.unresolved(index, WIDTH_MISMATCH, byte)
+    operator = term.operator
+    if operator == _ANY:
         raw = term.value
-        if term.operator in (_EQUAL, _NOT_EQUAL):
-            raw = _reinterpret(raw, 16 if wide else 8, signed)
-        elif (
-            term.operator in _ORDERED
-            and (scope.record.function in _SIGNED_FUNCTIONS) != signed
-        ):
-            return scope.raw(index, [(sub_sf_id, io)], term)
-        op = OPERATOR_NAMES[term.operator]
-        unit = _unit(scope, sub_sf_id, io)
-        return scope.predicate(index, sub_sf_id, io, op, convert(raw), unit)
-    return scope.raw(index, [(sub_sf_id, io)], term)
+    elif term.mask != (0xFFFF if wide else 0xFF):
+        return scope.raw(index, [(sub_sf_id, io)], term)
+    elif operator in (_EQUAL, _NOT_EQUAL):
+        raw = _reinterpret(term.value, 16 if wide else 8, signed)
+    elif operator in _ORDERED and scope.record.signed_terms == signed:
+        raw = term.value
+    else:
+        return scope.raw(index, [(sub_sf_id, io)], term)
+    op = OPERATOR_NAMES[operator]
+    unit = _unit(scope, sub_sf_id, io)
+    return scope.predicate(index, sub_sf_id, io, op, convert(raw), unit, byte=byte)
 
 
 def _byte_term(scope: _Scope, index: int, term: Term) -> list[State]:
@@ -547,39 +618,29 @@ def _word(convert: _Convert, *, signed: bool = False) -> _ReadTerm:
     return read
 
 
-def _block_state(
-    scope: _Scope, number: int, operator: int, value: int, group: int = CAN_GROUP
-) -> State:
+def _block_state(scope: _Scope, number: int, operator: int, value: int) -> State:
     """The one state of a block: its number counts from the layout's io offset,
     and its value has no scale."""
     layout = scope.layout
     io = layout.io_offset + number
     op = OPERATOR_NAMES[operator]
     unit = _unit(scope, layout.sub_sf_id, io)
-    return scope.predicate(None, layout.sub_sf_id, io, op, value, unit, group=group)
-
-
-# A typeVal source whose address has these bits is a KNX device, and its
-# leaves are in the KNX mac group.
-_KNX_BITS = 0x11010000
-KNX_GROUP = 5
+    return scope.predicate(None, layout.sub_sf_id, io, op, value, unit, byte=None)
 
 
 def _type_value(scope: _Scope) -> list[State]:
     record = scope.record
-    if record.function != 6:
+    if record.function != _TYPE_VALUE_FUNCTION:
         return [scope.unresolved(None, FUNCTION_MISMATCH)]
     block = record.type_value
     if block is None:
         return [scope.unresolved(None, SHORT_BLOCK)]
-    knx = scope.source & _KNX_BITS == _KNX_BITS
-    group = KNX_GROUP if knx else CAN_GROUP
-    return [_block_state(scope, block.data_number, block.operator, block.value, group)]
+    return [_block_state(scope, block.data_number, block.operator, block.value)]
 
 
 def _int32(scope: _Scope) -> list[State]:
     record = scope.record
-    if record.function != 7:
+    if record.function != _INT32_FUNCTION:
         return [scope.unresolved(None, FUNCTION_MISMATCH)]
     block = record.int32_value
     if block is None:
@@ -613,15 +674,19 @@ def _field(
 ) -> list[State]:
     """The state of a term on a field that a byte number and a mask name.
 
+    The field is at the layout's io offset, and an empty layout holds none.
     The value converts only where that keeps the comparison: operator equal
     or notEqual, and no value bit outside the field's mask. It then shifts
     down to the field. Any other term keeps the raw comparison.
     """
-    found = fields.get((term.byte_number, term.mask))
+    byte = term.byte_number
+    found = fields.get((byte, term.mask))
     if found is None:
-        return [scope.unresolved(index, NO_FIELD, term.byte_number)]
+        return [scope.unresolved(index, NO_FIELD, byte)]
     member, convert = found
     sub_sf_id, io = scope.names.sub_function(member), scope.layout.io_offset
+    if io >= scope.layout.end:
+        return [scope.unresolved(index, NO_VALUE, byte)]
     pattern = term.value & (0xFFFF if scope.wide else 0xFF)
     if term.operator not in (_EQUAL, _NOT_EQUAL) or pattern & ~term.mask:
         return [scope.raw(index, [(sub_sf_id, io)], term)]
@@ -629,7 +694,8 @@ def _field(
     field = pattern >> shift
     op = OPERATOR_NAMES[term.operator]
     unit = _unit(scope, sub_sf_id, io)
-    return [scope.predicate(index, sub_sf_id, io, op, convert(field), unit)]
+    value = convert(field)
+    return [scope.predicate(index, sub_sf_id, io, op, value, unit, byte=byte)]
 
 
 # Diagnostics: the supply voltage in byte 2, the temperature in byte 3.
@@ -704,7 +770,7 @@ def _pairs_term(scope: _Scope, index: int, term: Term) -> list[State]:
             return layout.sub_sf_id, layout.io_offset + (byte - 2) * 4 + field
         return None
 
-    return _split(scope, index, term, place, 2)
+    return _split(scope, index, term, _bounded(place, layout), 2)
 
 
 _ROLLER_BYTES = _per_term(_byte_term)
@@ -732,26 +798,29 @@ _SCREEN_INPUT: Member = ("sub_function_screen", "BinInput")
 
 def _screen_number_term(scope: _Scope, index: int, term: Term) -> list[State]:
     """Byte 2 holds the active screen's number, which names a screen leaf.
-    Bytes 4-7 hold one bit per input."""
-    names = scope.names
+    Bytes 4-7 hold one bit per input. Both count from the layout's io offset
+    up to its end."""
+    names, layout = scope.names, scope.layout
     if term.byte_number == 2:
+        io = layout.io_offset + term.value
         if (
             term.mask != 0xFF
             or term.operator not in (_EQUAL, _NOT_EQUAL)
             or term.value & ~term.mask
+            or io >= layout.end
         ):
             return [scope.unresolved(index, NO_SCREEN, 2)]
         active = int(term.operator == _EQUAL)
         screen = names.sub_function(_SCREEN)
-        return [scope.predicate(index, screen, term.value, "equal", active, None)]
+        return [scope.predicate(index, screen, io, "equal", active, None, byte=2)]
     inputs = names.sub_function(_SCREEN_INPUT)
 
     def place(byte: int, bit: int) -> tuple[int, int] | None:
         if 4 <= byte <= _LAST_DATA_BYTE:
-            return inputs, (byte - 4) * 8 + bit
+            return inputs, layout.io_offset + (byte - 4) * 8 + bit
         return None
 
-    return _split(scope, index, term, place)
+    return _split(scope, index, term, _bounded(place, layout))
 
 
 _REMOTE_SHORT: Member = ("sub_function_remote", "Short")
@@ -762,10 +831,10 @@ _REMOTE_NUMBER_TERM = _by_byte({4: (_REMOTE_NUMBER, _same)}, wide=False)
 
 def _remote_term(scope: _Scope, index: int, term: Term) -> list[State]:
     """Byte 2 holds the short presses and byte 3 the long ones, one bit per
-    button. Byte 4 holds the remote's number."""
+    button from the layout's io offset. Byte 4 holds the remote's number."""
     if term.byte_number == 4:
         return _REMOTE_NUMBER_TERM(scope, index, term)
-    names = scope.names
+    names, layout = scope.names, scope.layout
     buttons = {
         2: names.sub_function(_REMOTE_SHORT),
         3: names.sub_function(_REMOTE_LONG),
@@ -773,9 +842,9 @@ def _remote_term(scope: _Scope, index: int, term: Term) -> list[State]:
 
     def place(byte: int, bit: int) -> tuple[int, int] | None:
         sub_sf_id = buttons.get(byte)
-        return None if sub_sf_id is None else (sub_sf_id, bit)
+        return None if sub_sf_id is None else (sub_sf_id, layout.io_offset + bit)
 
-    return _split(scope, index, term, place)
+    return _split(scope, index, term, _bounded(place, layout))
 
 
 _WW_POWER: Member = ("sub_function_warm_white", "WwPower")
@@ -870,6 +939,24 @@ def trigger_members() -> Iterator[Member]:
     yield from (_WW_POWER, _WW_COLDNESS)
 
 
+def _event(record: ConditionRecord) -> EventTrigger:
+    """The event a record with an event head hears.
+
+    Only one term that tests equal on the whole of bytes 2 and 3 names a
+    number, its value read as unsigned 16-bit.
+    """
+    terms = record.terms
+    if len(terms) == 1:
+        (term,) = terms
+        if (
+            term.byte_number == _FIRST_DATA_BYTE
+            and term.mask == 0xFFFF
+            and term.operator == _EQUAL
+        ):
+            return EventTrigger(term.value & 0xFFFF, None)
+    return EventTrigger(None, NOT_EVENT_TERM)
+
+
 class TriggerResolver:
     """Resolves the triggers and link members of one device list's records.
 
@@ -888,15 +975,15 @@ class TriggerResolver:
         """The leaf states a record's trigger tests, or the event it hears."""
         source = record.address
         if source is None:
-            terms = record.terms
-            return EventTrigger(terms[0].value if terms else None)
+            return _event(record)
         module = self._maps.source(source)
+        group = _source_group(record, source)
         found = lookup(record.broadcast_type, module, self._catalogue)
         if isinstance(found, str):
             states: list[State] = [Unresolved(None, found, record.broadcast_type)]
         else:
-            states = self._resolve(record, source, module, found)
-        return BroadcastTrigger(source, module is not None, tuple(states))
+            states = self._resolve(record, source, group, module, found)
+        return BroadcastTrigger(source, module is not None, group, tuple(states))
 
     def links(
         self, record: ConditionRecord, table: LinkTable | None
@@ -921,6 +1008,9 @@ class TriggerResolver:
                     entry.negated,
                     entry.address,
                     module is not None,
+                    entry.broadcast_type,
+                    entry.byte_number,
+                    entry.bit,
                     self._link_state(entry, module),
                 )
             )
@@ -930,6 +1020,7 @@ class TriggerResolver:
         self,
         record: ConditionRecord,
         source: int,
+        group: int,
         module: ModuleMap | None,
         layout: Layout,
     ) -> list[State]:
@@ -938,7 +1029,7 @@ class TriggerResolver:
 
         sf_id = layout.sf_id
         if layout.data_type == "TypeVal":
-            if record.function != 6:
+            if record.function != _TYPE_VALUE_FUNCTION:
                 return unresolved(FUNCTION_MISMATCH)
             block = record.type_value
             if block is None:
@@ -957,9 +1048,10 @@ class TriggerResolver:
         scope = _Scope(
             record,
             source,
+            group,
             layout,
             sf_id,
-            self._tree(module),
+            self._tree(module, source),
             self._names,
             self._catalogue,
         )
@@ -975,7 +1067,7 @@ class TriggerResolver:
         if isinstance(found, str):
             return Unresolved(None, found, broadcast_type, byte, bit)
         if found.data_type == "binInOut":
-            place = _in_out_place(self._names)
+            place = _in_out_place(self._names, found)
         elif found.data_type == "bin":
             place = _bin_place(found)
         else:
@@ -984,16 +1076,17 @@ class TriggerResolver:
         if spot is None:
             return Unresolved(None, BIT_OUTSIDE, broadcast_type, byte, bit, found.via)
         leaf = leaf_key(CAN_GROUP, entry.address, found.sf_id, *spot)
-        return Predicate(
-            None, leaf, "equal", 1, None, found.via, leaf in self._tree(module)
-        )
+        in_tree = leaf in self._tree(module, entry.address)
+        return Predicate(None, leaf, "equal", 1, None, found.via, in_tree, byte, bit)
 
-    def _tree(self, module: ModuleMap | None) -> frozenset[str]:
-        """The leaf tree of a source module, empty for none or a refused one."""
-        if module is None or module.user_mac is None:
+    def _tree(self, module: ModuleMap | None, source: int) -> frozenset[str]:
+        """The leaf tree of ``module``, the source module at ``source``, and
+        empty for none. A refused module lists no supported functions, so its
+        tree is empty."""
+        if module is None:
             return frozenset()
         tree = self._trees.get(module.index)
         if tree is None:
-            tree = leaf_tree(module.user_mac, module.supported, self._catalogue)
+            tree = leaf_tree(source, module.supported, self._catalogue)
             self._trees[module.index] = tree
         return tree

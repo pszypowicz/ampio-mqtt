@@ -23,6 +23,7 @@ import base64
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from enum import StrEnum
+from typing import Literal
 
 _ENTRY_SIZE = 6
 
@@ -228,6 +229,7 @@ OPERATOR_NAMES: Mapping[int, str] = {
 }
 
 _OR_FUNCTIONS = (1, 3, 5)
+_SIGNED_FUNCTIONS = (4, 5)
 
 _FLAG_EXTRA = 8
 _FLAG_ID_OR_LINKS = 4
@@ -348,10 +350,15 @@ class ConditionRecord:
         return self.flags >> 4
 
     @property
-    def combine(self) -> str:
+    def combine(self) -> Literal["and", "or"]:
         """How the term predicates join: ``"or"`` for broadcast functions 1, 3
         and 5, ``"and"`` for every other function."""
         return "or" if self.function in _OR_FUNCTIONS else "and"
+
+    @property
+    def signed_terms(self) -> bool:
+        """True for broadcast functions 4 and 5, whose 2-byte terms are signed."""
+        return self.function in _SIGNED_FUNCTIONS
 
     @property
     def disabled(self) -> bool:
@@ -406,7 +413,7 @@ class ConditionRecord:
         data = self.data
         if len(data) % size:
             return ()
-        signed = self.function in (4, 5)
+        signed = self.signed_terms
         terms: list[Term] = []
         for offset in range(0, len(data), size):
             header = data[offset]

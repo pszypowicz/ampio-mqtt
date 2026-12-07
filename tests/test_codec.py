@@ -763,6 +763,12 @@ def test_combine_follows_the_broadcast_function(function: int, combine: str) -> 
     assert record.combine == combine
 
 
+@pytest.mark.parametrize("function", [0, 1, 2, 3, 4, 5, 6, 7, 8, 255])
+def test_only_functions_4_and_5_have_signed_terms(function: int) -> None:
+    record = replace(decode_record(V1), function=function, data=b"")
+    assert record.signed_terms == (function in (4, 5))
+
+
 _SNAPSHOT = os.environ.get("AMPIO_TEST_SNAPSHOT")
 
 

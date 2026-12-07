@@ -1,4 +1,8 @@
-"""Catalogues stored on disk, one per bundle sha256 and extractor version."""
+"""Catalogues stored on disk, one file per bundle sha256.
+
+A file that another extractor version wrote reads as a miss, and the
+catalogue that the current extractor stores for that bundle overwrites it.
+"""
 
 from __future__ import annotations
 

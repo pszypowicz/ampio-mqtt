@@ -71,9 +71,10 @@ _FUNCTIONS = _Section("the function table", '"0_version":{uuid:"0_version"')
 
 # The members that find each sub-function enum: every enum that has all of
 # them, or exactly them for an exact anchor. Every enum found must hold the
-# same members and values. The alarm and the Satel enums have one member
-# list, so their anchors find both. The screen enum holds every member of the
-# screen-mask enum, so the screen-mask anchor is exact.
+# same members and values, so two names with one anchor, as the alarm and the
+# Satel names have, read the same members. The screen-mask anchor is exact,
+# so an enum that holds Screen, BinInput and more is never read as the
+# screen-mask enum.
 _SUB_FUNCTION_ANCHORS: Mapping[str, tuple[str, ...]] = {
     "sub_function_in_out": ("in", "out"),
     "sub_function_lcd_type": ("LcdType", "Multizone"),

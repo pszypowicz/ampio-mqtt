@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from ampio_mqtt import AmpioError
 from ampio_mqtt.logic import (
     EXTRACTOR,
     BroadcastLayout,
@@ -35,7 +36,13 @@ from ampio_mqtt.logic._codec import (
     decode_record,
     split_container,
 )
-from ampio_mqtt.logic._leaves import leaf_key, leaf_tree
+from ampio_mqtt.logic._leaves import (
+    LeafAddress,
+    LeafKeyError,
+    leaf_key,
+    leaf_tree,
+    parse_leaf_key,
+)
 from ampio_mqtt.logic._legacy import SupportedFunction
 from ampio_mqtt.logic._modulemap import (
     ModuleLayout,
@@ -46,6 +53,7 @@ from ampio_mqtt.logic._modulemap import (
 from ampio_mqtt.logic._triggers import (
     BIT_OUTSIDE,
     FUNCTION_MISMATCH,
+    KNX_GROUP,
     MASK_OUTSIDE,
     NO_FIELD,
     NO_FUNCTION,
@@ -55,6 +63,8 @@ from ampio_mqtt.logic._triggers import (
     NO_SUB_FUNCTION,
     NO_TRIGGER_TYPE,
     NO_VALUE,
+    NOT_EVENT_TERM,
+    NOT_IN_TREE,
     NOT_ONE_BIT,
     NOT_WHOLE_TERMS,
     PROTOCOL_25,
@@ -225,6 +235,50 @@ def test_a_leaf_key_is_the_group_and_the_mac_in_short_hex_then_decimal_ids() -> 
     assert leaf_key(5, 0x11010203, 77, 0, 4) == "leaf_5_11010203_77_0_4"
 
 
+@pytest.mark.parametrize(
+    "address",
+    [
+        LeafAddress(0, 0x1A2B, 257, 2, 0),
+        LeafAddress(5, 0x11010203, 77, 0, 4),
+        LeafAddress(0, 0, 0, 0, 0),
+        LeafAddress(12, 0xABCDEF, 1100, 10, 300),
+    ],
+)
+def test_a_leaf_key_parses_back_to_its_fields(address: LeafAddress) -> None:
+    text = leaf_key(
+        address.group, address.mac, address.sf_id, address.sub_sf_id, address.io
+    )
+    assert parse_leaf_key(text) == address
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "0_1a2b_257_2_0",
+        "leaf_0_1a2b_257_2",
+        "leaf_0_1a2b_257_2_0_1",
+        "leaf_0__257_2_0",
+        "leaf_0_1A2B_257_2_0",
+        "leaf_0_01a2b_257_2_0",
+        "leaf_0_0x1a2b_257_2_0",
+        "leaf_00_1a2b_257_2_0",
+        "leaf_0_1a2b_0257_2_0",
+        "leaf_0_1a2b_257_02_0",
+        "leaf_0_1a2b_257_2_00",
+        "leaf_0_1a2b_257_2_-1",
+        "leaf_0_1a2b_257_2_+1",
+        "leaf_0_1a2b_257_2_1\u0663",
+        "leaf_0_1a2b_257_2_0\n",
+        " leaf_0_1a2b_257_2_0",
+    ],
+)
+def test_a_string_that_leaf_key_does_not_give_is_refused(text: str) -> None:
+    with pytest.raises(LeafKeyError, match="is not a leaf key") as caught:
+        parse_leaf_key(text)
+    assert isinstance(caught.value, AmpioError)
+
+
 TREE = make_catalogue(
     {
         1: function("ONE", subs={2: sub(), 3: sub(not_a_leaf=True)}),
@@ -261,6 +315,11 @@ def test_repeated_entries_add_up_to_the_largest_count() -> None:
     assert leaf_tree(0xAB, [fn(1, 1), fn(1, 3), fn(1, 2)], TREE) == keys(
         (1, 0, 0), (1, 0, 1), (1, 0, 2)
     )
+
+
+def test_a_sub_function_repeated_across_entries_adds_up_to_its_largest_count() -> None:
+    tree = leaf_tree(0xAB, [fn(1, 0, (2, 3)), fn(1, 0, (2, 1))], TREE)
+    assert tree == keys((1, 2, 0), (1, 2, 1), (1, 2, 2))
 
 
 SOURCE = 0x1A2B
@@ -433,24 +492,43 @@ def test_a_module_layout_keeps_its_start_byte() -> None:
     assert found == Layout(MRDN, 2, 24, 24, "bin", 5, Via.MODULE)
 
 
-def test_an_event_trigger_hears_its_first_term() -> None:
-    resolver = TriggerResolver(module_maps(), BITS)
-
-    def event(*terms: TermSpec, function: int = 2) -> object:
-        return resolver.trigger(
-            build_record(
-                trigger=None,
-                broadcast_type=43,
-                function=function,
-                terms=terms,
-                destination=0,
-                action_function=0,
-            )
+def event(*terms: TermSpec, function: int = 2) -> object:
+    """What a record with an event head hears."""
+    return TriggerResolver(module_maps(), BITS).trigger(
+        build_record(
+            trigger=None,
+            broadcast_type=43,
+            function=function,
+            terms=terms,
+            destination=0,
+            action_function=0,
         )
+    )
 
-    assert event(term(0, 2, 0xFFFF, 1234), term(0, 4, 0xFFFF, 9)) == EventTrigger(1234)
-    assert event() == EventTrigger(None)
-    assert event(term(0, 2, 0xFFFF, -1), function=4) == EventTrigger(-1)
+
+def test_an_event_trigger_hears_its_one_equal_term_as_unsigned() -> None:
+    assert event(term(0, 2, 0xFFFF, 1234)) == EventTrigger(1234, None)
+    assert event(term(0, 2, 0xFFFF, 60002), function=3) == EventTrigger(60002, None)
+    signed = term(0, 2, 0xFFFF, 60002 - 0x10000)
+    assert event(signed, function=4) == EventTrigger(60002, None)
+    assert event(term(0, 2, 0xFFFF, -1), function=5) == EventTrigger(0xFFFF, None)
+
+
+@pytest.mark.parametrize(
+    ("terms", "function"),
+    [
+        ((), 2),
+        ((term(2, 2, 0xFFFF, 1234),), 2),
+        ((term(0, 2, 0x00FF, 12),), 2),
+        ((term(0, 4, 0xFFFF, 1234),), 2),
+        ((term(0, 2, 0xFFFF, 1234), term(0, 4, 0xFFFF, 9)), 2),
+        ((term(0, 2, 0xFF, 12),), 0),
+    ],
+)
+def test_an_event_record_of_another_shape_hears_no_number(
+    terms: tuple[TermSpec, ...], function: int
+) -> None:
+    assert event(*terms, function=function) == EventTrigger(None, NOT_EVENT_TERM)
 
 
 def test_the_source_is_known_when_a_device_entry_has_its_user_mac() -> None:
@@ -460,7 +538,7 @@ def test_the_source_is_known_when_a_device_entry_has_its_user_mac() -> None:
     assert not unknown.known_source
     assert unknown.source == SOURCE
     assert unknown.states == (
-        Predicate(0, key(VIRTUAL, 1, 0), "equal", 1, None, Via.GENERIC, False),
+        Predicate(0, key(VIRTUAL, 1, 0), "equal", 1, None, Via.GENERIC, False, 2, 0),
     )
 
 
@@ -494,8 +572,27 @@ def test_the_source_is_known_when_a_device_entry_has_its_user_mac() -> None:
             Via.FIXED,
         ),
         (
+            broadcast(
+                133,
+                function=6,
+                type_value=TypeValue(UNIT_FUNCTIONS["LIGHT"], 0, 0, 0, 1),
+            ),
+            NO_TRIGGER_TYPE,
+            Via.FIXED,
+        ),
+        (
             replace(broadcast(15, term(0, 2, 1, 1)), data=b"\x82\x01"),
             NOT_WHOLE_TERMS,
+            Via.GENERIC,
+        ),
+        (
+            broadcast(15, function=6, type_value=TypeValue(FLAG, 0, 0, 0, 1)),
+            FUNCTION_MISMATCH,
+            Via.GENERIC,
+        ),
+        (
+            broadcast(15, function=7, int32_value=Int32Value(0, 0, 1)),
+            FUNCTION_MISMATCH,
             Via.GENERIC,
         ),
         (broadcast(15, function=8), FUNCTION_MISMATCH, Via.GENERIC),
@@ -537,24 +634,41 @@ def test_a_resolver_needs_the_in_out_names() -> None:
 def test_an_exact_in_out_term_splits_into_one_state_per_bit() -> None:
     record = broadcast(15, term(0, 2, 0x04, 0x04), term(0, 6, 0x01, 0x00))
     assert states(record) == (
-        Predicate(0, key(VIRTUAL, 1, 2), "equal", 1, None, Via.GENERIC, True),
-        Predicate(1, key(VIRTUAL, 2, 8), "equal", 0, None, Via.GENERIC, False),
+        Predicate(0, key(VIRTUAL, 1, 2), "equal", 1, None, Via.GENERIC, True, 2, 2),
+        Predicate(1, key(VIRTUAL, 2, 8), "equal", 0, None, Via.GENERIC, False, 6, 0),
     )
 
 
 def test_or_with_not_equal_splits_into_flipped_states() -> None:
     record = broadcast(15, term(3, 5, 0x03, 0x01), function=1)
     assert states(record) == (
-        Predicate(0, key(VIRTUAL, 2, 0), "equal", 0, None, Via.GENERIC, True),
-        Predicate(0, key(VIRTUAL, 2, 1), "equal", 1, None, Via.GENERIC, True),
+        Predicate(0, key(VIRTUAL, 2, 0), "equal", 0, None, Via.GENERIC, True, 5, 0),
+        Predicate(0, key(VIRTUAL, 2, 1), "equal", 1, None, Via.GENERIC, True, 5, 1),
+    )
+
+
+@pytest.mark.parametrize(
+    ("record", "value"),
+    [
+        (broadcast(15, term(3, 2, 0x04, 0x04)), 0),
+        (broadcast(15, term(3, 2, 0x04, 0x00)), 1),
+        (broadcast(15, term(0, 2, 0x04, 0x04), function=1), 1),
+        (broadcast(15, term(0, 2, 0x04, 0x00), function=1), 0),
+    ],
+)
+def test_a_term_on_one_bit_splits_under_either_combine(
+    record: ConditionRecord, value: int
+) -> None:
+    assert states(record) == (
+        Predicate(0, key(VIRTUAL, 1, 2), "equal", value, None, Via.GENERIC, True, 2, 2),
     )
 
 
 def test_a_two_byte_term_reads_sixteen_bits_across_the_in_out_split() -> None:
     record = broadcast(15, term(0, 4, 0x0180, 0x0100), function=2)
     assert states(record) == (
-        Predicate(0, key(VIRTUAL, 1, 23), "equal", 0, None, Via.GENERIC, True),
-        Predicate(0, key(VIRTUAL, 2, 0), "equal", 1, None, Via.GENERIC, True),
+        Predicate(0, key(VIRTUAL, 1, 23), "equal", 0, None, Via.GENERIC, True, 4, 7),
+        Predicate(0, key(VIRTUAL, 2, 0), "equal", 1, None, Via.GENERIC, True, 5, 0),
     )
 
 
@@ -597,7 +711,7 @@ def test_a_term_outside_the_data_bytes_is_unresolved_bit_by_bit() -> None:
         Unresolved(0, MASK_OUTSIDE, 15, 7, None, Via.GENERIC),
     )
     assert states(broadcast(15, term(0, 7, 0x0101, 0x0101), function=2)) == (
-        Predicate(0, key(VIRTUAL, 2, 16), "equal", 1, None, Via.GENERIC, False),
+        Predicate(0, key(VIRTUAL, 2, 16), "equal", 1, None, Via.GENERIC, False, 7, 0),
         Unresolved(0, BIT_OUTSIDE, 15, 8, 0, Via.GENERIC),
     )
 
@@ -611,7 +725,7 @@ def test_a_term_with_an_empty_mask_keeps_its_comparison(op: int) -> None:
 
 def test_a_binary_term_adds_the_layout_offset() -> None:
     assert states(broadcast(132, term(0, 3, 0x02, 0x02))) == (
-        Predicate(0, key(ALARM_BITS, 0, 57), "equal", 1, None, Via.FIXED, True),
+        Predicate(0, key(ALARM_BITS, 0, 57), "equal", 1, None, Via.FIXED, True, 3, 1),
     )
 
 
@@ -619,7 +733,7 @@ def test_a_binary_term_counts_from_the_start_byte() -> None:
     mapped = ModuleLayout(MRDN, 2, 8, 24, "bin", 5, None)
     source = module(broadcasts={15: mapped})
     assert states(broadcast(15, term(0, 6, 0x01, 1)), source) == (
-        Predicate(0, key(MRDN, 2, 16), "equal", 1, None, Via.MODULE, False),
+        Predicate(0, key(MRDN, 2, 16), "equal", 1, None, Via.MODULE, False, 6, 0),
     )
     assert states(broadcast(15, term(0, 4, 0x01, 1)), source) == (
         Unresolved(0, BIT_OUTSIDE, 15, 4, 0, Via.MODULE),
@@ -629,17 +743,17 @@ def test_a_binary_term_counts_from_the_start_byte() -> None:
 def test_the_module_map_decides_a_shared_type() -> None:
     source = module(supported=[fn(MRDN, 9)], broadcasts={15: ON_MODULE})
     assert states(broadcast(15, term(0, 3, 0x01, 1)), source) == (
-        Predicate(0, key(MRDN, 0, 8), "equal", 1, None, Via.MODULE, True),
+        Predicate(0, key(MRDN, 0, 8), "equal", 1, None, Via.MODULE, True, 3, 0),
     )
 
 
 def test_the_screen_mask_reads_inputs_in_bytes_2_to_4_and_screens_after() -> None:
-    mapped = ModuleLayout(MASK, 0, 0, 1, "ScMaskInMask", None, None)
+    mapped = ModuleLayout(MASK, 0, 0, 24, "ScMaskInMask", None, None)
     source = module(supported=[fn(MASK, 1, (1, 6), (2, 10))], broadcasts={15: mapped})
     record = broadcast(15, term(0, 3, 0x01, 1), term(0, 5, 0x04, 0x04))
     assert states(record, source) == (
-        Predicate(0, key(MASK, 2, 8), "equal", 1, None, Via.MODULE, True),
-        Predicate(1, key(MASK, 1, 2), "equal", 1, None, Via.MODULE, True),
+        Predicate(0, key(MASK, 2, 8), "equal", 1, None, Via.MODULE, True, 3, 0),
+        Predicate(1, key(MASK, 1, 2), "equal", 1, None, Via.MODULE, True, 5, 2),
     )
     assert states(broadcast(15, term(0, 1, 0x01, 1)), source) == (
         Unresolved(0, BIT_OUTSIDE, 15, 1, 0, Via.MODULE),
@@ -679,14 +793,24 @@ def test_a_link_entry_resolves_to_one_bit_with_its_negation() -> None:
             False,
             SOURCE,
             True,
-            Predicate(None, key(VIRTUAL, 1, 15), "equal", 1, None, Via.GENERIC, True),
+            15,
+            3,
+            7,
+            Predicate(
+                None, key(VIRTUAL, 1, 15), "equal", 1, None, Via.GENERIC, True, 3, 7
+            ),
         ),
         LinkMember(
             0,
             True,
             SOURCE,
             True,
-            Predicate(None, key(VIRTUAL, 2, 9), "equal", 1, None, Via.GENERIC, False),
+            15,
+            6,
+            1,
+            Predicate(
+                None, key(VIRTUAL, 2, 9), "equal", 1, None, Via.GENERIC, False, 6, 1
+            ),
         ),
     )
 
@@ -695,7 +819,7 @@ def test_a_binary_link_adds_the_layout_offset() -> None:
     (member,) = links(entry(SOURCE, 132, 2, 3), 0)
     assert isinstance(member, LinkMember)
     assert member.state == Predicate(
-        None, key(ALARM_BITS, 0, 51), "equal", 1, None, Via.FIXED, True
+        None, key(ALARM_BITS, 0, 51), "equal", 1, None, Via.FIXED, True, 2, 3
     )
 
 
@@ -715,9 +839,9 @@ def test_a_link_entry_without_a_single_bit_keeps_its_coordinates(
     (member,) = links(raw, 0)
     assert isinstance(member, LinkMember)
     assert member.negated == bool(raw[3] & 0x80)
-    assert member.state == Unresolved(
-        None, reason, raw[4], raw[5] & 15, raw[5] >> 4, via
-    )
+    coordinates = (raw[4], raw[5] & 15, raw[5] >> 4)
+    assert (member.broadcast_type, member.byte, member.bit) == coordinates
+    assert member.state == Unresolved(None, reason, *coordinates, via)
 
 
 def test_a_link_bit_before_the_start_byte_is_unresolved() -> None:
@@ -735,7 +859,7 @@ def test_a_link_source_follows_the_trigger_lookup() -> None:
     assert isinstance(unknown, LinkMember)
     assert (unknown.source, unknown.known_source) == (other, False)
     assert unknown.state == Predicate(
-        None, key(VIRTUAL, 1, 0, other), "equal", 1, None, Via.GENERIC, False
+        None, key(VIRTUAL, 1, 0, other), "equal", 1, None, Via.GENERIC, False, 2, 0
     )
     refused = module(user=other, factory=0x77, index=1, refusal="no maps")
     (member,) = links(entry(other, 15, 2, 0), 0, modules=[SOURCE_MODULE, refused])
@@ -775,7 +899,9 @@ def test_an_io_at_or_past_the_io_count_is_outside_the_layout() -> None:
     ).states == (Unresolved(0, MASK_OUTSIDE, 128, 6, None, Via.FIXED),)
     assert resolve(
         broadcast(129, term(0, 2, 1, 1)), SOURCE_MODULE, catalogue=LAYOUTS
-    ).states == (Predicate(0, key(TWO, 0, 32), "equal", 1, None, Via.FIXED, False),)
+    ).states == (
+        Predicate(0, key(TWO, 0, 32), "equal", 1, None, Via.FIXED, False, 2, 0),
+    )
     resolver = TriggerResolver(module_maps(SOURCE_MODULE), LAYOUTS)
     record = broadcast(128, term(0, 2, 1, 1), links=bytes([0, 1]))
     table = LinkTable(entry(SOURCE, 128, 7, 0) + entry(SOURCE, 128, 6, 7))
@@ -862,7 +988,9 @@ def test_an_event_with_data_but_no_terms_hears_no_number() -> None:
         ),
         data=b"\x82\x01",
     )
-    assert TriggerResolver(module_maps(), BITS).trigger(record) == EventTrigger(None)
+    assert TriggerResolver(module_maps(), BITS).trigger(record) == EventTrigger(
+        None, NOT_EVENT_TERM
+    )
 
 
 def test_a_resolver_needs_the_screen_mask_names() -> None:
@@ -979,13 +1107,13 @@ def values(record: ConditionRecord) -> tuple[object, ...]:
 
 def test_a_byte_value_counts_from_the_layout_offset() -> None:
     assert values(broadcast(73, term(2, 3, 0xFF, 200), function=1)) == (
-        Predicate(0, key(RGBW, 0, 3), "greater", 200, None, Via.FIXED, True),
+        Predicate(0, key(RGBW, 0, 3), "greater", 200, None, Via.FIXED, True, 3),
     )
 
 
 def test_a_value_term_reads_its_operator_as_written() -> None:
     assert values(broadcast(73, term(4, 2, 0, 0))) == (
-        Predicate(0, key(RGBW, 0, 2), "any", 0, None, Via.FIXED, True),
+        Predicate(0, key(RGBW, 0, 2), "any", 0, None, Via.FIXED, True, 2),
     )
     assert values(broadcast(73, term(0, 2, 0, 0))) == (
         RawPredicate(0, (key(RGBW, 0, 2),), "equal", 0, 0, Via.FIXED, True),
@@ -1045,7 +1173,7 @@ def test_a_two_byte_value_is_scaled_and_has_the_unit_of_its_leaf(
     function = 4 if broadcast_type in (68, 69) else 2  # signed values, signed terms
     record = broadcast(broadcast_type, term(1, byte, 0xFFFF, raw), function=function)
     assert values(record) == (
-        Predicate(0, key(*leaf), "less", value, unit, Via.MODULE, in_tree),
+        Predicate(0, key(*leaf), "less", value, unit, Via.MODULE, in_tree, byte),
     )
 
 
@@ -1053,7 +1181,7 @@ def test_a_generic_value_reads_through_the_generic_set() -> None:
     record = broadcast(34, term(2, 4, 0xFFFF, 10250), function=2)
     assert resolve(record, catalogue=VALUES).states == (
         Predicate(
-            0, key(GENERIC_AU16, 0, 1), "greater", 25.0, None, Via.GENERIC, False
+            0, key(GENERIC_AU16, 0, 1), "greater", 25.0, None, Via.GENERIC, False, 4
         ),
     )
 
@@ -1061,14 +1189,14 @@ def test_a_generic_value_reads_through_the_generic_set() -> None:
 def test_a_signed_value_keeps_its_sign() -> None:
     record = broadcast(70, term(1, 6, 0xFFFF, -5), function=4)
     assert values(record) == (
-        Predicate(0, key(GENERIC_I16, 0, 2), "less", -5, None, Via.GENERIC, False),
+        Predicate(0, key(GENERIC_I16, 0, 2), "less", -5, None, Via.GENERIC, False, 6),
     )
 
 
 def test_equality_reads_the_term_bits_in_the_values_signedness() -> None:
     record = broadcast(70, term(0, 6, 0xFFFF, 0xFFFF), function=2)
     assert values(record) == (
-        Predicate(0, key(GENERIC_I16, 0, 2), "equal", -1, None, Via.GENERIC, False),
+        Predicate(0, key(GENERIC_I16, 0, 2), "equal", -1, None, Via.GENERIC, False, 6),
     )
 
 
@@ -1081,7 +1209,112 @@ def test_an_ordered_term_across_a_signedness_mismatch_keeps_its_comparison() -> 
     )
     record = broadcast(70, term(2, 6, 0xFFFF, -5), function=4)
     assert values(record) == (
-        Predicate(0, key(GENERIC_I16, 0, 2), "greater", -5, None, Via.GENERIC, False),
+        Predicate(
+            0, key(GENERIC_I16, 0, 2), "greater", -5, None, Via.GENERIC, False, 6
+        ),
+    )
+
+
+def signed_value(spec: TermSpec) -> Predicate:
+    """The state of ``spec`` on the signed 2-byte value at io 2."""
+    return Predicate(
+        0,
+        key(GENERIC_I16, 0, 2),
+        OPERATOR_NAMES[spec.operator],
+        spec.value,
+        None,
+        Via.GENERIC,
+        False,
+        6,
+    )
+
+
+def unsigned_value(op: str, value: int) -> Predicate:
+    """A state of the unsigned 2-byte light level at io 0."""
+    return Predicate(0, key(LIGHT, 0, 0), op, value, "lux", Via.MODULE, False, 2)
+
+
+@pytest.mark.parametrize(
+    ("record", "state"),
+    [
+        (
+            broadcast(70, term(1, 6, 0xFFFF, -5), function=5),
+            signed_value(term(1, 6, 0xFFFF, -5)),
+        ),
+        (
+            broadcast(70, term(5, 6, 0xFFFF, -5), function=4),
+            signed_value(term(5, 6, 0xFFFF, -5)),
+        ),
+        (
+            broadcast(70, term(6, 6, 0xFFFF, -5), function=5),
+            signed_value(term(6, 6, 0xFFFF, -5)),
+        ),
+        (
+            broadcast(70, term(3, 6, 0xFFFF, 0xFFFF), function=3),
+            signed_value(term(3, 6, 0xFFFF, -1)),
+        ),
+        (
+            broadcast(36, term(0, 2, 0xFFFF, -1), function=5),
+            unsigned_value("equal", 0xFFFF),
+        ),
+        (
+            broadcast(36, term(3, 2, 0xFFFF, -1), function=4),
+            unsigned_value("notEqual", 0xFFFF),
+        ),
+        (
+            broadcast(36, term(5, 2, 0xFFFF, 640), function=2),
+            unsigned_value("greaterEqual", 640),
+        ),
+        (
+            broadcast(36, term(6, 2, 0xFFFF, 640), function=3),
+            unsigned_value("lessEqual", 640),
+        ),
+        (
+            broadcast(36, term(2, 2, 0xFFFF, -5), function=5),
+            RawPredicate(
+                0, (key(LIGHT, 0, 0),), "greater", 0xFFFF, -5, Via.MODULE, False
+            ),
+        ),
+        (
+            broadcast(36, term(5, 2, 0xFFFF, 640), function=4),
+            RawPredicate(
+                0, (key(LIGHT, 0, 0),), "greaterEqual", 0xFFFF, 640, Via.MODULE, False
+            ),
+        ),
+        (
+            broadcast(70, term(6, 6, 0xFFFF, 5), function=2),
+            RawPredicate(
+                0, (key(GENERIC_I16, 0, 2),), "lessEqual", 0xFFFF, 5, Via.GENERIC, False
+            ),
+        ),
+    ],
+)
+def test_the_signedness_rule_holds_for_every_signed_function_and_operator(
+    record: ConditionRecord, state: object
+) -> None:
+    assert values(record) == (state,)
+
+
+@pytest.mark.parametrize(
+    ("record", "leaf", "via", "in_tree"),
+    [
+        (broadcast(73, term(7, 2, 0xFF, 5)), (RGBW, 0, 2), Via.FIXED, True),
+        (
+            broadcast(70, term(7, 6, 0xFFFF, 5), function=4),
+            (GENERIC_I16, 0, 2),
+            Via.GENERIC,
+            False,
+        ),
+    ],
+)
+def test_a_whole_value_term_with_an_unknown_operator_keeps_its_comparison(
+    record: ConditionRecord, leaf: tuple[int, int, int], via: Via, in_tree: bool
+) -> None:
+    spec = record.terms[0]
+    assert values(record) == (
+        RawPredicate(
+            0, (key(*leaf),), "unknown_7", spec.mask, spec.value, via, in_tree
+        ),
     )
 
 
@@ -1114,11 +1347,38 @@ def test_a_type_value_from_a_knx_source_names_a_knx_leaf() -> None:
     )
     found = resolve(record, VALUE_MODULE, catalogue=VALUES)
     assert not found.known_source
+    assert found.group == KNX_GROUP
     assert found.states == (
         Predicate(
             None, key(DALI_LUX, 0, 7, knx, 5), "equal", 20, "lux", Via.FIXED, False
         ),
     )
+
+
+@pytest.mark.parametrize("source", [0x10000000, 0x01010000, 0x11000000, 0x10010000])
+def test_a_source_with_only_some_knx_bits_names_a_can_leaf(source: int) -> None:
+    record = broadcast(
+        133, function=6, source=source, type_value=TypeValue(DALI_LUX, 7, 1, 0, 20)
+    )
+    found = resolve(record, VALUE_MODULE, catalogue=VALUES)
+    assert found.group == 0
+    assert found.states == (
+        Predicate(
+            None, key(DALI_LUX, 0, 7, source), "equal", 20, "lux", Via.FIXED, False
+        ),
+    )
+
+
+def test_only_a_type_value_record_from_a_knx_source_is_in_the_knx_group() -> None:
+    knx = 0x11010203
+    found = resolve(broadcast(15, term(0, 2, 1, 1), source=knx))
+    assert found.group == 0
+    assert found.states == (
+        Predicate(
+            0, key(VIRTUAL, 1, 0, knx), "equal", 1, None, Via.GENERIC, False, 2, 0
+        ),
+    )
+    assert resolve(broadcast(15, term(0, 2, 1, 1))).group == 0
 
 
 def test_a_type_value_resolver_needs_its_block() -> None:
@@ -1144,6 +1404,22 @@ def test_an_int32_block_names_its_number() -> None:
     )
     assert values(replace(record, data=b"\x00")) == (
         Unresolved(None, SHORT_BLOCK, 24, via=Via.GENERIC),
+    )
+
+
+@pytest.mark.parametrize(
+    ("record", "via"),
+    [
+        (broadcast(90, function=7, int32_value=Int32Value(4, 0, 12)), Via.MODULE),
+        (type_value(24, DALI_LUX, 4, 0, 12), Via.GENERIC),
+        (broadcast(24, function=8), Via.GENERIC),
+    ],
+)
+def test_a_block_on_a_layout_of_another_shape_does_not_match(
+    record: ConditionRecord, via: Via
+) -> None:
+    assert values(record) == (
+        Unresolved(None, FUNCTION_MISMATCH, record.broadcast_type, via=via),
     )
 
 
@@ -1212,8 +1488,10 @@ DEVICES = make_catalogue(
 )
 
 
-def on(sf_id: int, sub_sf_id: int, io_offset: int, data_type: str) -> ModuleLayout:
-    return ModuleLayout(sf_id, sub_sf_id, io_offset, 6, data_type, None, None)
+def on(
+    sf_id: int, sub_sf_id: int, io_offset: int, data_type: str, io_count: int = 6
+) -> ModuleLayout:
+    return ModuleLayout(sf_id, sub_sf_id, io_offset, io_count, data_type, None, None)
 
 
 DEVICE_MODULE = module(
@@ -1231,15 +1509,15 @@ DEVICE_MODULE = module(
     ],
     broadcasts={
         12: on(ROLLER, 0, 0, "u8"),
-        2: on(ROLLER, 1, 0, "rolBin"),
-        106: on(ROLLER, 3, 0, "rolBin"),
-        107: on(ROLLER, 4, 0, "rolBin"),
+        2: on(ROLLER, 1, 0, "rolBin", 24),
+        106: on(ROLLER, 3, 0, "rolBin", 24),
+        107: on(ROLLER, 4, 0, "rolBin", 24),
         108: on(ROLLER, 2, 0, "u8"),
         109: on(ROLLER, 0, 16, "u8"),
-        110: on(ROLLER, 1, 8, "rolBin"),
+        110: on(ROLLER, 1, 8, "rolBin", 24),
         76: on(GESTURE, 3, 5, "Gest"),
-        11: on(SCREEN, 0, 0, "scNoInMask"),
-        59: on(REMOTE, 0, 0, "Rke"),
+        11: on(SCREEN, 0, 0, "scNoInMask", 32),
+        59: on(REMOTE, 0, 0, "Rke", 8),
         98: on(WARM_WHITE, 0, 0, "WW"),
         99: on(WARM_WHITE, 0, 3, "WW"),
         75: on(GESTURE, 0, 0, "Gest"),
@@ -1260,8 +1538,11 @@ def via_module(
     op: str,
     value: float,
     unit: str | None = None,
+    *,
+    byte: int,
+    bit: int | None = None,
 ) -> Predicate:
-    return Predicate(term, key(*leaf), op, value, unit, Via.MODULE, True)
+    return Predicate(term, key(*leaf), op, value, unit, Via.MODULE, True, byte, bit)
 
 
 def via_fixed(
@@ -1270,8 +1551,11 @@ def via_fixed(
     op: str,
     value: float,
     unit: str | None = None,
+    *,
+    byte: int,
+    bit: int | None = None,
 ) -> Predicate:
-    return Predicate(term, key(*leaf), op, value, unit, Via.FIXED, True)
+    return Predicate(term, key(*leaf), op, value, unit, Via.FIXED, True, byte, bit)
 
 
 def test_diagnostics_read_the_voltage_and_the_temperature() -> None:
@@ -1279,8 +1563,8 @@ def test_diagnostics_read_the_voltage_and_the_temperature() -> None:
         79, term(1, 2, 0xFF, 120), term(2, 3, 0xFF, 125), term(0, 4, 0xFF, 1)
     )
     assert device(record) == (
-        via_fixed(0, (DIAG, 1, 0), "less", 24.0, "V"),
-        via_fixed(1, (DIAG, 2, 0), "greater", 25, CELSIUS),
+        via_fixed(0, (DIAG, 1, 0), "less", 24.0, "V", byte=2),
+        via_fixed(1, (DIAG, 2, 0), "greater", 25, CELSIUS, byte=3),
         Unresolved(2, NO_FIELD, 79, 4, None, Via.FIXED),
     )
 
@@ -1295,9 +1579,9 @@ def test_the_clock_reads_each_field_by_its_byte_and_mask() -> None:
         term(5, 6, 0x7F, 14),
     )
     assert device(record) == (
-        via_fixed(0, (CLOCK, 7, 0), "equal", 1),
-        via_fixed(1, (CLOCK, 5, 0), "equal", 14),
-        via_fixed(2, (CLOCK, 1, 0), "notEqual", 26),
+        via_fixed(0, (CLOCK, 7, 0), "equal", 1, byte=6),
+        via_fixed(1, (CLOCK, 5, 0), "equal", 14, byte=6),
+        via_fixed(2, (CLOCK, 1, 0), "notEqual", 26, byte=2),
         Unresolved(3, NO_FIELD, 16, 6, None, Via.FIXED),
         RawPredicate(4, (key(CLOCK, 5, 0),), "greaterEqual", 0x7F, 14, Via.FIXED, True),
     )
@@ -1316,12 +1600,12 @@ def test_a_thermostat_reads_its_temperatures_and_its_status_word() -> None:
         function=2,
     )
     assert device(record) == (
-        via_fixed(0, (THERMOSTAT, 2, 1), "less", 21.5, CELSIUS),
-        via_fixed(1, (THERMOSTAT, 1, 1), "greater", 18.0, CELSIUS),
-        via_fixed(2, (THERMOSTAT, 4, 1), "equal", 2),
-        via_fixed(3, (THERMOSTAT, 5, 1), "equal", 1),
-        via_fixed(4, (THERMOSTAT, 3, 1), "equal", 2.0),
-        via_fixed(5, (THERMOSTAT, 6, 1), "notEqual", 1),
+        via_fixed(0, (THERMOSTAT, 2, 1), "less", 21.5, CELSIUS, byte=2),
+        via_fixed(1, (THERMOSTAT, 1, 1), "greater", 18.0, CELSIUS, byte=4),
+        via_fixed(2, (THERMOSTAT, 4, 1), "equal", 2, byte=6),
+        via_fixed(3, (THERMOSTAT, 5, 1), "equal", 1, byte=6),
+        via_fixed(4, (THERMOSTAT, 3, 1), "equal", 2.0, byte=6),
+        via_fixed(5, (THERMOSTAT, 6, 1), "notEqual", 1, byte=6),
         Unresolved(6, NO_FIELD, 202, 6, None, Via.FIXED),
     )
 
@@ -1353,36 +1637,48 @@ def test_a_field_term_a_conversion_would_change_keeps_its_comparison(
 
 def test_the_thermostat_state_bits_are_one_bit_per_thermostat() -> None:
     assert device(broadcast(200, term(0, 2, 0x02, 0x02))) == (
-        via_fixed(0, (THERMOSTAT, 0, 1), "equal", 1),
+        via_fixed(0, (THERMOSTAT, 0, 1), "equal", 1, byte=2, bit=1),
     )
 
 
 def test_only_broadcast_type_200_carries_the_state_bits() -> None:
     record = broadcast(210, term(0, 6, 0x0200, 0x0200), function=2)
-    assert device(record) == (via_module(0, (THERMOSTAT, 5, 1), "equal", 1),)
+    assert device(record) == (via_module(0, (THERMOSTAT, 5, 1), "equal", 1, byte=6),)
 
 
 def test_a_roller_position_is_a_byte_per_io() -> None:
     assert device(broadcast(12, term(2, 3, 0xFF, 50), function=1)) == (
-        via_module(0, (ROLLER, 0, 1), "greater", 50),
+        via_module(0, (ROLLER, 0, 1), "greater", 50, byte=3),
     )
 
 
 def test_a_roller_movement_splits_into_two_bit_states() -> None:
     assert device(broadcast(2, term(0, 2, 0x0C, 0x08))) == (
-        via_module(0, (ROLLER, 1, 1), "equal", 2),
+        via_module(0, (ROLLER, 1, 1), "equal", 2, byte=2, bit=2),
     )
     assert device(broadcast(2, term(0, 2, 0x0300, 0x0100), function=2)) == (
-        Predicate(0, key(ROLLER, 1, 4), "equal", 1, None, Via.MODULE, False),
+        Predicate(0, key(ROLLER, 1, 4), "equal", 1, None, Via.MODULE, False, 3, 0),
     )
     assert device(broadcast(2, term(3, 2, 0x0F, 0x05), function=1)) == (
-        via_module(0, (ROLLER, 1, 0), "notEqual", 1),
-        via_module(0, (ROLLER, 1, 1), "notEqual", 1),
+        via_module(0, (ROLLER, 1, 0), "notEqual", 1, byte=2, bit=0),
+        via_module(0, (ROLLER, 1, 1), "notEqual", 1, byte=2, bit=2),
     )
 
 
 @pytest.mark.parametrize(
-    "spec", [term(2, 2, 0x03, 0), term(0, 2, 0x01, 1), term(3, 2, 0x03, 1)]
+    ("spec", "function", "op"),
+    [(term(3, 2, 0x0C, 0x04), 0, "notEqual"), (term(0, 2, 0x0C, 0x04), 1, "equal")],
+)
+def test_a_roller_term_on_one_io_splits_under_either_combine(
+    spec: TermSpec, function: int, op: str
+) -> None:
+    assert device(broadcast(2, spec, function=function)) == (
+        via_module(0, (ROLLER, 1, 1), op, 1, byte=2, bit=2),
+    )
+
+
+@pytest.mark.parametrize(
+    "spec", [term(2, 2, 0x03, 0), term(0, 2, 0x01, 1), term(3, 2, 0x03, 0x05)]
 )
 def test_a_roller_term_that_does_not_split_exactly_keeps_its_mask(
     spec: TermSpec,
@@ -1402,7 +1698,7 @@ def test_a_roller_term_that_does_not_split_exactly_keeps_its_mask(
 
 def test_a_roller_lock_counts_four_ios_per_byte() -> None:
     assert device(broadcast(106, term(0, 7, 0xC0, 0x40))) == (
-        Predicate(0, key(ROLLER, 3, 23), "equal", 1, None, Via.MODULE, False),
+        Predicate(0, key(ROLLER, 3, 23), "equal", 1, None, Via.MODULE, False, 7, 6),
     )
     assert device(broadcast(106, term(0, 1, 0x0C, 0x04))) == (
         Unresolved(0, BIT_OUTSIDE, 106, 1, 2, Via.MODULE),
@@ -1417,9 +1713,9 @@ def test_the_screen_number_names_one_screen_leaf() -> None:
         11, term(0, 2, 0xFF, 2), term(3, 2, 0xFF, 1), term(0, 4, 0x01, 1)
     )
     assert device(record) == (
-        via_module(0, (SCREEN, 1, 2), "equal", 1),
-        via_module(1, (SCREEN, 1, 1), "equal", 0),
-        via_module(2, (SCREEN, 2, 0), "equal", 1),
+        via_module(0, (SCREEN, 1, 2), "equal", 1, byte=2),
+        via_module(1, (SCREEN, 1, 1), "equal", 0, byte=2),
+        via_module(2, (SCREEN, 2, 0), "equal", 1, byte=4, bit=0),
     )
     for spec in (term(2, 2, 0xFF, 2), term(0, 2, 0x0F, 2)):
         assert device(broadcast(11, spec)) == (
@@ -1435,9 +1731,9 @@ def test_a_remote_reads_its_buttons_and_its_number() -> None:
         59, term(0, 2, 0x02, 0x02), term(0, 3, 0x01, 0x01), term(0, 4, 0xFF, 7)
     )
     assert device(record) == (
-        via_module(0, (REMOTE, 1, 1), "equal", 1),
-        via_module(1, (REMOTE, 2, 0), "equal", 1),
-        via_module(2, (REMOTE, 3, 0), "equal", 7),
+        via_module(0, (REMOTE, 1, 1), "equal", 1, byte=2, bit=1),
+        via_module(1, (REMOTE, 2, 0), "equal", 1, byte=3, bit=0),
+        via_module(2, (REMOTE, 3, 0), "equal", 7, byte=4),
     )
     assert device(broadcast(59, term(0, 5, 0x01, 1))) == (
         Unresolved(0, BIT_OUTSIDE, 59, 5, 0, Via.MODULE),
@@ -1447,8 +1743,8 @@ def test_a_remote_reads_its_buttons_and_its_number() -> None:
 def test_warm_white_pairs_power_and_coldness_from_the_layout_offset() -> None:
     record = broadcast(99, term(0, 3, 0xFF, 40), term(1, 6, 0xFF, 80))
     assert device(record) == (
-        via_module(0, (WARM_WHITE, 2, 3), "equal", 40),
-        via_module(1, (WARM_WHITE, 1, 5), "less", 80),
+        via_module(0, (WARM_WHITE, 2, 3), "equal", 40, byte=3),
+        via_module(1, (WARM_WHITE, 1, 5), "less", 80, byte=6),
     )
     assert device(broadcast(98, term(0, 1, 0xFF, 1))) == (
         Unresolved(0, NO_FIELD, 98, 1, None, Via.MODULE),
@@ -1457,7 +1753,7 @@ def test_warm_white_pairs_power_and_coldness_from_the_layout_offset() -> None:
 
 def test_a_gesture_is_the_code_in_byte_2() -> None:
     assert device(broadcast(75, term(0, 2, 0xFF, 4), term(0, 3, 0xFF, 1))) == (
-        via_module(0, (GESTURE, 0, 0), "equal", 4),
+        via_module(0, (GESTURE, 0, 0), "equal", 4, byte=2),
         Unresolved(1, NO_FIELD, 75, 3, None, Via.MODULE),
     )
 
@@ -1467,13 +1763,13 @@ def test_the_amplifier_and_the_tuner_read_one_field_per_byte() -> None:
         40, term(0, 2, 0xFF, 3), term(2, 4, 0xFF, 110), term(0, 1, 0xFF, 1)
     )
     assert device(record) == (
-        via_module(0, (AMPLIFIER, 1, 0), "equal", 3),
-        via_module(1, (AMPLIFIER, 3, 0), "greater", 10),
+        via_module(0, (AMPLIFIER, 1, 0), "equal", 3, byte=2),
+        via_module(1, (AMPLIFIER, 3, 0), "greater", 10, byte=4),
         Unresolved(2, NO_FIELD, 40, 1, None, Via.MODULE),
     )
     record = broadcast(39, term(0, 4, 0xFF, 125), term(0, 2, 0xFF, 65))
     assert device(record) == (
-        via_module(0, (TUNER, 3, 0), "equal", 100.0),
+        via_module(0, (TUNER, 3, 0), "equal", 100.0, byte=4),
         Unresolved(1, NO_FIELD, 39, 2, None, Via.MODULE),
     )
 
@@ -1488,7 +1784,7 @@ def test_the_device_sub_functions_come_from_the_catalogue() -> None:
     )
     record = broadcast(99, term(0, 3, 0xFF, 40))
     assert resolve(record, DEVICE_MODULE, catalogue=moved).states == (
-        Predicate(0, key(WARM_WHITE, 7, 3), "equal", 40, None, Via.MODULE, False),
+        Predicate(0, key(WARM_WHITE, 7, 3), "equal", 40, None, Via.MODULE, False, 3),
     )
 
 
@@ -1557,7 +1853,7 @@ MOVED_ROLLER_MODULE = module(
         12: on(ROLLER, 5, 0, "u8"),
         2: on(ROLLER, 6, 0, "rolBin"),
         108: on(ROLLER, 7, 0, "u8"),
-        106: on(ROLLER, 8, 0, "rolBin"),
+        106: on(ROLLER, 8, 0, "rolBin", 24),
     },
 )
 
@@ -1571,31 +1867,31 @@ def test_the_roller_reads_its_sub_functions_from_the_catalogue() -> None:
         return resolve(record, MOVED_ROLLER_MODULE, catalogue=catalogue).states
 
     assert roller(broadcast(12, term(2, 3, 0xFF, 50), function=1)) == (
-        Predicate(0, key(ROLLER, 5, 1), "greater", 50, None, Via.MODULE, False),
+        Predicate(0, key(ROLLER, 5, 1), "greater", 50, None, Via.MODULE, False, 3),
     )
     assert roller(broadcast(2, term(0, 2, 0x0C, 0x08))) == (
-        Predicate(0, key(ROLLER, 6, 1), "equal", 2, None, Via.MODULE, False),
+        Predicate(0, key(ROLLER, 6, 1), "equal", 2, None, Via.MODULE, False, 2, 2),
     )
     assert roller(broadcast(108, term(2, 3, 0xFF, 50), function=1)) == (
-        Predicate(0, key(ROLLER, 7, 1), "greater", 50, None, Via.MODULE, False),
+        Predicate(0, key(ROLLER, 7, 1), "greater", 50, None, Via.MODULE, False, 3),
     )
     assert roller(broadcast(106, term(0, 7, 0xC0, 0x40))) == (
-        Predicate(0, key(ROLLER, 8, 23), "equal", 1, None, Via.MODULE, False),
+        Predicate(0, key(ROLLER, 8, 23), "equal", 1, None, Via.MODULE, False, 7, 6),
     )
 
 
 def test_a_slat_layout_resolves_to_its_slat_leaf() -> None:
     assert device(broadcast(108, term(2, 3, 0xFF, 50), function=1)) == (
-        via_module(0, (ROLLER, 2, 1), "greater", 50),
+        via_module(0, (ROLLER, 2, 1), "greater", 50, byte=3),
     )
 
 
 def test_a_roller_layout_counts_from_its_io_offset() -> None:
     assert device(broadcast(109, term(0, 3, 0xFF, 5), function=1)) == (
-        Predicate(0, key(ROLLER, 0, 17), "equal", 5, None, Via.MODULE, False),
+        Predicate(0, key(ROLLER, 0, 17), "equal", 5, None, Via.MODULE, False, 3),
     )
     assert device(broadcast(110, term(0, 3, 0x03, 0x01))) == (
-        Predicate(0, key(ROLLER, 1, 12), "equal", 1, None, Via.MODULE, False),
+        Predicate(0, key(ROLLER, 1, 12), "equal", 1, None, Via.MODULE, False, 3, 0),
     )
 
 
@@ -1612,10 +1908,10 @@ def test_a_term_past_the_last_data_byte_is_outside_a_two_bit_or_one_bit_layout()
 
 def test_the_screen_inputs_count_from_byte_4() -> None:
     assert device(broadcast(11, term(0, 5, 0x01, 1))) == (
-        via_module(0, (SCREEN, 2, 8), "equal", 1),
+        via_module(0, (SCREEN, 2, 8), "equal", 1, byte=5, bit=0),
     )
     assert device(broadcast(11, term(0, 7, 0x01, 1))) == (
-        Predicate(0, key(SCREEN, 2, 24), "equal", 1, None, Via.MODULE, False),
+        Predicate(0, key(SCREEN, 2, 24), "equal", 1, None, Via.MODULE, False, 7, 0),
     )
 
 
@@ -1632,17 +1928,17 @@ def test_the_screen_and_the_remote_read_their_sub_functions_from_the_catalogue()
     screens = moved("sub_function_screen", "Screen=5 BinInput=6")
     record = broadcast(11, term(0, 2, 0xFF, 2), term(0, 4, 0x01, 1))
     assert resolve(record, DEVICE_MODULE, catalogue=screens).states == (
-        Predicate(0, key(SCREEN, 5, 2), "equal", 1, None, Via.MODULE, False),
-        Predicate(1, key(SCREEN, 6, 0), "equal", 1, None, Via.MODULE, False),
+        Predicate(0, key(SCREEN, 5, 2), "equal", 1, None, Via.MODULE, False, 2),
+        Predicate(1, key(SCREEN, 6, 0), "equal", 1, None, Via.MODULE, False, 4, 0),
     )
     remote = moved("sub_function_remote", "Short=5 Long=6 RemoteNum=7")
     record = broadcast(
         59, term(0, 2, 0x02, 0x02), term(0, 3, 0x01, 0x01), term(0, 4, 0xFF, 7)
     )
     assert resolve(record, DEVICE_MODULE, catalogue=remote).states == (
-        Predicate(0, key(REMOTE, 5, 1), "equal", 1, None, Via.MODULE, False),
-        Predicate(1, key(REMOTE, 6, 0), "equal", 1, None, Via.MODULE, False),
-        Predicate(2, key(REMOTE, 7, 0), "equal", 7, None, Via.MODULE, False),
+        Predicate(0, key(REMOTE, 5, 1), "equal", 1, None, Via.MODULE, False, 2, 1),
+        Predicate(1, key(REMOTE, 6, 0), "equal", 1, None, Via.MODULE, False, 3, 0),
+        Predicate(2, key(REMOTE, 7, 0), "equal", 7, None, Via.MODULE, False, 4),
     )
 
 
@@ -1650,23 +1946,23 @@ def test_warm_white_reads_its_power_sub_function_from_the_catalogue() -> None:
     catalogue = moved("sub_function_warm_white", "WwPower=5 WwColdness=6")
     record = broadcast(99, term(0, 2, 0xFF, 40))
     assert resolve(record, DEVICE_MODULE, catalogue=catalogue).states == (
-        Predicate(0, key(WARM_WHITE, 5, 3), "equal", 40, None, Via.MODULE, False),
+        Predicate(0, key(WARM_WHITE, 5, 3), "equal", 40, None, Via.MODULE, False, 2),
     )
 
 
 def test_warm_white_ends_at_the_last_data_byte() -> None:
     assert device(broadcast(98, term(0, 7, 0xFF, 5), term(0, 8, 0xFF, 5))) == (
-        via_module(0, (WARM_WHITE, 2, 2), "equal", 5),
+        via_module(0, (WARM_WHITE, 2, 2), "equal", 5, byte=7),
         Unresolved(1, NO_FIELD, 98, 8, None, Via.MODULE),
     )
     assert device(broadcast(98, term(0, 2, 0xFF, 5))) == (
-        via_module(0, (WARM_WHITE, 1, 0), "equal", 5),
+        via_module(0, (WARM_WHITE, 1, 0), "equal", 5, byte=2),
     )
 
 
 def test_a_gesture_layout_keeps_its_sub_function_and_io_offset() -> None:
     assert device(broadcast(76, term(0, 2, 0xFF, 4))) == (
-        Predicate(0, key(GESTURE, 3, 5), "equal", 4, None, Via.MODULE, False),
+        Predicate(0, key(GESTURE, 3, 5), "equal", 4, None, Via.MODULE, False, 2),
     )
 
 
@@ -1679,28 +1975,28 @@ def test_the_clock_reads_every_field() -> None:
         term(0, 7, 0xFF, 30),
     )
     assert device(record) == (
-        via_fixed(0, (CLOCK, 2, 0), "equal", 6),
-        via_fixed(1, (CLOCK, 3, 0), "equal", 7),
-        via_fixed(2, (CLOCK, 4, 0), "equal", 3),
-        via_fixed(3, (CLOCK, 6, 0), "equal", 30),
+        via_fixed(0, (CLOCK, 2, 0), "equal", 6, byte=3),
+        via_fixed(1, (CLOCK, 3, 0), "equal", 7, byte=4),
+        via_fixed(2, (CLOCK, 4, 0), "equal", 3, byte=5),
+        via_fixed(3, (CLOCK, 6, 0), "equal", 30, byte=7),
     )
 
 
 def test_a_thermostat_cooling_flag_is_the_top_status_bit() -> None:
     assert device(broadcast(202, term(0, 6, 0x8000, 0x8000), function=2)) == (
-        via_fixed(0, (THERMOSTAT, 7, 1), "equal", 1),
+        via_fixed(0, (THERMOSTAT, 7, 1), "equal", 1, byte=6),
     )
 
 
 def test_a_signed_term_on_a_status_field_reads_its_bits() -> None:
     record = broadcast(202, term(0, 6, 0x8000, -32768), function=4)
-    assert device(record) == (via_fixed(0, (THERMOSTAT, 7, 1), "equal", 1),)
+    assert device(record) == (via_fixed(0, (THERMOSTAT, 7, 1), "equal", 1, byte=6),)
 
 
 def test_a_signed_term_on_an_unsigned_value_reads_the_unsigned_bits() -> None:
     record = broadcast(202, term(0, 2, 0xFFFF, -1), function=4)
     assert device(record) == (
-        via_fixed(0, (THERMOSTAT, 2, 1), "equal", 6453.5, CELSIUS),
+        via_fixed(0, (THERMOSTAT, 2, 1), "equal", 6453.5, CELSIUS, byte=2),
     )
     record = broadcast(202, term(2, 2, 0xFFFF, -1), function=4)
     assert device(record) == (
@@ -1715,17 +2011,290 @@ def test_the_amplifier_and_the_tuner_read_every_byte() -> None:
         40, term(0, 5, 0xFF, 105), term(0, 6, 0xFF, 95), term(0, 7, 0xFF, 120)
     )
     assert device(record) == (
-        via_module(0, (AMPLIFIER, 4, 0), "equal", 5),
-        via_module(1, (AMPLIFIER, 5, 0), "equal", -5),
-        via_module(2, (AMPLIFIER, 6, 0), "equal", 20),
+        via_module(0, (AMPLIFIER, 4, 0), "equal", 5, byte=5),
+        via_module(1, (AMPLIFIER, 5, 0), "equal", -5, byte=6),
+        via_module(2, (AMPLIFIER, 6, 0), "equal", 20, byte=7),
     )
     record = broadcast(
         39, term(0, 5, 0xFF, 9), term(0, 6, 0xFF, 50), term(0, 7, 0xFF, 1)
     )
     assert device(record) == (
-        via_module(0, (TUNER, 4, 0), "equal", 9),
-        via_module(1, (TUNER, 5, 0), "equal", 50),
-        via_module(2, (TUNER, 6, 0), "equal", 1),
+        via_module(0, (TUNER, 4, 0), "equal", 9, byte=5),
+        via_module(1, (TUNER, 5, 0), "equal", 50, byte=6),
+        via_module(2, (TUNER, 6, 0), "equal", 1, byte=7),
+    )
+
+
+def on_150(
+    layout: ModuleLayout,
+    *terms: TermSpec,
+    function: int = 0,
+    catalogue: Catalogue = DEVICES,
+) -> tuple[object, ...]:
+    """The states of ``terms`` on broadcast type 150, which the source module
+    maps to ``layout``."""
+    record = broadcast(150, *terms, function=function)
+    return resolve(record, module(broadcasts={150: layout}), catalogue=catalogue).states
+
+
+def on_map(
+    term: int | None,
+    leaf: tuple[int, int, int],
+    op: str,
+    value: float,
+    byte: int,
+    bit: int | None = None,
+    unit: str | None = None,
+) -> Predicate:
+    """A state of type 150, whose leaf is outside the empty tree."""
+    return Predicate(term, key(*leaf), op, value, unit, Via.MODULE, False, byte, bit)
+
+
+def outside(reason: str, byte: int, bit: int | None = None) -> Unresolved:
+    return Unresolved(0, reason, 150, byte, bit, Via.MODULE)
+
+
+def layout_of(
+    sf_id: int, sub_sf_id: int, io_offset: int, io_count: int, data_type: str
+) -> ModuleLayout:
+    return ModuleLayout(sf_id, sub_sf_id, io_offset, io_count, data_type, None, None)
+
+
+U8_END_5 = layout_of(RGBW, 0, 2, 3, "u8")
+WORD_END_3 = layout_of(TEMPERATURE, 0, 1, 2, "temperature")
+PAIRS_END_7 = layout_of(ROLLER, 1, 2, 5, "rolBin")
+WW_END_3 = layout_of(WARM_WHITE, 0, 1, 2, "WW")
+IN_OUT_END_8 = layout_of(VIRTUAL, 0, 0, 8, "binInOut")
+MASK_END_8 = layout_of(MASK, 0, 0, 8, "ScMaskInMask")
+SCREEN_END_3 = layout_of(SCREEN, 0, 0, 3, "scNoInMask")
+REMOTE_END_4 = layout_of(REMOTE, 0, 0, 4, "Rke")
+
+
+@pytest.mark.parametrize(
+    ("layout", "spec", "function", "catalogue", "state"),
+    [
+        (
+            U8_END_5,
+            term(0, 4, 0xFF, 9),
+            0,
+            VALUES,
+            on_map(0, (RGBW, 0, 4), "equal", 9, 4),
+        ),
+        (U8_END_5, term(0, 5, 0xFF, 9), 0, VALUES, outside(NO_VALUE, 5)),
+        (
+            WORD_END_3,
+            term(0, 4, 0xFFFF, 1215),
+            2,
+            VALUES,
+            on_map(0, (TEMPERATURE, 0, 2), "equal", 21.5, 4, unit=CELSIUS),
+        ),
+        (WORD_END_3, term(0, 6, 0xFFFF, 1215), 2, VALUES, outside(NO_VALUE, 6)),
+        (
+            PAIRS_END_7,
+            term(0, 3, 0x03, 0x01),
+            0,
+            DEVICES,
+            on_map(0, (ROLLER, 1, 6), "equal", 1, 3, 0),
+        ),
+        (PAIRS_END_7, term(0, 3, 0x0C, 0x04), 0, DEVICES, outside(BIT_OUTSIDE, 3, 2)),
+        (
+            PAIRS_END_7,
+            term(2, 3, 0x03, 0x01),
+            0,
+            DEVICES,
+            RawPredicate(0, (key(ROLLER, 1, 6),), "greater", 3, 1, Via.MODULE, False),
+        ),
+        (PAIRS_END_7, term(2, 3, 0x0F, 0x04), 0, DEVICES, outside(MASK_OUTSIDE, 3)),
+        (
+            WW_END_3,
+            term(0, 5, 0xFF, 9),
+            0,
+            DEVICES,
+            on_map(0, (WARM_WHITE, 2, 2), "equal", 9, 5),
+        ),
+        (WW_END_3, term(0, 6, 0xFF, 9), 0, DEVICES, outside(NO_VALUE, 6)),
+        (
+            IN_OUT_END_8,
+            term(0, 2, 0x80, 0x80),
+            0,
+            BITS,
+            on_map(0, (VIRTUAL, 1, 7), "equal", 1, 2, 7),
+        ),
+        (IN_OUT_END_8, term(0, 3, 0x01, 0x01), 0, BITS, outside(BIT_OUTSIDE, 3, 0)),
+        (
+            IN_OUT_END_8,
+            term(0, 5, 0x80, 0x80),
+            0,
+            BITS,
+            on_map(0, (VIRTUAL, 2, 7), "equal", 1, 5, 7),
+        ),
+        (IN_OUT_END_8, term(0, 6, 0x01, 0x01), 0, BITS, outside(BIT_OUTSIDE, 6, 0)),
+        (
+            MASK_END_8,
+            term(0, 5, 0x80, 0x80),
+            0,
+            BITS,
+            on_map(0, (MASK, 1, 7), "equal", 1, 5, 7),
+        ),
+        (MASK_END_8, term(0, 3, 0x01, 0x01), 0, BITS, outside(BIT_OUTSIDE, 3, 0)),
+        (
+            SCREEN_END_3,
+            term(0, 2, 0xFF, 2),
+            0,
+            DEVICES,
+            on_map(0, (SCREEN, 1, 2), "equal", 1, 2),
+        ),
+        (SCREEN_END_3, term(0, 2, 0xFF, 3), 0, DEVICES, outside(NO_SCREEN, 2)),
+        (
+            SCREEN_END_3,
+            term(0, 4, 0x04, 0x04),
+            0,
+            DEVICES,
+            on_map(0, (SCREEN, 2, 2), "equal", 1, 4, 2),
+        ),
+        (SCREEN_END_3, term(0, 4, 0x08, 0x08), 0, DEVICES, outside(BIT_OUTSIDE, 4, 3)),
+        (
+            REMOTE_END_4,
+            term(0, 2, 0x08, 0x08),
+            0,
+            DEVICES,
+            on_map(0, (REMOTE, 1, 3), "equal", 1, 2, 3),
+        ),
+        (REMOTE_END_4, term(0, 2, 0x10, 0x10), 0, DEVICES, outside(BIT_OUTSIDE, 2, 4)),
+        (
+            REMOTE_END_4,
+            term(0, 3, 0x08, 0x08),
+            0,
+            DEVICES,
+            on_map(0, (REMOTE, 2, 3), "equal", 1, 3, 3),
+        ),
+        (REMOTE_END_4, term(0, 3, 0x10, 0x10), 0, DEVICES, outside(BIT_OUTSIDE, 3, 4)),
+        (
+            layout_of(REMOTE, 0, 0, 1, "Rke"),
+            term(0, 4, 0xFF, 7),
+            0,
+            DEVICES,
+            on_map(0, (REMOTE, 3, 0), "equal", 7, 4),
+        ),
+        (
+            layout_of(REMOTE, 0, 0, 0, "Rke"),
+            term(0, 4, 0xFF, 7),
+            0,
+            DEVICES,
+            outside(NO_VALUE, 4),
+        ),
+        (
+            layout_of(GESTURE, 0, 0, 0, "Gest"),
+            term(0, 2, 0xFF, 4),
+            0,
+            DEVICES,
+            outside(NO_VALUE, 2),
+        ),
+        (
+            layout_of(THERMOSTAT, 0, 1, 1, "mrt"),
+            term(0, 6, 0x0200, 0x0200),
+            2,
+            DEVICES,
+            on_map(0, (THERMOSTAT, 5, 1), "equal", 1, 6),
+        ),
+        (
+            layout_of(THERMOSTAT, 0, 1, 0, "mrt"),
+            term(0, 6, 0x0200, 0x0200),
+            2,
+            DEVICES,
+            outside(NO_VALUE, 6),
+        ),
+    ],
+)
+def test_every_geometry_places_its_last_io_and_bounds_the_next(
+    layout: ModuleLayout,
+    spec: TermSpec,
+    function: int,
+    catalogue: Catalogue,
+    state: object,
+) -> None:
+    assert on_150(layout, spec, function=function, catalogue=catalogue) == (state,)
+
+
+def test_a_link_on_an_in_out_layout_is_bounded_by_its_end() -> None:
+    resolver = TriggerResolver(
+        module_maps(module(broadcasts={150: IN_OUT_END_8})), BITS
+    )
+    record = broadcast(15, term(0, 2, 1, 1), links=bytes([0, 1]))
+    table = LinkTable(entry(SOURCE, 150, 2, 7) + entry(SOURCE, 150, 3, 0))
+    last, past = resolver.links(record, table)
+    assert isinstance(last, LinkMember)
+    assert last.state == on_map(None, (VIRTUAL, 1, 7), "equal", 1, 2, 7)
+    assert isinstance(past, LinkMember)
+    assert past.state == Unresolved(None, BIT_OUTSIDE, 150, 3, 0, Via.MODULE)
+
+
+def test_the_remote_buttons_and_the_screen_count_from_the_layout_offset() -> None:
+    remote = layout_of(REMOTE, 0, 2, 6, "Rke")
+    record = (term(0, 2, 0x02, 0x02), term(0, 3, 0x01, 0x01), term(0, 4, 0xFF, 7))
+    assert on_150(remote, *record) == (
+        on_map(0, (REMOTE, 1, 3), "equal", 1, 2, 1),
+        on_map(1, (REMOTE, 2, 2), "equal", 1, 3, 0),
+        on_map(2, (REMOTE, 3, 2), "equal", 7, 4),
+    )
+    screen = layout_of(SCREEN, 0, 1, 32, "scNoInMask")
+    assert on_150(screen, term(0, 2, 0xFF, 2), term(0, 4, 0x01, 0x01)) == (
+        on_map(0, (SCREEN, 1, 3), "equal", 1, 2),
+        on_map(1, (SCREEN, 2, 1), "equal", 1, 4, 0),
+    )
+
+
+CO2, OW, OW_OLD, MIC = 120, 121, 122, 123
+UNITS = make_catalogue(
+    {
+        CO2: function("CO2", "ampio16", visual="CO2"),
+        OW: function("IO_TYPE_OW", "temperature", visual="ow"),
+        OW_OLD: function("IO_TYPE_OW_OLD", "temperature", visual="owOld"),
+        MIC: function("HUMIDITY_PRESSURE_MIC", "ampio16", visual="HumidityPressureMic"),
+        LIGHT: function(
+            "LIGHT",
+            "u16",
+            visual="valueU16",
+            subs={1: sub("blind"), 2: sub("temperatureRW")},
+        ),
+    }
+)
+UNIT_MODULE = module(
+    broadcasts={
+        160: mapped(CO2, "ampio16"),
+        161: mapped(OW, "temperature"),
+        162: mapped(OW_OLD, "temperature"),
+        163: mapped(MIC, "ampio16"),
+        164: mapped(LIGHT, "u16", sub_sf_id=1),
+        165: mapped(LIGHT, "u16", sub_sf_id=2),
+    }
+)
+
+
+@pytest.mark.parametrize(
+    ("broadcast_type", "byte", "raw", "leaf", "value", "unit"),
+    [
+        (160, 2, 10450, (CO2, 0, 0), 45.0, "ppm"),
+        (161, 2, 1215, (OW, 0, 0), 21.5, CELSIUS),
+        (162, 2, 1215, (OW_OLD, 0, 0), 21.5, CELSIUS),
+        (163, 2, 10450, (MIC, 0, 0), 45.0, "%"),
+        (163, 4, 20132, (MIC, 0, 1), 1013.2, "hPa"),
+        (163, 6, 10100, (MIC, 0, 2), 10.0, None),
+        (164, 2, 640, (LIGHT, 1, 0), 640, None),
+        (165, 2, 640, (LIGHT, 2, 0), 640, CELSIUS),
+    ],
+)
+def test_a_leaf_visual_type_gives_its_unit_before_the_function_does(
+    broadcast_type: int,
+    byte: int,
+    raw: int,
+    leaf: tuple[int, int, int],
+    value: float,
+    unit: str | None,
+) -> None:
+    record = broadcast(broadcast_type, term(1, byte, 0xFFFF, raw), function=2)
+    assert resolve(record, UNIT_MODULE, catalogue=UNITS).states == (
+        Predicate(0, key(*leaf), "less", value, unit, Via.MODULE, False, byte),
     )
 
 
@@ -1774,7 +2343,7 @@ def test_triggers_and_links_resolve_over_a_real_capture() -> None:
                 if state.in_tree:
                     in_tree += 1
                 else:
-                    unresolved["the leaf is not in the source module's tree"] += 1
+                    unresolved[NOT_IN_TREE] += 1
                 leaves = (state.leaf,) if isinstance(state, Predicate) else state.leaves
                 matched += sum(leaf in objects for leaf in leaves)
     assert via[Via.MODULE] > 0

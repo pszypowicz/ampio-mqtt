@@ -32,6 +32,8 @@ from ampio_mqtt.logic import (
     store_catalogue,
 )
 from ampio_mqtt.logic._catalogue import SUB_FUNCTION_ENUM_NAMES
+from ampio_mqtt.logic._extract import _Extraction
+from ampio_mqtt.logic._jsread import BundleText
 
 _MINI = (Path(__file__).parent / "data" / "mini_bundle.js").read_bytes()
 
@@ -881,6 +883,19 @@ def test_a_sub_function_enum_without_its_anchor_is_refused(
     assert f"the {words} sub-function enum" in str(caught.value)
     assert anchor in str(caught.value)
     assert "no enum has the members" in str(caught.value)
+
+
+def test_the_satel_sub_function_enum_without_its_anchor_is_refused() -> None:
+    # The alarm enum shares the anchor and is read first, so the satel enum is
+    # read on its own here.
+    text = _broken(',e[e.PinFunc=9]="PinFunc"', "", -1).decode("utf-8")
+    extraction = _Extraction(BundleText(text), text)
+    with pytest.raises(CatalogueError) as caught:
+        extraction.sub_function_enum("sub_function_satel")
+    assert str(caught.value).startswith(
+        "the satel sub-function enum (anchor 'Input, PinFunc'): "
+        "no enum has the members Input, PinFunc"
+    )
 
 
 def test_an_exact_anchor_skips_an_enum_with_more_members() -> None:
