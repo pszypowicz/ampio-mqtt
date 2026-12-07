@@ -15,7 +15,6 @@ interpreted value is a property over the raw fields.
 
 from __future__ import annotations
 
-import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
@@ -638,12 +637,12 @@ def _data_bytes(
 
 
 def _ticks(seconds: float, per_second: int, limit: int) -> int:
-    if not math.isfinite(seconds) or seconds < 0:
-        raise CodecError(f"seconds must be a finite number of 0 or more, got {seconds}")
-    ticks = int(seconds * per_second)
-    if ticks > limit:
-        raise CodecError(f"seconds out of range: {seconds}")
-    return ticks
+    scaled = seconds * per_second
+    if not 0 <= scaled < limit + 1:
+        raise CodecError(
+            f"seconds must be from 0 to {limit / per_second}, got {seconds}"
+        )
+    return int(scaled)
 
 
 def _tail_bytes(

@@ -485,6 +485,8 @@ def test_the_builder_writes_designers_bytes(name: str) -> None:
         {"middle_function": 1, "middle_seconds": -0.1},
         {"middle_function": 1, "middle_seconds": float("nan")},
         {"middle_function": 1, "middle_seconds": float("inf")},
+        {"middle_function": 1, "middle_seconds": 1e308},
+        {"middle_function": 8, "middle_seconds": -0.01},
         {"middle_function": 1, "middle_seconds": 25.6},
         {"middle_function": 5, "middle_seconds": 25.6},
         {"middle_function": 2, "middle_seconds": 25.6, "middle_count": 1},
