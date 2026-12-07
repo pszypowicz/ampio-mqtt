@@ -1,4 +1,5 @@
-"""The condition codec: the container, the link table and the condition record."""
+"""The condition codec: the container, the link table, the condition record,
+the builder and the description key."""
 
 from __future__ import annotations
 
@@ -281,22 +282,27 @@ def test_a_record_the_reader_cannot_place_is_refused(raw: bytes, cause: str) -> 
         decode_record(raw)
 
 
-def test_a_hand_built_record_must_agree_with_its_flags() -> None:
+@pytest.mark.parametrize(
+    ("change", "cause"),
+    [
+        ({"flags": 0x08}, "extra-type count must be present"),  # no count
+        ({"extra_count": 1}, "extra-type count must be present"),  # no flag
+        ({"head": h("41 00")}, "the head must be 1 byte"),
+        ({"head": h("00 12")}, "the head must be 1 byte"),
+        ({"tail": h("00")}, "tail width"),  # simple has no tail
+        ({"action_head": h("f0")}, "the action head must be 2 bytes"),
+        ({"action_head": h("00 01")}, "the action head must be 2 bytes"),
+        ({"function": 256}, "function must be 0-255"),
+        ({"action_data": bytes(250)}, "at most 254 bytes"),
+    ],
+)
+def test_a_hand_built_record_must_agree_with_its_flags(
+    change: dict[str, Any], cause: str
+) -> None:
     good = decode_record(VECTORS["V1"])
     fields = {f: getattr(good, f) for f in ConditionRecord.__dataclass_fields__}
-    for change in (
-        {"flags": 0x08},  # count flag without a count
-        {"extra_count": 1},  # a count without the flag
-        {"head": h("41 00")},  # an event head is 1 byte
-        {"head": h("00 12")},  # a mac head is 4 bytes
-        {"tail": h("00")},  # simple has no tail
-        {"action_head": h("f0")},  # an escaped head is 2 bytes
-        {"action_head": h("00 01")},  # a short head is 1 byte
-        {"function": 256},
-        {"action_data": bytes(250)},  # over 255 bytes in all
-    ):
-        with pytest.raises(CodecError):
-            ConditionRecord(**{**fields, **change})
+    with pytest.raises(CodecError, match=cause):
+        ConditionRecord(**{**fields, **change})
 
 
 def test_a_field_that_runs_past_the_tail_is_refused() -> None:
@@ -304,17 +310,22 @@ def test_a_field_that_runs_past_the_tail_is_refused() -> None:
         decode_record(h("06 04 00 41 10 00"))
 
 
-def test_hand_built_widths_must_match_their_counts() -> None:
+@pytest.mark.parametrize(
+    ("change", "cause"),
+    [
+        ({"extra_count": 2, "flags": 0x8F}, "extra types must be"),
+        ({"id_bytes": h("07")}, "the id must be 2 bytes"),
+        ({"link_indices": h("00")}, "link indices must be"),
+        ({"link_byte": None}, "link byte must be present"),
+    ],
+)
+def test_hand_built_widths_must_match_their_counts(
+    change: dict[str, Any], cause: str
+) -> None:
     good = decode_record(VECTORS["V3"])
     fields = {f: getattr(good, f) for f in ConditionRecord.__dataclass_fields__}
-    for change in (
-        {"extra_count": 2, "flags": good.flags | 8},  # no extra types for the count
-        {"id_bytes": h("07")},  # an id is 2 bytes
-        {"link_indices": h("00")},  # the link byte asks for 2
-        {"link_byte": None},  # flags still ask for a link byte
-    ):
-        with pytest.raises(CodecError):
-            ConditionRecord(**{**fields, **change})
+    with pytest.raises(CodecError, match=cause):
+        ConditionRecord(**{**fields, **change})
 
 
 def _built(base: str = "V1", **change: object) -> ConditionRecord:
@@ -579,7 +590,7 @@ def test_a_function_above_seven_has_no_data() -> None:
     assert record.terms == ()
 
 
-def _hex_of(**change: Any) -> bytes:
+def _record_bytes(**change: Any) -> bytes:
     return encode_record(build_record(**{**BUILT["V1"], **change}))
 
 
@@ -591,34 +602,34 @@ def _hex_of(**change: Any) -> bytes:
     ],
 )
 def test_middle_9_writes_the_term_width(function: int, expected: bytes) -> None:
-    assert _hex_of(function=function, middle_function=9) == expected
+    assert _record_bytes(function=function, middle_function=9) == expected
 
 
 def test_middle_5_writes_below_time() -> None:
-    raw = _hex_of(middle_function=5, middle_seconds=1.5)
+    raw = _record_bytes(middle_function=5, middle_seconds=1.5)
     assert raw == h("11 0e 50 00 00 12 34 04 00 82 01 01 00 0f 00 01 02")
 
 
 def test_an_enabled_event_head() -> None:
-    raw = _hex_of(trigger=None)
+    raw = _record_bytes(trigger=None)
     assert raw == h("0c 09 00 40 04 00 82 01 01 00 01 02")
 
 
 def test_a_disabled_mac_head() -> None:
-    raw = _hex_of(disabled=True)
+    raw = _record_bytes(disabled=True)
     assert raw == h("0f 0c 00 80 00 12 34 04 00 82 01 01 00 01 02")
 
 
 def test_an_escaped_head_keeps_its_action_function() -> None:
-    raw = _hex_of(destination=0x1A5, action_function=3, action_data=h("01 02"))
+    raw = _record_bytes(destination=0x1A5, action_function=3, action_data=h("01 02"))
     assert raw == h("10 0c 00 00 00 12 34 04 00 82 01 01 f3 a5 01 02")
 
 
 def test_the_builder_stops_at_254_bytes() -> None:
-    base = len(_hex_of())
-    assert len(_hex_of(action_data=bytes(254 - base + 2))) == 254
+    base = len(_record_bytes())
+    assert len(_record_bytes(action_data=bytes(254 - base + 2))) == 254
     with pytest.raises(CodecError):
-        _hex_of(action_data=bytes(255 - base + 2))
+        _record_bytes(action_data=bytes(255 - base + 2))
 
 
 @pytest.mark.parametrize("value", [-32768, 32767])

@@ -11,6 +11,10 @@ stored and reads the entries only when the length allows.
 A condition record is held as its raw field slices. :func:`decode_record`
 places the fields, :func:`encode_record` concatenates them, and every
 interpreted value is a property over the raw fields.
+
+:func:`build_record` makes a record from meaningful values, and
+:func:`description_key` computes the key Designer stores for a condition's
+description row.
 """
 
 from __future__ import annotations
@@ -182,7 +186,7 @@ MIDDLE_READ: Mapping[int, int] = {
 }
 
 _FLAG_EXTRA = 8
-_FLAG_LINKS = 4
+_FLAG_ID_OR_LINKS = 4
 _FLAG_ID = 2
 _FLAG_LINK_BYTE = 1
 _FUNCTION_TYPE_VALUE = 6
@@ -272,12 +276,12 @@ class ConditionRecord:
             raise CodecError("the extra types must be min(count, 2) bytes")
         if not self.head or len(self.head) != _head_width(self.head[0]):
             raise CodecError("the head must be 1 byte for an event and 4 for a mac")
-        has_id = bool(self.flags & _FLAG_LINKS and self.flags & _FLAG_ID)
+        has_id = bool(self.flags & _FLAG_ID_OR_LINKS and self.flags & _FLAG_ID)
         if len(self.id_bytes) != (2 if has_id else 0):
             raise CodecError(
                 "the id must be 2 bytes exactly when flags & 4 and flags & 2"
             )
-        has_link = bool(self.flags & _FLAG_LINKS and self.flags & _FLAG_LINK_BYTE)
+        has_link = bool(self.flags & _FLAG_ID_OR_LINKS and self.flags & _FLAG_LINK_BYTE)
         if (self.link_byte is not None) != has_link:
             raise CodecError(
                 "the link byte must be present exactly when flags & 4 and flags & 1"
@@ -341,7 +345,11 @@ class ConditionRecord:
 
     @property
     def terms(self) -> tuple[Term, ...]:
-        """The broadcast terms. Empty when the data is not a whole number of terms or the function has none."""
+        """The broadcast terms.
+
+        Empty when the data is not a whole number of terms or the function has
+        none.
+        """
         if self.function > 5:
             return ()
         size = 3 if self.function < 2 else 5
@@ -373,7 +381,10 @@ class ConditionRecord:
 
     @property
     def type_value(self) -> TypeValue | None:
-        """The function 6 block. None for another function or a data length other than 6."""
+        """The function 6 block.
+
+        None for another function or a data length other than 6.
+        """
         if self.function != _FUNCTION_TYPE_VALUE or len(self.data) != _BLOCK_SIZE:
             return None
         data = self.data
@@ -387,7 +398,10 @@ class ConditionRecord:
 
     @property
     def int32_value(self) -> Int32Value | None:
-        """The function 7 block. None for another function or a data length other than 6."""
+        """The function 7 block.
+
+        None for another function or a data length other than 6.
+        """
         if self.function != _FUNCTION_INT32 or len(self.data) != _BLOCK_SIZE:
             return None
         data = self.data
@@ -399,7 +413,11 @@ class ConditionRecord:
 
     @property
     def event_number(self) -> int | None:
-        """None for a mac head. The first term's value, or -1 without terms."""
+        """None for a mac head. The first term's value, or -1 without terms.
+
+        -1 is also a real value under functions 4 and 5, so test ``terms`` for
+        emptiness to tell "no term" apart.
+        """
         if not self.is_event:
             return None
         terms = self.terms
@@ -436,7 +454,7 @@ class ConditionRecord:
 
     @property
     def destination(self) -> int:
-        """256 | action_head[1] for an escaped action head, else action_head[0] & 0xF0."""
+        """256 | action_head[1] for an escaped head, else action_head[0] & 0xF0."""
         if len(self.action_head) == 2:
             return 256 | self.action_head[1]
         return self.action_head[0] & 0xF0
@@ -481,37 +499,37 @@ def decode_record(raw: bytes) -> ConditionRecord:
         raise CodecError(f"no action head: offset {action} in {len(raw)} bytes")
     end = action - MIDDLE_TAIL[flags >> 4]
     if end < 3:
-        raise CodecError("trigger past the tail")
+        raise CodecError("trigger past the tail: tail width")
     if raw[action] & 0xF0 == 0xF0 and action + 1 == len(raw):
         raise CodecError("cut action head")
 
     pos = 3
 
-    def take(width: int) -> bytes:
+    def take(width: int, field: str) -> bytes:
         nonlocal pos
         if pos + width > end:
-            raise CodecError("trigger past the tail")
-        field = raw[pos : pos + width]
+            raise CodecError(f"trigger past the tail: {field}")
+        taken = raw[pos : pos + width]
         pos += width
-        return field
+        return taken
 
     extra_count: int | None = None
     if flags & _FLAG_EXTRA:
-        extra_count = take(1)[0]
-    first = take(1)
+        extra_count = take(1, "extra count")[0]
+    first = take(1, "head")
     pos -= 1
-    head = take(_head_width(first[0]))
-    broadcast_type = take(1)[0]
-    extra_types = take(min(extra_count or 0, 2))
+    head = take(_head_width(first[0]), "head")
+    broadcast_type = take(1, "broadcast type")[0]
+    extra_types = take(min(extra_count or 0, 2), "extra types")
     id_bytes = b""
     link_byte: int | None = None
-    if flags & _FLAG_LINKS:
+    if flags & _FLAG_ID_OR_LINKS:
         if flags & _FLAG_ID:
-            id_bytes = take(2)
+            id_bytes = take(2, "id")
         if flags & _FLAG_LINK_BYTE:
-            link_byte = take(1)[0]
-    link_indices = take((link_byte or 0) & 15)
-    function = take(1)[0]
+            link_byte = take(1, "link byte")[0]
+    link_indices = take((link_byte or 0) & 15, "link indices")
+    function = take(1, "function")[0]
     data = raw[pos:end]
     tail = raw[end:action]
     head_width = _action_head_width(raw[action])
@@ -614,11 +632,11 @@ def _data_bytes(
     if function == _FUNCTION_TYPE_VALUE:
         if type_value is None:
             raise CodecError("function 6 needs a type value")
-        _check_range("type value field", 0, 255, type_value.data_type)
-        _check_range("type value field", 0, 255, type_value.data_number)
-        _check_range("type value field", 0, 255, type_value.value_type)
-        _check_range("type value field", 0, 255, type_value.operator)
-        _check_range("type value", -32768, 32767, type_value.value)
+        _check_range("type value data_type", 0, 255, type_value.data_type)
+        _check_range("type value data_number", 0, 255, type_value.data_number)
+        _check_range("type value value_type", 0, 255, type_value.value_type)
+        _check_range("type value operator", 0, 255, type_value.operator)
+        _check_range("type value value", -32768, 32767, type_value.value)
         return bytes(
             [
                 type_value.data_type,
@@ -630,9 +648,9 @@ def _data_bytes(
     if function == _FUNCTION_INT32:
         if int32_value is None:
             raise CodecError("function 7 needs an int32 value")
-        _check_range("int32 field", 0, 255, int32_value.data_number)
-        _check_range("int32 field", 0, 255, int32_value.operator)
-        _check_range("int32 value", -(2**31), 2**31 - 1, int32_value.value)
+        _check_range("int32 value data_number", 0, 255, int32_value.data_number)
+        _check_range("int32 value operator", 0, 255, int32_value.operator)
+        _check_range("int32 value value", -(2**31), 2**31 - 1, int32_value.value)
         return bytes(
             [int32_value.data_number, int32_value.operator]
         ) + int32_value.value.to_bytes(4, "little", signed=True)
@@ -643,7 +661,8 @@ def _ticks(seconds: float, per_second: int, limit: int) -> int:
     scaled = seconds * per_second
     if not 0 <= scaled < limit + 1:
         raise CodecError(
-            f"seconds must be from 0 to {limit / per_second}, got {seconds}"
+            f"seconds must be 0 or more and below {(limit + 1) / per_second}, "
+            f"got {seconds}"
         )
     return int(scaled)
 
@@ -658,22 +677,23 @@ def _tail_bytes(
         raise CodecError("middle function 7 has no tail Designer can read back")
     if middle not in (1, 2, 5, 8):
         if seconds is not None:
-            raise CodecError(f"middle function {middle} has no seconds")
+            raise CodecError(f"middle function {middle} has no seconds, got {seconds}")
         if count is not None:
-            raise CodecError(f"middle function {middle} has no count")
+            raise CodecError(f"middle function {middle} has no count, got {count}")
     elif seconds is None:
         raise CodecError(f"middle function {middle} needs seconds")
-    elif count is not None and middle != 2:
-        raise CodecError(f"middle function {middle} has no count")
     elif middle == 2:
         if count is None:
             raise CodecError("middle function 2 needs a count")
-        if not 0 <= count <= 255:
-            raise CodecError(f"the count must be 0-255, got {count}")
-        return bytes([0, 0, _ticks(seconds, 10, 255), count])
-    elif middle == 8:
-        return bytes(3) + _ticks(seconds, 100, 0xFFFFFF).to_bytes(3, "little")
-    else:
+        _check_range("count", 0, 255, count)
+    elif count is not None:
+        raise CodecError(f"middle function {middle} has no count, got {count}")
+
+    if seconds is not None:
+        if middle == 2:
+            return bytes([0, 0, _ticks(seconds, 10, 255), count or 0])
+        if middle == 8:
+            return bytes(3) + _ticks(seconds, 100, 0xFFFFFF).to_bytes(3, "little")
         return bytes([0, _ticks(seconds, 10, 255)])
     if middle == 9:
         return bytes([2 if 2 <= function <= 5 else 1])
@@ -709,8 +729,7 @@ def build_record(
     truncated to whole ticks as Designer's editor does, so a decoded
     ``middle_seconds`` can rebuild one tick short.
     """
-    if not 0 <= middle_function <= 15:
-        raise CodecError(f"the middle function must be 0-15, got {middle_function}")
+    _check_range("middle function", 0, 15, middle_function)
     if len(extra_types) > 2:
         raise CodecError("at most 2 extra types")
     if links is not None and not 1 <= len(links) <= 15:
@@ -719,18 +738,16 @@ def build_record(
         raise CodecError("links_or needs a link list")
     if trigger is not None and not 0 <= trigger <= 0x1FFFFFFF:
         raise CodecError(f"the trigger must be a 29-bit address, got {trigger}")
-    if id is not None and not 0 <= id <= 0xFFFF:
-        raise CodecError(f"the id must be 0-65535, got {id}")
-    if not 0 <= action_function <= 15:
-        raise CodecError(f"the action function must be 0-15, got {action_function}")
-    if not 0 <= destination <= 511:
-        raise CodecError(f"the destination must be 0-511, got {destination}")
+    if id is not None:
+        _check_range("id", 0, 0xFFFF, id)
+    _check_range("action function", 0, 15, action_function)
+    _check_range("destination", 0, 511, destination)
 
     flags = middle_function << 4
     if links is not None:
-        flags |= _FLAG_LINK_BYTE | _FLAG_LINKS
+        flags |= _FLAG_LINK_BYTE | _FLAG_ID_OR_LINKS
     if id is not None:
-        flags |= _FLAG_ID | _FLAG_LINKS
+        flags |= _FLAG_ID | _FLAG_ID_OR_LINKS
     if extra_types:
         flags |= _FLAG_EXTRA
 
@@ -753,9 +770,11 @@ def build_record(
     if destination & 256:
         action_head = bytes([0xF0 | action_function, destination & 255])
     elif destination & 15:
-        raise CodecError("a short destination has a zero low nibble")
+        raise CodecError(
+            f"a short destination must have a zero low nibble, got {destination:#x}"
+        )
     elif destination == 0xF0:
-        raise CodecError("a short destination cannot be 0xF0")
+        raise CodecError(f"a short destination cannot be 0xF0, got {destination:#x}")
     else:
         action_head = bytes([destination | action_function])
 
