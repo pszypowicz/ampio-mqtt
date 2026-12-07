@@ -59,18 +59,16 @@ class Names:
 
 def check_names(catalogue: Catalogue, members: Iterable[Member]) -> Names:
     """Return the enum mappings, or raise when the catalogue lacks a member."""
-    enums = {
-        enum: catalogue.enums.get(enum, {})
-        for enum in ("special_function", "broadcast_table", "action_id")
-    }
     missing = sorted(
-        {(enum, name) for enum, name in members if name not in enums[enum]}
+        {(enum, name) for enum, name in members if name not in catalogue.enums[enum]}
     )
     if missing:
         listed = ", ".join(f"{enum}.{name}" for enum, name in missing)
         raise CatalogueError(f"the catalogue lacks the members {listed}")
     return Names(
-        enums["special_function"], enums["broadcast_table"], enums["action_id"]
+        catalogue.enums["special_function"],
+        catalogue.enums["broadcast_table"],
+        catalogue.enums["action_id"],
     )
 
 
@@ -684,7 +682,8 @@ CASES: Mapping[int, tuple[Step, ...]] = {
     ),
 }
 
-# Steps by typ that run after the in/out entry and the expansions.
+# Steps by typ that run after the in/out entry and the expansions, below
+# protocol 24.
 RENAMES: Mapping[int, tuple[Step, ...]] = {
     5: (Rekey("IO_VIRTUAL_IN_OUT_BIN", "IN_OUT_BIN_STATE"),),
     15: (Rekey("IO_VIRTUAL_IN_OUT_BIN", "IN_OUT_BIN_STATE"),),
@@ -798,8 +797,7 @@ def _add_in_out(supported: list[SupportedFunction], names: Names) -> None:
 def _expand(supported: list[SupportedFunction], names: Names) -> None:
     """Append the functions each DALI and Modbus entry adds, in list order.
 
-    The walk reads the length on each pass, so it visits the appended entries
-    too. None of them expands.
+    The walk visits the entries an expansion appends, as Designer's does.
     """
     index = 0
     while index < len(supported):

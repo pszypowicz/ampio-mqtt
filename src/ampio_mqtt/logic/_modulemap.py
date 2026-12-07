@@ -52,7 +52,8 @@ class ModuleLayout:
     io_offset: int
     io_count: int
     data_type: str  # data-type member name
-    start_byte: int | None  # None from a broadcast table, which carries none
+    # None when the layout carries none, which a broadcast table never does
+    start_byte: int | None
     table: int | None  # the broadcast table that wrote it; None for a function
 
 
@@ -96,8 +97,7 @@ def broadcast_map(
             continue
         layers = [(0, function.broadcasts)]
         layers += [
-            (sub_id, sub.broadcasts)
-            for sub_id, sub in sorted(function.sub_functions.items())
+            (sub_id, sub.broadcasts) for sub_id, sub in function.sub_functions.items()
         ]
         for sub_id, layouts in layers:
             for br_type, layout in layouts.items():
@@ -143,6 +143,8 @@ class ModuleMap:
     action_ids: tuple[int, ...] = ()
     broadcasts: Mapping[int, ModuleLayout] = field(default_factory=dict)
     actions: Mapping[int, ModuleAction] = field(default_factory=dict)
+    device: Device | None = None  # the parsed device facts; None when refused
+    index: int = field(kw_only=True)  # the entry's position in the device list
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,7 +157,7 @@ class ModuleMaps:
 
     def source(self, user_mac: int) -> ModuleMap | None:
         """The module a trigger or link source address names: the last entry
-        with that user mac, as Designer keeps it."""
+        with that user mac, as Designer keeps it. It can be a refused entry."""
         found = self.by_user_mac.get(user_mac, ())
         return found[-1] if found else None
 
@@ -168,7 +170,10 @@ def build_module_maps(devices: Sequence[object], catalogue: Catalogue) -> Module
     """
     names = check_module_names(catalogue)
     claimed: set[int] = set()
-    modules = tuple(_module(row, catalogue, names, claimed) for row in devices)
+    modules = tuple(
+        _module(row, index, catalogue, names, claimed)
+        for index, row in enumerate(devices)
+    )
     by_factory: dict[int, ModuleMap] = {}
     by_user: dict[int, list[ModuleMap]] = {}
     for module in modules:
@@ -184,10 +189,10 @@ def build_module_maps(devices: Sequence[object], catalogue: Catalogue) -> Module
 
 
 def _module(
-    row: object, catalogue: Catalogue, names: Names, claimed: set[int]
+    row: object, index: int, catalogue: Catalogue, names: Names, claimed: set[int]
 ) -> ModuleMap:
     if not isinstance(row, dict):
-        return ModuleMap(None, None, "the device entry is not an object")
+        return ModuleMap(None, None, "the device entry is not an object", index=index)
     factory = _integer_or_none(row, "macProd")
     user = _integer_or_none(row, "macUser")
     try:
@@ -210,7 +215,7 @@ def _module(
         tables = tuple(_field_bytes(row, "brTab", required=False))
         actions = tuple(_field_bytes(row, "actionTab", required=False))
     except MapError as err:
-        return ModuleMap(factory, user, str(err))
+        return ModuleMap(factory, user, str(err), index=index)
     lists = complete_lists(device, supported, tables, actions, names)
     return ModuleMap(
         factory,
@@ -221,6 +226,8 @@ def _module(
         tuple(lists.actions),
         broadcast_map(lists.tables, lists.supported, catalogue),
         action_map(lists.actions, catalogue),
+        device,
+        index=index,
     )
 
 

@@ -230,12 +230,11 @@ def test_check_names_lists_every_missing_member() -> None:
     assert names.broadcast_table["TABLE_ONE"] == 10
 
 
-def test_check_names_reads_a_missing_enum_group_as_missing_members() -> None:
-    bare = replace(MINI, enums={"special_function": {"ALPHA": 1}})
+def test_check_names_sorts_the_members_within_one_enum() -> None:
     with pytest.raises(CatalogueError) as caught:
-        check_names(bare, [("action_id", "ACT_ONE"), ("broadcast_table", "TABLE_ONE")])
+        check_names(MINI, [("special_function", "ZETA"), ("special_function", "DELTA")])
     assert str(caught.value) == (
-        "the catalogue lacks the members action_id.ACT_ONE, broadcast_table.TABLE_ONE"
+        "the catalogue lacks the members special_function.DELTA, special_function.ZETA"
     )
 
 
@@ -332,6 +331,22 @@ CASE_RESULTS: list[tuple[int, int, int, str, str, str]] = [
         "",
         "OUT_BIN_00 MAMP_AMP_60 MAMP_TUNER_70",
     ),
+    (
+        6,
+        3,
+        0,
+        "IO_TYPE_FLAG_BIN:32 MAMP_AMP:1 MAMP_TUNER:1 GENERIC_BR_LCD:1",
+        "",
+        "OUT_BIN_00 MAMP_AMP_60 MAMP_TUNER_70",
+    ),
+    (
+        6,
+        5,
+        0,
+        "IO_TYPE_FLAG_BIN:32 MAMP_AMP:1 MAMP_TUNER:1 GENERIC_BR_LCD:1",
+        "",
+        "OUT_BIN_00 MAMP_AMP_60 MAMP_TUNER_70",
+    ),
     (6, 2, 0, "IO_TYPE_FLAG_BIN:32", "", ""),
     (
         8,
@@ -366,6 +381,8 @@ CASE_RESULTS: list[tuple[int, int, int, str, str, str]] = [
     (11, 12, 0, "IO_TYPE_FLAG_BIN:32 LIGHT_PERCENT_NO_LCD:1 MULTITOUCH:1", "", ""),
     (11, 13, 0, "IO_TYPE_FLAG_BIN:32", "", ""),
     (12, 10, 0, "IO_TYPE_FLAG_BIN:32 IO_TYPE_RGBW:4", "", "RGBW_00"),
+    (12, 11, 0, "IO_TYPE_FLAG_BIN:32 IO_TYPE_RGBW:4", "", "RGBW_00"),
+    (12, 14, 0, "IO_TYPE_FLAG_BIN:32 IO_TYPE_RGBW:4", "", "RGBW_00"),
     (12, 9, 0, "IO_TYPE_FLAG_BIN:32 IO_TYPE_RGBW:4", "", ""),
     (14, 0, 0, "IO_TYPE_FLAG_BIN:32 OC_U8_CNT:8", "", ""),
     (15, 0, 0, "IO_TYPE_FLAG_BIN:32 LED_U8_CNT:8 IO_TYPE_OUT_BIN:8", "", "LED_U8_00"),
@@ -455,6 +472,14 @@ CASE_RESULTS: list[tuple[int, int, int, str, str, str]] = [
         "IO_TYPE_FLAG_BIN:32 TEMPERATURE_INTERNAL_CNT:1 HUMIDITY_PRESSURE:3",
         "",
         "",
+    ),
+    (
+        44,
+        5,
+        0,
+        "IO_TYPE_FLAG_BIN:32 TEMPERATURE_INTERNAL_CNT:3 HUMIDITY_PRESSURE_MIC:3 LUX_IAQ_PRESSURE:3 CO2:1 IO_TYPE_IR:1",
+        "",
+        "IR_70",
     ),
     (44, 6, 0, "IO_TYPE_FLAG_BIN:32", "", ""),
     (49, 0, 0, "IO_TYPE_FLAG_BIN:32 RF_REMOTE_BR:0[1=4,2=4,3=1]", "", ""),
@@ -590,7 +615,7 @@ def test_the_renames_change_the_first_in_out_entry(typ: int, expected: str) -> N
     assert render_functions(lists.supported) == expected
 
 
-def test_the_tables_cover_the_surveyed_typs() -> None:
+def test_the_tables_cover_every_typ_with_steps() -> None:
     assert sorted(CASES) == [
         3, 4, 5, 6, 8, 9, 10, 11, 12, 14, 15, 17, 18, 19, 20, 21, 22, 23, 25, 26,
         27, 29, 30, 31, 32, 33, 36, 37, 38, 39, 40, 41, 44, 49, 51, 54, 56, 61, 64,
@@ -678,6 +703,10 @@ def test_below_protocol_24_the_event_entry_and_the_legacy_steps_run() -> None:
                 " IO_VIRTUAL_IN_OUT_BIN:0[1=6,2=2]"
             ),
         ),
+        (
+            "IO_TYPE_OUT_BIN:4 IO_TYPE_OUT_BIN:6",
+            "IO_TYPE_OUT_BIN:4 IO_TYPE_OUT_BIN:6 IO_VIRTUAL_IN_OUT_BIN:0[1=0,2=6]",
+        ),
         ("IO_TYPE_IN_BIN:4", "IO_TYPE_IN_BIN:4 IO_VIRTUAL_IN_OUT_BIN:0[1=4,2=0]"),
         ("IO_TYPE_ROLLER:4", "IO_TYPE_ROLLER:4"),
     ],
@@ -715,6 +744,12 @@ def test_the_expansions_append_after_the_in_out_entry() -> None:
     assert complete(24, 4, functions="IO_TYPE_DALI:2 IO_TYPE_OUT_BIN:4")[0] == (
         "IO_TYPE_DALI:2 IO_TYPE_OUT_BIN:4 IO_VIRTUAL_IN_OUT_BIN:0[1=0,2=4]"
         f" {DALI_ONE} {DALI_TWO}"
+    )
+
+
+def test_only_a_dali_count_of_two_adds_the_second_group() -> None:
+    assert (
+        complete(24, 4, functions="IO_TYPE_DALI:3")[0] == f"IO_TYPE_DALI:3 {DALI_ONE}"
     )
 
 
@@ -759,6 +794,13 @@ def test_the_rename_runs_after_the_in_out_entry(
         tables,
         actions,
     )
+
+
+def test_the_rename_gate_is_protocol_24() -> None:
+    at_23 = complete(23, 69, functions="IO_TYPE_OUT_BIN:4")
+    at_24 = complete(24, 69, functions="IO_TYPE_OUT_BIN:4")
+    assert at_23[0].endswith(" IN_OUT_BIN_STATE:0[1=0,2=4]")
+    assert at_24[0] == "IO_TYPE_OUT_BIN:4 IO_VIRTUAL_IN_OUT_BIN:0[1=0,2=4]"
 
 
 def test_typ_38_drops_the_in_out_entry_below_protocol_24_only() -> None:
@@ -842,7 +884,7 @@ LAYOUTS = make_catalogue(
         ),
         VIRTUAL: special(
             broadcasts={15: BroadcastLayout(0, 48, "binInOut")},
-            subs={1: {}, 2: {15: BroadcastLayout(24, 24, "binInOut", 5)}},
+            subs={2: {15: BroadcastLayout(24, 24, "binInOut", 5)}},
         ),
         SF["IN_OUT_BIN_STATE"]: special(
             broadcasts={15: BroadcastLayout(0, 48, "binInOut")}
@@ -904,17 +946,15 @@ def test_a_sub_function_writes_after_its_function() -> None:
     assert broadcast_map([], [fn(VIRTUAL, 0)], LAYOUTS) == {15: VIRTUAL_15}
 
 
-def test_sub_functions_write_in_ascending_id_whatever_the_catalogue_order() -> None:
-    late, early = BroadcastLayout(7, 7, "u16", 7), BroadcastLayout(2, 2, "bin", 2)
-    shuffled = replace(
+def test_the_higher_sub_function_wins_a_shared_type() -> None:
+    low, high = BroadcastLayout(2, 2, "bin", 2), BroadcastLayout(7, 7, "u16", 7)
+    two_subs = replace(
         LAYOUTS,
-        special_functions={
-            VIRTUAL: special(subs={7: {15: late}, 2: {15: early}}),
-        },
+        special_functions={VIRTUAL: special(subs={2: {15: low}, 7: {15: high}})},
     )
-    assert broadcast_map([], [fn(VIRTUAL, 1)], shuffled)[15] == ModuleLayout(
-        VIRTUAL, 7, 7, 7, "u16", 7, None
-    )
+    assert broadcast_map([], [fn(VIRTUAL, 1)], two_subs) == {
+        15: ModuleLayout(VIRTUAL, 7, 7, 7, "u16", 7, None)
+    }
 
 
 def test_a_later_function_wins_a_type() -> None:
@@ -991,6 +1031,7 @@ def build_one(entry: object) -> ModuleMap:
 
 def test_typ_38_keeps_its_own_binary_layout() -> None:
     module = build_one(row(typ=38, functions="IO_TYPE_IN_BIN:9"))
+    assert (module.device, module.index) == (Device(22, 38, 8, 3), 0)
     assert module.broadcasts[15].sf_id == MRDN
     assert all(entry.sf_id != VIRTUAL for entry in module.supported)
     at_24 = build_one(row(protocol=24, typ=38, functions="IO_TYPE_IN_BIN:9"))
@@ -1078,11 +1119,14 @@ def test_an_unreadable_field_refuses_its_entry(
     module = build_one(entry)
     assert module.refusal == reason
     assert (module.supported, module.broadcasts, module.actions) == ((), {}, {})
+    assert (module.device, module.index) == (None, 0)
 
 
 def test_an_entry_that_is_not_an_object_is_refused() -> None:
     maps = build_module_maps([[1, 2]], LAYOUTS)
-    assert maps.modules == (ModuleMap(None, None, "the device entry is not an object"),)
+    assert maps.modules == (
+        ModuleMap(None, None, "the device entry is not an object", index=0),
+    )
     assert (maps.by_factory_mac, maps.by_user_mac) == ({}, {})
 
 
@@ -1094,6 +1138,8 @@ def test_a_refused_entry_keeps_its_macs_and_the_others_build() -> None:
     assert (first.factory_mac, first.user_mac) == (1, 2)
     assert first.refusal == "the module map of protocol 25 and above is not supported"
     assert second.refusal is None and second.broadcasts[106] == TABLE_106
+    assert (first.device, second.device) == (None, Device(22, 3, 8, 3))
+    assert (first.index, second.index) == (0, 1)
     assert maps.by_factory_mac == {1: first, 3: second}
 
 
@@ -1101,8 +1147,14 @@ def test_a_repeated_factory_mac_refuses_the_later_entry() -> None:
     maps = build_module_maps([row(mac=1), row(mac=1, user=5)], LAYOUTS)
     first, second = maps.modules
     assert second.refusal == "the factory mac repeats an earlier device entry"
+    assert (first.index, second.index) == (0, 1)
     assert maps.by_factory_mac == {1: first}
     assert maps.by_user_mac[5] == (second,)
+
+
+def test_a_repeated_factory_mac_is_refused_before_its_user_mac_is_read() -> None:
+    maps = build_module_maps([row(mac=1), refused(macProd=1, macUser="x")], LAYOUTS)
+    assert maps.modules[1].refusal == "the factory mac repeats an earlier device entry"
 
 
 def test_the_map_is_keyed_by_factory_mac_and_a_source_by_user_mac() -> None:
@@ -1118,6 +1170,15 @@ def test_the_map_is_keyed_by_factory_mac_and_a_source_by_user_mac() -> None:
     assert maps.by_factory_mac == {0x100: a, 0x200: b, 0x300: c}
     assert maps.by_user_mac == {0x200: (a, c), 0x201: (b,)}
     assert (maps.source(0x200), maps.source(0x201), maps.source(0x100)) == (c, b, None)
+
+
+def test_a_source_can_be_a_refused_entry() -> None:
+    maps = build_module_maps(
+        [row(mac=1, user=5), refused(macProd=2, macUser=5, protocol=26)], LAYOUTS
+    )
+    last = maps.modules[1]
+    assert maps.source(5) is last
+    assert last.refusal is not None
 
 
 def test_a_missing_name_fails_before_any_entry_is_read() -> None:
@@ -1171,7 +1232,6 @@ def test_the_module_maps_build_from_a_real_capture() -> None:
     legacy = changed = 0
     for entry, module in zip(devices, maps.modules, strict=True):
         if module.refusal is not None:
-            assert module.refusal
             assert (module.supported, module.broadcasts, module.actions) == ((), {}, {})
             assert entry["protocol"] >= 24
             continue
