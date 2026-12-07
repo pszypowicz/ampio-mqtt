@@ -11,9 +11,11 @@ from ampio_mqtt import AmpioError
 from ampio_mqtt.logic import (
     EXTRACTOR,
     ActionId,
+    BroadcastLayout,
     Catalogue,
     CatalogueError,
     SpecialFunction,
+    SubFunction,
     TableLayout,
 )
 from ampio_mqtt.logic._legacy import (
@@ -45,6 +47,14 @@ from ampio_mqtt.logic._legacy import (
     module_members,
     run_steps,
     step_members,
+)
+from ampio_mqtt.logic._modulemap import (
+    MapError,
+    ModuleAction,
+    ModuleLayout,
+    action_map,
+    broadcast_map,
+    decode_supported_functions,
 )
 
 
@@ -753,3 +763,155 @@ def test_the_module_names_cover_the_table_and_the_expansions() -> None:
     )
     with pytest.raises(CatalogueError, match=r"special_function\.IO_TYPE_DALI$"):
         check_module_names(lacking)
+
+
+def test_supported_functions_decode_as_ordered_pairs() -> None:
+    raw = bytes([19, 4, 79, 0, 1, 8, 19, 6])
+    assert decode_supported_functions(raw) == (fn(19, 4), fn(1, 8), fn(19, 6))
+    assert decode_supported_functions(b"") == ()
+
+
+def test_an_odd_supported_function_field_is_refused() -> None:
+    with pytest.raises(MapError, match="has an odd byte count"):
+        decode_supported_functions(bytes([19, 4, 1]))
+
+
+def special(
+    *,
+    fixed: bool = False,
+    generic: bool = False,
+    broadcasts: dict[int, BroadcastLayout] | None = None,
+    subs: dict[int, dict[int, BroadcastLayout]] | None = None,
+) -> SpecialFunction:
+    """A special function with only the fields the maps read."""
+    return SpecialFunction(
+        name="FUNCTION",
+        rw=None,
+        visual_type=None,
+        trigger_type=None,
+        action_type=None,
+        action_dst_raw=None,
+        fixed=fixed,
+        generic=generic,
+        broadcasts=broadcasts or {},
+        sub_functions={
+            sub: SubFunction(None, None, None, layouts)
+            for sub, layouts in (subs or {}).items()
+        },
+    )
+
+
+ROLLER, VIRTUAL, MRDN = (
+    SF["IO_TYPE_ROLLER"],
+    SF["IO_VIRTUAL_IN_OUT_BIN"],
+    SF["MRDN_BINARY"],
+)
+LAYOUTS = make_catalogue(
+    SF,
+    action_id=ACTION,
+    broadcast_table=TABLE,
+    special_functions={
+        SF["IO_TYPE_FLAG_BIN"]: special(
+            fixed=True, broadcasts={128: BroadcastLayout(0, 32, "bin")}
+        ),
+        ROLLER: special(
+            broadcasts={
+                12: BroadcastLayout(0, 4, "rolBin"),
+                13: BroadcastLayout(0, 4, "u8"),
+            }
+        ),
+        VIRTUAL: special(
+            broadcasts={15: BroadcastLayout(0, 48, "binInOut")},
+            subs={1: {}, 2: {15: BroadcastLayout(24, 24, "binInOut", 5)}},
+        ),
+        SF["IN_OUT_BIN_STATE"]: special(
+            broadcasts={15: BroadcastLayout(0, 48, "binInOut")}
+        ),
+        SF["R14_BIN_IN_OUT"]: special(
+            broadcasts={15: BroadcastLayout(0, 48, "binInOut")},
+            subs={2: {15: BroadcastLayout(18, 16, "binInOut", 5)}},
+        ),
+        MRDN: special(broadcasts={15: BroadcastLayout(0, 9, "bin")}),
+        SF["IO_LCD_SC_MASK_IN_MASK"]: special(
+            broadcasts={15: BroadcastLayout(0, 16, "bin")}
+        ),
+        SF["GENERIC_BR_U8"]: special(
+            generic=True,
+            broadcasts={6: BroadcastLayout(0, 6, "u8"), 7: BroadcastLayout(6, 6, "u8")},
+        ),
+        SF["OC_U8_CNT"]: special(broadcasts={12: BroadcastLayout(0, 6, "u8")}),
+    },
+    broadcast_tables={
+        TABLE["ROLLER_ANALOG"]: {
+            12: TableLayout(ROLLER, 1, 0, 6, "u8"),
+            13: TableLayout(ROLLER, 2, 0, 6, "u8"),
+            106: TableLayout(ROLLER, 3, 0, 6, "u8"),
+        },
+        TABLE["LAMEL_ANALOG"]: {12: TableLayout(SF["OC_U8_CNT"], 0, 0, 6, "u8")},
+    },
+    action_ids={
+        ACTION["OUT_BIN_00"]: ActionId("OUT_BIN_00", 0, SF["IO_TYPE_OUT_BIN"], "bin"),
+        ACTION["RGBW_00"]: ActionId("RGBW_00", 0, SF["IO_TYPE_RGBW"], "rgbw"),
+        ACTION["MROL_00"]: ActionId("MROL_00", 16, ROLLER, "rol"),
+    },
+)
+ROLLER_12 = ModuleLayout(ROLLER, 0, 0, 4, "rolBin", None, None)
+ROLLER_13 = ModuleLayout(ROLLER, 0, 0, 4, "u8", None, None)
+TABLE_106 = ModuleLayout(ROLLER, 3, 0, 6, "u8", None, TABLE["ROLLER_ANALOG"])
+VIRTUAL_15 = ModuleLayout(VIRTUAL, 2, 24, 24, "binInOut", 5, None)
+
+
+def test_a_function_overwrites_a_table_layout_on_a_shared_type() -> None:
+    roller = [fn(ROLLER, 4)]
+    assert broadcast_map([TABLE["ROLLER_ANALOG"]], roller, LAYOUTS) == {
+        12: ROLLER_12,
+        13: ROLLER_13,
+        106: TABLE_106,
+    }
+
+
+def test_one_type_reads_differently_under_two_tables() -> None:
+    roller, lamel = TABLE["ROLLER_ANALOG"], TABLE["LAMEL_ANALOG"]
+    assert broadcast_map([roller], [], LAYOUTS)[12].sf_id == ROLLER
+    assert broadcast_map([lamel], [], LAYOUTS)[12] == ModuleLayout(
+        SF["OC_U8_CNT"], 0, 0, 6, "u8", None, lamel
+    )
+    both = broadcast_map([roller, lamel], [], LAYOUTS)
+    assert (both[12].table, both[13].table) == (lamel, roller)
+
+
+def test_a_sub_function_writes_after_its_function() -> None:
+    assert broadcast_map([], [fn(VIRTUAL, 0)], LAYOUTS) == {15: VIRTUAL_15}
+
+
+def test_a_later_function_wins_a_type() -> None:
+    assert broadcast_map([], [fn(VIRTUAL, 0), fn(MRDN, 9)], LAYOUTS)[15].sf_id == MRDN
+    assert broadcast_map([], [fn(MRDN, 9), fn(VIRTUAL, 0)], LAYOUTS)[15] == VIRTUAL_15
+
+
+def test_fixed_and_unknown_entries_write_nothing_and_generic_ones_write() -> None:
+    supported = [fn(SF["IO_TYPE_FLAG_BIN"], 32), fn(1, 8), fn(SF["GENERIC_BR_U8"], 18)]
+    assert broadcast_map([99], supported, LAYOUTS) == {
+        6: ModuleLayout(SF["GENERIC_BR_U8"], 0, 0, 6, "u8", None, None),
+        7: ModuleLayout(SF["GENERIC_BR_U8"], 0, 6, 6, "u8", None, None),
+    }
+
+
+def test_the_broadcast_map_is_ordered_by_type() -> None:
+    written = broadcast_map(
+        [TABLE["ROLLER_ANALOG"]], [fn(SF["GENERIC_BR_U8"], 18)], LAYOUTS
+    )
+    assert list(written) == [6, 7, 12, 13, 106]
+
+
+def test_a_later_action_id_wins_a_destination() -> None:
+    out_bin, rgbw = ACTION["OUT_BIN_00"], ACTION["RGBW_00"]
+    assert action_map([out_bin, rgbw], LAYOUTS) == {
+        0: ModuleAction(rgbw, SF["IO_TYPE_RGBW"], "rgbw")
+    }
+    assert action_map([rgbw, out_bin], LAYOUTS)[0].action_id == out_bin
+
+
+def test_the_action_map_skips_unknown_ids_and_is_ordered() -> None:
+    written = action_map([ACTION["MROL_00"], 99, ACTION["OUT_BIN_00"]], LAYOUTS)
+    assert list(written) == [0, 16]
