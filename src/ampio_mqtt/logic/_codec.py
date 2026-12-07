@@ -7,6 +7,10 @@ records and keeps every byte it does not use as the remainder, so
 
 A link table is a run of 6-byte entries. :class:`LinkTable` keeps the bytes as
 stored and reads the entries only when the length allows.
+
+A condition record is held as its raw field slices. :func:`decode_record`
+places the fields, :func:`encode_record` concatenates them, and every
+interpreted value is a property over the raw fields.
 """
 
 from __future__ import annotations
@@ -227,7 +231,8 @@ class ConditionRecord:
     """One stored condition record as its raw field slices.
 
     The constructor refuses fields that disagree with the flags or with the
-    width rules, so every instance encodes to bytes that decode back to it.
+    width rules, and a record over 254 bytes (255 is the container terminator),
+    so every instance encodes to bytes that decode back to it.
     """
 
     flags: int
@@ -282,44 +287,57 @@ class ConditionRecord:
             self.action_head[0]
         ):
             raise CodecError("the action head must be 2 bytes when escaped, else 1")
-        if self.length > 255:
-            raise CodecError(f"a record is at most 255 bytes, got {self.length}")
+        if self.length > 254:
+            raise CodecError(f"a record is at most 254 bytes, got {self.length}")
 
     @property
     def middle_function(self) -> int:
+        """The middle function, flags >> 4."""
         return self.flags >> 4
 
     @property
     def disabled(self) -> bool:
+        """True when the head has bit 7 set."""
         return bool(self.head[0] & 0x80)
 
     @property
     def is_event(self) -> bool:
+        """True when the head has bit 6 set, which makes it a 1-byte event head."""
         return bool(self.head[0] & 0x40)
 
     @property
     def address(self) -> int | None:
+        """The 29-bit trigger address. None for an event head."""
         if self.is_event:
             return None
-        return self.head[1] << 16 | self.head[2] << 8 | self.head[3]
+        return (
+            (self.head[0] & 31) << 24
+            | self.head[1] << 16
+            | self.head[2] << 8
+            | self.head[3]
+        )
 
     @property
     def id(self) -> int | None:
+        """The u16 little-endian id. None without id bytes."""
         if not self.id_bytes:
             return None
         return self.id_bytes[0] | self.id_bytes[1] << 8
 
     @property
     def group(self) -> int | None:
+        """The id masked to 10 bits. None without an id."""
         identifier = self.id
         return None if identifier is None else identifier & 1023
 
     @property
     def links_or(self) -> bool:
+        """True when the link byte has bit 4 set. False without a link byte."""
         return self.link_byte is not None and bool(self.link_byte & 0x10)
 
     @property
     def terms(self) -> tuple[Term, ...]:
+        """The broadcast terms. Empty when the data is not a whole number of terms or the function has none."""
         if self.function > 5:
             return ()
         size = 3 if self.function < 2 else 5
@@ -351,6 +369,7 @@ class ConditionRecord:
 
     @property
     def type_value(self) -> TypeValue | None:
+        """The function 6 block. None for another function or a data length other than 6."""
         if self.function != _FUNCTION_TYPE_VALUE or len(self.data) != _BLOCK_SIZE:
             return None
         data = self.data
@@ -364,6 +383,7 @@ class ConditionRecord:
 
     @property
     def int32_value(self) -> Int32Value | None:
+        """The function 7 block. None for another function or a data length other than 6."""
         if self.function != _FUNCTION_INT32 or len(self.data) != _BLOCK_SIZE:
             return None
         data = self.data
@@ -375,6 +395,7 @@ class ConditionRecord:
 
     @property
     def event_number(self) -> int | None:
+        """None for a mac head. The first term's value, or -1 without terms."""
         if not self.is_event:
             return None
         terms = self.terms
@@ -382,15 +403,18 @@ class ConditionRecord:
 
     @property
     def middle_values(self) -> bytes:
+        """The last MIDDLE_READ bytes of the tail."""
         read = MIDDLE_READ[self.middle_function]
         return self.tail[len(self.tail) - read :]
 
     @property
     def middle_unverified(self) -> bool:
+        """True for middle function 7, which Designer never interprets."""
         return self.middle_function == 7
 
     @property
     def middle_seconds(self) -> float | None:
+        """Seconds for middle functions 1, 2, 5 and 8, else None."""
         function = self.middle_function
         if function in (1, 5):
             return self.tail[-1] / 10
@@ -403,20 +427,24 @@ class ConditionRecord:
 
     @property
     def middle_count(self) -> int | None:
+        """The counter of middle function 2, else None."""
         return self.tail[-1] if self.middle_function == 2 else None
 
     @property
     def destination(self) -> int:
+        """256 | action_head[1] for an escaped action head, else action_head[0] & 0xF0."""
         if len(self.action_head) == 2:
             return 256 | self.action_head[1]
         return self.action_head[0] & 0xF0
 
     @property
     def action_function(self) -> int:
+        """The low nibble of the first action head byte."""
         return self.action_head[0] & 15
 
     @property
     def action_offset(self) -> int:
+        """The offset of the action head, as written to the A byte."""
         return (
             3
             + (self.extra_count is not None)
@@ -433,6 +461,7 @@ class ConditionRecord:
 
     @property
     def length(self) -> int:
+        """The total encoded length, as written to the L byte."""
         return self.action_offset + len(self.action_head) + len(self.action_data)
 
 

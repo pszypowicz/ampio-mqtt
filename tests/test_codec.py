@@ -1,4 +1,4 @@
-"""The condition codec: the container and the link table."""
+"""The condition codec: the container, the link table and the condition record."""
 
 from __future__ import annotations
 
@@ -308,6 +308,68 @@ def test_hand_built_widths_must_match_their_counts() -> None:
             ConditionRecord(**{**fields, **change})
 
 
+def _built(base: str = "V1", **change: object) -> ConditionRecord:
+    good = decode_record(VECTORS[base])
+    fields = {f: getattr(good, f) for f in ConditionRecord.__dataclass_fields__}
+    return ConditionRecord(**{**fields, **change})
+
+
 def test_a_block_function_with_the_wrong_length_has_no_view() -> None:
+    for size in (5, 7):
+        assert _built(function=6, data=bytes(size)).type_value is None
+        assert _built(function=7, data=bytes(size)).int32_value is None
+    assert _built(function=6, data=bytes(6)).type_value is not None
+    assert _built(function=7, data=bytes(6)).int32_value is not None
     assert decode_record(VECTORS["V6"]).int32_value is None
     assert decode_record(VECTORS["V7"]).type_value is None
+
+
+@pytest.mark.parametrize(
+    ("head", "address", "disabled"),
+    [
+        ("1f ff ff ff", 0x1FFFFFFF, False),
+        ("3f ff ff ff", 0x1FFFFFFF, False),
+        ("81 00 00 02", 0x01000002, True),
+    ],
+)
+def test_the_address_is_29_bits(head: str, address: int, disabled: bool) -> None:
+    record = _built(head=h(head))
+    assert record.address == address
+    assert record.disabled is disabled
+
+
+def test_a_record_is_at_most_254_bytes() -> None:
+    base = decode_record(VECTORS["V1"])
+    fill = 254 - base.length
+    record = _built(action_data=base.action_data + bytes(fill))
+    assert record.length == 254
+    assert decode_record(encode_record(record)) == record
+    with pytest.raises(CodecError, match="254"):
+        _built(action_data=base.action_data + bytes(fill + 1))
+
+
+def test_term_values_read_with_their_signedness() -> None:
+    wide = h("00 ff ff ff ff")
+    for function in (2, 3):
+        assert _built(function=function, data=wide).terms[0].value == 65535
+        assert _built(function=function, data=wide).terms[0].mask == 0xFFFF
+    assert _built(function=5, data=wide).terms[0].value == -1
+    narrow = h("80 ff 80")
+    for function in (0, 1):
+        term = _built(function=function, data=narrow).terms[0]
+        assert (term.mask, term.value, term.last) == (255, 128, True)
+
+
+def test_middle_function_5_reads_seconds() -> None:
+    record = _built(flags=0x50, tail=h("00 19"))
+    assert record.middle_seconds == 2.5
+    assert record.middle_count is None
+
+
+@pytest.mark.parametrize(
+    "field", ["flags", "extra_count", "broadcast_type", "link_byte", "function"]
+)
+@pytest.mark.parametrize("number", [256, -1])
+def test_an_int_field_out_of_range_is_refused(field: str, number: int) -> None:
+    with pytest.raises(CodecError):
+        _built("V3", **{field: number})
