@@ -15,6 +15,7 @@ interpreted value is a property over the raw fields.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
@@ -184,6 +185,7 @@ _FLAG_ID = 2
 _FLAG_LINK_BYTE = 1
 _FUNCTION_TYPE_VALUE = 6
 _FUNCTION_INT32 = 7
+_MIDDLE_EVENT_COUNT = 7
 _BLOCK_SIZE = 6
 
 
@@ -410,7 +412,7 @@ class ConditionRecord:
     @property
     def middle_unverified(self) -> bool:
         """True for middle function 7, which Designer never interprets."""
-        return self.middle_function == 7
+        return self.middle_function == _MIDDLE_EVENT_COUNT
 
     @property
     def middle_seconds(self) -> float | None:
@@ -559,21 +561,31 @@ class TermSpec:
 
 
 def _term_bytes(function: int, terms: Sequence[TermSpec]) -> bytes:
+    wide = function >= 2
+    mask_max = 0xFFFF if wide else 255
+    value_range = range(-32768, 32768) if function >= 4 else range(mask_max + 1)
     out = bytearray()
     for index, term in enumerate(terms):
         if not 0 <= term.operator <= 7:
             raise CodecError(f"a term operator must be 0-7, got {term.operator}")
         if not 0 <= term.byte_number <= 15:
             raise CodecError(f"a term byte number must be 0-15, got {term.byte_number}")
+        if not 0 <= term.mask <= mask_max:
+            raise CodecError(f"a term mask must be 0-{mask_max}, got {term.mask}")
+        if term.value not in value_range:
+            raise CodecError(
+                f"a term value must be {value_range.start} to "
+                f"{value_range.stop - 1}, got {term.value}"
+            )
         header = term.operator << 4 | term.byte_number
         if index == len(terms) - 1:
             header |= 0x80
         out.append(header)
         out.append(term.mask & 255)
-        if function >= 2:
+        if wide:
             out.append(term.mask >> 8 & 255)
         out.append(term.value & 255)
-        if function >= 2:
+        if wide:
             out.append(term.value >> 8 & 255)
     return bytes(out)
 
@@ -584,6 +596,12 @@ def _data_bytes(
     type_value: TypeValue | None,
     int32_value: Int32Value | None,
 ) -> bytes:
+    if type_value is not None and function != _FUNCTION_TYPE_VALUE:
+        raise CodecError("a type value belongs to function 6 only")
+    if int32_value is not None and function != _FUNCTION_INT32:
+        raise CodecError("an int32 value belongs to function 7 only")
+    if terms and function > 5:
+        raise CodecError("terms belong to functions 0 to 5 only")
     if function <= 5:
         return _term_bytes(function, terms)
     if function == _FUNCTION_TYPE_VALUE:
@@ -606,25 +624,42 @@ def _data_bytes(
     return b""
 
 
+def _ticks(seconds: float, per_second: int, limit: int) -> int:
+    if not math.isfinite(seconds) or seconds < 0:
+        raise CodecError(f"seconds must be a finite number of 0 or more, got {seconds}")
+    ticks = int(seconds * per_second)
+    if ticks > limit:
+        raise CodecError(f"seconds out of range: {seconds}")
+    return ticks
+
+
 def _tail_bytes(
     middle: int,
     function: int,
     seconds: float | None,
     count: int | None,
 ) -> bytes:
-    if middle == _FUNCTION_INT32:
+    if middle == _MIDDLE_EVENT_COUNT:
         raise CodecError("middle function 7 has no tail Designer can read back")
-    if middle in (1, 2, 5, 8) and seconds is None:
+    if middle not in (1, 2, 5, 8):
+        if seconds is not None:
+            raise CodecError(f"middle function {middle} has no seconds")
+        if count is not None:
+            raise CodecError(f"middle function {middle} has no count")
+    elif seconds is None:
         raise CodecError(f"middle function {middle} needs seconds")
-    if middle in (1, 5):
-        return bytes([0, int((seconds or 0) * 10) & 255])
-    if middle == 2:
+    elif count is not None and middle != 2:
+        raise CodecError(f"middle function {middle} has no count")
+    elif middle == 2:
         if count is None:
             raise CodecError("middle function 2 needs a count")
-        return bytes([0, 0, int((seconds or 0) * 10) & 255, count & 255])
-    if middle == 8:
-        ticks = int((seconds or 0) * 100) & 0xFFFFFF
-        return bytes(3) + ticks.to_bytes(3, "little")
+        if not 0 <= count <= 255:
+            raise CodecError(f"the count must be 0-255, got {count}")
+        return bytes([0, 0, _ticks(seconds, 10, 255), count])
+    elif middle == 8:
+        return bytes(3) + _ticks(seconds, 100, 0xFFFFFF).to_bytes(3, "little")
+    else:
+        return bytes([0, _ticks(seconds, 10, 255)])
     if middle == 9:
         return bytes([2 if 2 <= function <= 5 else 1])
     if middle == 3:
@@ -654,7 +689,10 @@ def build_record(
 ) -> ConditionRecord:
     """Make a record from meaningful values, as Designer's serializer does.
 
-    Raises :class:`CodecError` for what Designer's own reader cannot place.
+    Raises :class:`CodecError` for any input the record cannot carry unchanged,
+    so every accepted argument reads back as given. Fractional seconds are
+    truncated to whole ticks as Designer's editor does, so a decoded
+    ``middle_seconds`` can rebuild one tick short.
     """
     if not 0 <= middle_function <= 15:
         raise CodecError(f"the middle function must be 0-15, got {middle_function}")
@@ -662,6 +700,12 @@ def build_record(
         raise CodecError("at most 2 extra types")
     if links is not None and not 1 <= len(links) <= 15:
         raise CodecError("a link list holds 1 to 15 indices")
+    if links_or and links is None:
+        raise CodecError("links_or needs a link list")
+    if trigger is not None and not 0 <= trigger <= 0x1FFFFFFF:
+        raise CodecError(f"the trigger must be a 29-bit address, got {trigger}")
+    if id is not None and not 0 <= id <= 0xFFFF:
+        raise CodecError(f"the id must be 0-65535, got {id}")
     if not 0 <= action_function <= 15:
         raise CodecError(f"the action function must be 0-15, got {action_function}")
     if not 0 <= destination <= 511:
@@ -680,7 +724,7 @@ def build_record(
     else:
         head = bytes(
             [
-                (trigger >> 24) & 63 | (0x80 if disabled else 0),
+                (trigger >> 24) & 31 | (0x80 if disabled else 0),
                 (trigger >> 16) & 255,
                 (trigger >> 8) & 255,
                 trigger & 255,
@@ -693,10 +737,12 @@ def build_record(
 
     if destination & 256:
         action_head = bytes([0xF0 | action_function, destination & 255])
-    elif destination & 0xF0 == 0xF0:
+    elif destination & 15:
+        raise CodecError("a short destination has a zero low nibble")
+    elif destination == 0xF0:
         raise CodecError("a short destination cannot be 0xF0")
     else:
-        action_head = bytes([destination & 0xF0 | action_function])
+        action_head = bytes([destination | action_function])
 
     return ConditionRecord(
         flags=flags,
@@ -704,7 +750,7 @@ def build_record(
         head=head,
         broadcast_type=broadcast_type,
         extra_types=extra_types,
-        id_bytes=b"" if id is None else (id & 0xFFFF).to_bytes(2, "little"),
+        id_bytes=b"" if id is None else id.to_bytes(2, "little"),
         link_byte=link_byte,
         link_indices=b"" if links is None else links,
         function=function,

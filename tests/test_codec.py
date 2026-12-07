@@ -476,6 +476,37 @@ def test_the_builder_writes_designers_bytes(name: str) -> None:
         {"terms": [TermSpec(0, 16, 1, 1)]},
         {"terms": [TermSpec(8, 2, 1, 1)]},
         {"destination": 0xF0},
+        {"trigger": 0x20000000},
+        {"trigger": -1},
+        {"id": 65536},
+        {"id": -1},
+        {"middle_function": 2, "middle_seconds": 1.0, "middle_count": 256},
+        {"middle_function": 2, "middle_seconds": 1.0, "middle_count": -1},
+        {"middle_function": 1, "middle_seconds": -0.1},
+        {"middle_function": 1, "middle_seconds": float("nan")},
+        {"middle_function": 1, "middle_seconds": float("inf")},
+        {"middle_function": 1, "middle_seconds": 25.6},
+        {"middle_function": 5, "middle_seconds": 25.6},
+        {"middle_function": 2, "middle_seconds": 25.6, "middle_count": 1},
+        {"middle_function": 8, "middle_seconds": 167772.16},
+        {"destination": 0x05},
+        {"terms": [TermSpec(0, 2, 256, 1)]},
+        {"terms": [TermSpec(0, 2, 1, 256)]},
+        {"terms": [TermSpec(0, 2, -1, 1)]},
+        {"terms": [TermSpec(0, 2, 1, -1)]},
+        {"function": 2, "terms": [TermSpec(0, 2, 65536, 1)]},
+        {"function": 3, "terms": [TermSpec(0, 2, 1, 65536)]},
+        {"function": 4, "terms": [TermSpec(0, 2, 1, 32768)]},
+        {"function": 5, "terms": [TermSpec(0, 2, 1, -32769)]},
+        {"middle_seconds": 1.0},
+        {"middle_function": 3, "middle_seconds": 1.0},
+        {"middle_function": 1, "middle_seconds": 1.0, "middle_count": 1},
+        {"middle_count": 1},
+        {"type_value": TypeValue(0, 0, 0, 0, 0)},
+        {"int32_value": Int32Value(0, 0, 0)},
+        {"function": 6, "type_value": TypeValue(0, 0, 0, 0, 0)},
+        {"function": 9},
+        {"links_or": True},
     ],
 )
 def test_the_builder_refuses_what_designer_cannot_read_back(
@@ -490,8 +521,8 @@ def test_the_builder_refuses_what_designer_cannot_read_back(
     [
         {"middle_function": 1},
         {"middle_function": 2, "middle_seconds": 1.0},
-        {"function": 6},
-        {"function": 7},
+        {"function": 6, "terms": []},
+        {"function": 7, "terms": []},
     ],
 )
 def test_the_builder_refuses_a_missing_value(change: dict[str, Any]) -> None:
@@ -514,6 +545,48 @@ def test_the_builder_refuses_a_field_out_of_range(change: dict[str, Any]) -> Non
 
 
 def test_a_function_above_seven_has_no_data() -> None:
-    record = build_record(**{**BUILT["V1"], "function": 9})
+    record = build_record(**{**BUILT["V1"], "function": 9, "terms": []})
     assert record.data == b""
     assert record.terms == ()
+
+
+def _hex_of(**change: Any) -> bytes:
+    return encode_record(build_record(**{**BUILT["V1"], **change}))
+
+
+@pytest.mark.parametrize(
+    ("function", "expected"),
+    [
+        (0, h("10 0d 90 00 00 12 34 04 00 82 01 01 01 00 01 02")),
+        (1, h("10 0d 90 00 00 12 34 04 01 82 01 01 01 00 01 02")),
+    ],
+)
+def test_middle_9_writes_the_term_width(function: int, expected: bytes) -> None:
+    assert _hex_of(function=function, middle_function=9) == expected
+
+
+def test_middle_5_writes_below_time() -> None:
+    raw = _hex_of(middle_function=5, middle_seconds=1.5)
+    assert raw == h("11 0e 50 00 00 12 34 04 00 82 01 01 00 0f 00 01 02")
+
+
+def test_an_enabled_event_head() -> None:
+    raw = _hex_of(trigger=None)
+    assert raw == h("0c 09 00 40 04 00 82 01 01 00 01 02")
+
+
+def test_a_disabled_mac_head() -> None:
+    raw = _hex_of(disabled=True)
+    assert raw == h("0f 0c 00 80 00 12 34 04 00 82 01 01 00 01 02")
+
+
+def test_an_escaped_head_keeps_its_action_function() -> None:
+    raw = _hex_of(destination=0x1A5, action_function=3, action_data=h("01 02"))
+    assert raw == h("10 0c 00 00 00 12 34 04 00 82 01 01 f3 a5 01 02")
+
+
+def test_the_builder_stops_at_254_bytes() -> None:
+    base = len(_hex_of())
+    assert len(_hex_of(action_data=bytes(254 - base + 2))) == 254
+    with pytest.raises(CodecError):
+        _hex_of(action_data=bytes(255 - base + 2))
