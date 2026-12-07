@@ -590,6 +590,11 @@ def _term_bytes(function: int, terms: Sequence[TermSpec]) -> bytes:
     return bytes(out)
 
 
+def _check_range(name: str, low: int, high: int, number: int) -> None:
+    if not low <= number <= high:
+        raise CodecError(f"the {name} must be {low} to {high}, got {number}")
+
+
 def _data_bytes(
     function: int,
     terms: Sequence[TermSpec],
@@ -607,20 +612,28 @@ def _data_bytes(
     if function == _FUNCTION_TYPE_VALUE:
         if type_value is None:
             raise CodecError("function 6 needs a type value")
+        _check_range("type value field", 0, 255, type_value.data_type)
+        _check_range("type value field", 0, 255, type_value.data_number)
+        _check_range("type value field", 0, 255, type_value.value_type)
+        _check_range("type value field", 0, 255, type_value.operator)
+        _check_range("type value", -32768, 32767, type_value.value)
         return bytes(
             [
-                type_value.data_type & 255,
-                type_value.data_number & 255,
-                type_value.value_type & 255,
-                type_value.operator & 255,
+                type_value.data_type,
+                type_value.data_number,
+                type_value.value_type,
+                type_value.operator,
             ]
-        ) + (type_value.value & 0xFFFF).to_bytes(2, "little")
+        ) + type_value.value.to_bytes(2, "little", signed=True)
     if function == _FUNCTION_INT32:
         if int32_value is None:
             raise CodecError("function 7 needs an int32 value")
-        return bytes([int32_value.data_number & 255, int32_value.operator & 255]) + (
-            int32_value.value & 0xFFFFFFFF
-        ).to_bytes(4, "little")
+        _check_range("int32 field", 0, 255, int32_value.data_number)
+        _check_range("int32 field", 0, 255, int32_value.operator)
+        _check_range("int32 value", -(2**31), 2**31 - 1, int32_value.value)
+        return bytes(
+            [int32_value.data_number, int32_value.operator]
+        ) + int32_value.value.to_bytes(4, "little", signed=True)
     return b""
 
 

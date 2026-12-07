@@ -507,6 +507,28 @@ def test_the_builder_writes_designers_bytes(name: str) -> None:
         {"function": 6, "type_value": TypeValue(0, 0, 0, 0, 0)},
         {"function": 9},
         {"links_or": True},
+        *[
+            {"function": 6, "terms": [], "type_value": TypeValue(*fields)}
+            for fields in (
+                (256, 0, 0, 0, 0),
+                (-1, 0, 0, 0, 0),
+                (0, 256, 0, 0, 0),
+                (0, 0, 256, 0, 0),
+                (0, 0, 0, 256, 0),
+                (0, 0, 0, 0, 32768),
+                (0, 0, 0, 0, -32769),
+            )
+        ],
+        *[
+            {"function": 7, "terms": [], "int32_value": Int32Value(*fields)}
+            for fields in (
+                (256, 0, 0),
+                (-1, 0, 0),
+                (0, 256, 0),
+                (0, 0, 2**31),
+                (0, 0, -(2**31) - 1),
+            )
+        ],
     ],
 )
 def test_the_builder_refuses_what_designer_cannot_read_back(
@@ -590,3 +612,21 @@ def test_the_builder_stops_at_254_bytes() -> None:
     assert len(_hex_of(action_data=bytes(254 - base + 2))) == 254
     with pytest.raises(CodecError):
         _hex_of(action_data=bytes(255 - base + 2))
+
+
+@pytest.mark.parametrize("value", [-32768, 32767])
+def test_type_value_edges_round_trip(value: int) -> None:
+    given = TypeValue(255, 0, 255, 255, value)
+    record = build_record(
+        **{**BUILT["V1"], "function": 6, "terms": [], "type_value": given}
+    )
+    assert decode_record(encode_record(record)).type_value == given
+
+
+@pytest.mark.parametrize("value", [-(2**31), 2**31 - 1])
+def test_int32_edges_round_trip(value: int) -> None:
+    given = Int32Value(255, 255, value)
+    record = build_record(
+        **{**BUILT["V1"], "function": 7, "terms": [], "int32_value": given}
+    )
+    assert decode_record(encode_record(record)).int32_value == given
