@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import base64
 import os
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +13,10 @@ import pytest
 
 from ampio_mqtt.logic import load_snapshot
 from ampio_mqtt.logic._codec import (
+    BROADCAST_FUNCTION_NAMES,
+    MIDDLE_FUNCTION_NAMES,
+    MIDDLE_TAIL,
+    OPERATOR_NAMES,
     CodecError,
     ConditionRecord,
     Container,
@@ -690,6 +695,72 @@ def test_no_table_or_a_malformed_one_adds_no_link_parts() -> None:
         description_key(decode_record(VECTORS["V3"]), LinkTable(TABLE + h("00")))
         == bare
     )
+
+
+def test_the_name_tables_key_every_wire_value() -> None:
+    assert list(BROADCAST_FUNCTION_NAMES) == list(range(256))
+    assert list(MIDDLE_FUNCTION_NAMES) == list(MIDDLE_TAIL)
+    assert list(OPERATOR_NAMES) == list(range(256))
+
+
+def test_the_name_tables_use_designer_names_and_unknown_otherwise() -> None:
+    functions = [BROADCAST_FUNCTION_NAMES[n] for n in (0, 1, 2, 3, 4, 5, 6, 7, 8, 255)]
+    assert functions == [
+        "and1byte",
+        "or1byte",
+        "and2ubyte",
+        "or2ubyte",
+        "and2byte",
+        "or2byte",
+        "typeVal",
+        "i32",
+        "unknown_8",
+        "unknown_255",
+    ]
+    assert [MIDDLE_FUNCTION_NAMES[n] for n in range(16)] == [
+        "simple",
+        "aboveTime",
+        "counter",
+        "differentPrevState",
+        "negation",
+        "belowTime",
+        "event",
+        "eventCnt",
+        "aboveTimeLong",
+        "differentPrev",
+        *(f"unknown_{n}" for n in range(10, 16)),
+    ]
+    assert [OPERATOR_NAMES[n] for n in (0, 1, 2, 3, 4, 5, 6, 7, 200)] == [
+        "equal",
+        "less",
+        "greater",
+        "notEqual",
+        "any",
+        "greaterEqual",
+        "lessEqual",
+        "unknown_7",
+        "unknown_200",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("function", "combine"),
+    [
+        (0, "and"),
+        (1, "or"),
+        (2, "and"),
+        (3, "or"),
+        (4, "and"),
+        (5, "or"),
+        (6, "and"),
+        (7, "and"),
+        (8, "and"),
+        (255, "and"),
+    ],
+)
+def test_combine_follows_the_broadcast_function(function: int, combine: str) -> None:
+    record = replace(decode_record(V1), function=function, data=b"")
+    assert record.combine == combine
 
 
 _SNAPSHOT = os.environ.get("AMPIO_TEST_SNAPSHOT")

@@ -185,6 +185,50 @@ MIDDLE_READ: Mapping[int, int] = {
     15: 0,
 }
 
+# Broadcast function -> its name. Designer names 0-7, and every other value
+# reads unknown_<n>.
+BROADCAST_FUNCTION_NAMES: Mapping[int, str] = {
+    0: "and1byte",
+    1: "or1byte",
+    2: "and2ubyte",
+    3: "or2ubyte",
+    4: "and2byte",
+    5: "or2byte",
+    6: "typeVal",
+    7: "i32",
+    **{function: f"unknown_{function}" for function in range(8, 256)},
+}
+
+# Middle function -> its name. Designer names 0-9, and 10-15 read unknown_<n>.
+MIDDLE_FUNCTION_NAMES: Mapping[int, str] = {
+    0: "simple",
+    1: "aboveTime",
+    2: "counter",
+    3: "differentPrevState",
+    4: "negation",
+    5: "belowTime",
+    6: "event",
+    7: "eventCnt",
+    8: "aboveTimeLong",
+    9: "differentPrev",
+    **{middle: f"unknown_{middle}" for middle in range(10, 16)},
+}
+
+# Operator -> its name. A term operator is 0-7 and a block operator is a byte.
+# Designer names 0-6, and every other value reads unknown_<n>.
+OPERATOR_NAMES: Mapping[int, str] = {
+    0: "equal",
+    1: "less",
+    2: "greater",
+    3: "notEqual",
+    4: "any",
+    5: "greaterEqual",
+    6: "lessEqual",
+    **{operator: f"unknown_{operator}" for operator in range(7, 256)},
+}
+
+_OR_FUNCTIONS = (1, 3, 5)
+
 _FLAG_EXTRA = 8
 _FLAG_ID_OR_LINKS = 4
 _FLAG_ID = 2
@@ -302,6 +346,12 @@ class ConditionRecord:
     def middle_function(self) -> int:
         """The middle function, flags >> 4."""
         return self.flags >> 4
+
+    @property
+    def combine(self) -> str:
+        """How the term predicates join: ``"or"`` for broadcast functions 1, 3
+        and 5, ``"and"`` for every other function."""
+        return "or" if self.function in _OR_FUNCTIONS else "and"
 
     @property
     def disabled(self) -> bool:
