@@ -5,7 +5,10 @@ several ids with very different stability properties. Replacement is the
 relevant axis. When a module is physically swapped, which fields stay the same,
 and which do not?
 
-Authoritative source: [`src/ampio_mqtt/models.py`](../src/ampio_mqtt/models.py).
+Authoritative sources: [`src/ampio_mqtt/models.py`](../src/ampio_mqtt/models.py)
+owns the object and module models.
+[`src/ampio_mqtt/_address.py`](../src/ampio_mqtt/_address.py) owns
+`ModuleAddress`.
 
 The rest of this area is on its own pages.
 

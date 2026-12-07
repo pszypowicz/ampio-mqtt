@@ -21,7 +21,8 @@ explicit beta posture above and is no longer the supported upgrade path.
   checkers only. `ModuleAddress` now lives in a module of its own, which both
   `models` and `classification` import at runtime. Import it from `ampio_mqtt`.
   `ampio_mqtt.models` still holds the name at runtime, but a strict type checker
-  no longer treats it as an export of that module.
+  no longer treats it as an export of that module. A pickled `ModuleAddress`
+  names `ampio_mqtt._address`, so an older library version cannot load it.
 
 ## 0.80.0
 
