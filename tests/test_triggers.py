@@ -38,10 +38,12 @@ from ampio_mqtt.logic._triggers import (
     NO_LAYOUT,
     NO_LINK_BIT,
     NO_TRIGGER_TYPE,
+    NO_VALUE,
     NOT_ONE_BIT,
     NOT_WHOLE_TERMS,
     PROTOCOL_25,
     SHORT_BLOCK,
+    WIDTH_MISMATCH,
     BroadcastTrigger,
     DanglingLink,
     EventTrigger,
@@ -871,3 +873,237 @@ def test_each_module_resolves_through_its_own_leaf_tree() -> None:
         assert isinstance(state, Predicate)
         assert state.leaf == key(VIRTUAL, 1, 0, source)
         assert state.in_tree
+
+
+CELSIUS = "\u00b0C"
+TEMPERATURE, LUX_IAQ, LIGHT, VOLTAGE, ZERO_TEN = 69, 74, 65, 96, 83
+PLUS_10K, HUMIDITY, GENERIC_I16, GENERIC_AU16 = 285, 72, 1004, 1003
+TYPE_VALUES, DALI_LUX, VALUE_TEMP, GENERIC_I32 = 1100, 77, 110, 1005
+VALUES = make_catalogue(
+    {
+        RGBW: function(
+            "IO_TYPE_RGBW",
+            "u8",
+            visual="rgbw",
+            fixed=True,
+            broadcasts={73: layout(2, 4, "u8")},
+        ),
+        TEMPERATURE: function(
+            "TEMPERATURE_CNT",
+            "temperature",
+            visual="temperature",
+            subs={2: sub("temperatureRO")},
+        ),
+        LUX_IAQ: function("LUX_IAQ_PRESSURE", "ampio16", visual="LuxIaqPressure"),
+        LIGHT: function("LIGHT", "u16", visual="valueU16"),
+        VOLTAGE: function("MRDN_VOLTAGE", "i16Mul10", visual="valueU16"),
+        ZERO_TEN: function("IN_0_10V_CNT", "i16Mul100", visual="valueU16"),
+        PLUS_10K: function("IN_0_10V_PLUS_10K_CNT", "u16Mul100Plus10k"),
+        HUMIDITY: function("HUMIDITY_PRESSURE", "u16", visual="HumidityPressure"),
+        GENERIC_I16: function(
+            "GENERIC_BR_I16", "i16", generic=True, broadcasts={70: layout(0, 3, "i16")}
+        ),
+        GENERIC_AU16: function(
+            "GENERIC_BR_AU16",
+            "ampio16",
+            visual="slider",
+            generic=True,
+            broadcasts={34: layout(0, 9, "ampio16")},
+        ),
+        TYPE_VALUES: function(
+            "FIXED_BR_TYPE_VAL",
+            "TypeVal",
+            fixed=True,
+            broadcasts={
+                133: layout(0, 256, "TypeVal"),
+                134: layout(256, 256, "TypeVal"),
+            },
+        ),
+        DALI_LUX: function("DALI_LUX_CNT", "TypeVal", visual="Lux"),
+        VALUE_TEMP: function("BR_TYPE_VAL_TEMP", "TypeVal", visual="PreciseTemp"),
+        GENERIC_I32: function(
+            "GENERIC_BR_I32",
+            "u32",
+            visual="ValueU32",
+            generic=True,
+            broadcasts={24: layout(0, 32, "u32")},
+        ),
+    }
+)
+
+
+def mapped(
+    sf_id: int, data_type: str, io_offset: int = 0, sub_sf_id: int = 0
+) -> ModuleLayout:
+    return ModuleLayout(sf_id, sub_sf_id, io_offset, 3, data_type, None, None)
+
+
+VALUE_MODULE = module(
+    supported=[fn(RGBW, 4), fn(TEMPERATURE, 3), fn(LUX_IAQ, 3), fn(DALI_LUX, 64)],
+    broadcasts={
+        6: mapped(TEMPERATURE, "temperature"),
+        7: mapped(TEMPERATURE, "temperature", sub_sf_id=2),
+        8: mapped(TEMPERATURE, "temperature", sub_sf_id=5),
+        34: mapped(LUX_IAQ, "ampio16"),
+        35: mapped(LUX_IAQ, "ampio16", 1),
+        36: mapped(LIGHT, "u16"),
+        68: mapped(VOLTAGE, "i16Mul10"),
+        69: mapped(ZERO_TEN, "i16Mul100"),
+        71: mapped(PLUS_10K, "u16Mul100Plus10k"),
+        72: mapped(HUMIDITY, "u16"),
+        90: mapped(DALI_LUX, "u8"),
+    },
+)
+
+
+def values(record: ConditionRecord) -> tuple[object, ...]:
+    return resolve(record, VALUE_MODULE, catalogue=VALUES).states
+
+
+def test_a_byte_value_counts_from_the_layout_offset() -> None:
+    assert values(broadcast(73, term(2, 3, 0xFF, 200), function=1)) == (
+        Predicate(0, key(RGBW, 0, 3), "greater", 200, None, Via.FIXED, True),
+    )
+
+
+def test_a_value_term_reads_its_operator_as_written() -> None:
+    assert values(broadcast(73, term(4, 2, 0, 0))) == (
+        Predicate(0, key(RGBW, 0, 2), "any", 0, None, Via.FIXED, True),
+    )
+    assert values(broadcast(73, term(0, 2, 0, 0))) == (
+        RawPredicate(0, (key(RGBW, 0, 2),), "equal", 0, 0, Via.FIXED, True),
+    )
+    assert values(broadcast(73, term(0, 2, 0x0F, 5))) == (
+        RawPredicate(0, (key(RGBW, 0, 2),), "equal", 0x0F, 5, Via.FIXED, True),
+    )
+
+
+@pytest.mark.parametrize(
+    ("record", "reason", "via"),
+    [
+        (broadcast(73, term(0, 1, 0xFF, 1)), NO_VALUE, Via.FIXED),
+        (broadcast(73, term(0, 8, 0xFF, 1)), NO_VALUE, Via.FIXED),
+        (broadcast(73, term(0, 2, 0xFFFF, 1), function=2), WIDTH_MISMATCH, Via.FIXED),
+        (broadcast(6, term(0, 3, 0xFFFF, 1), function=2), NO_VALUE, Via.MODULE),
+        (broadcast(6, term(0, 8, 0xFFFF, 1), function=2), NO_VALUE, Via.MODULE),
+        (broadcast(6, term(0, 2, 0xFF, 1)), WIDTH_MISMATCH, Via.MODULE),
+    ],
+)
+def test_a_term_off_the_value_bytes_is_unresolved_at_its_byte(
+    record: ConditionRecord, reason: str, via: Via
+) -> None:
+    byte = record.terms[0].byte_number
+    assert values(record) == (
+        Unresolved(0, reason, record.broadcast_type, byte, None, via),
+    )
+
+
+@pytest.mark.parametrize(
+    ("broadcast_type", "byte", "raw", "leaf", "value", "unit", "in_tree"),
+    [
+        (6, 4, 1215, (TEMPERATURE, 0, 1), 21.5, CELSIUS, True),
+        (7, 2, 980, (TEMPERATURE, 2, 0), -2.0, CELSIUS, False),
+        (8, 2, 1000, (TEMPERATURE, 5, 0), 0.0, None, False),
+        (34, 2, 10423, (LUX_IAQ, 0, 0), 42.3, "lux", True),
+        (34, 4, 10100, (LUX_IAQ, 0, 1), 10.0, "IAQ", True),
+        (34, 6, 20132, (LUX_IAQ, 0, 2), 1013.2, "hPa", True),
+        (35, 6, 10000, (LUX_IAQ, 0, 3), 0.0, None, False),
+        (36, 2, 640, (LIGHT, 0, 0), 640, "lux", False),
+        (68, 4, 2305, (VOLTAGE, 0, 1), 230.5, "V", False),
+        (69, 2, 750, (ZERO_TEN, 0, 0), 7.5, "V", False),
+        (71, 2, 10750, (PLUS_10K, 0, 0), 7.5, None, False),
+        (72, 2, 45, (HUMIDITY, 0, 0), 45, "%", False),
+        (72, 6, 1013, (HUMIDITY, 0, 2), 1013, "hPa", False),
+    ],
+)
+def test_a_two_byte_value_is_scaled_and_has_the_unit_of_its_leaf(
+    broadcast_type: int,
+    byte: int,
+    raw: int,
+    leaf: tuple[int, int, int],
+    value: float,
+    unit: str | None,
+    in_tree: bool,
+) -> None:
+    record = broadcast(broadcast_type, term(1, byte, 0xFFFF, raw), function=2)
+    assert values(record) == (
+        Predicate(0, key(*leaf), "less", value, unit, Via.MODULE, in_tree),
+    )
+
+
+def test_a_generic_value_reads_through_the_generic_set() -> None:
+    record = broadcast(34, term(2, 4, 0xFFFF, 10250), function=2)
+    assert resolve(record, catalogue=VALUES).states == (
+        Predicate(
+            0, key(GENERIC_AU16, 0, 1), "greater", 25.0, None, Via.GENERIC, False
+        ),
+    )
+
+
+def test_a_signed_value_keeps_its_sign() -> None:
+    record = broadcast(70, term(1, 6, 0xFFFF, -5), function=4)
+    assert values(record) == (
+        Predicate(0, key(GENERIC_I16, 0, 2), "less", -5, None, Via.GENERIC, False),
+    )
+
+
+def type_value(
+    broadcast_type: int, data_type: int, number: int, operator: int, value: int
+) -> ConditionRecord:
+    return broadcast(
+        broadcast_type,
+        function=6,
+        type_value=TypeValue(data_type, number, 1, operator, value),
+    )
+
+
+def test_a_type_value_names_its_function_and_counts_from_the_layout_offset() -> None:
+    assert values(type_value(133, DALI_LUX, 5, 1, 300)) == (
+        Predicate(None, key(DALI_LUX, 0, 5), "less", 300, "lux", Via.FIXED, True),
+    )
+    assert values(type_value(134, DALI_LUX, 5, 0, 300)) == (
+        Predicate(None, key(DALI_LUX, 0, 261), "equal", 300, "lux", Via.FIXED, False),
+    )
+    assert values(type_value(133, VALUE_TEMP, 0, 2, 2150)) == (
+        Predicate(None, key(VALUE_TEMP, 0, 0), "greater", 2150, None, Via.FIXED, False),
+    )
+
+
+def test_a_type_value_from_a_knx_source_names_a_knx_leaf() -> None:
+    knx = 0x11010203
+    record = broadcast(
+        133, function=6, source=knx, type_value=TypeValue(DALI_LUX, 7, 1, 0, 20)
+    )
+    found = resolve(record, VALUE_MODULE, catalogue=VALUES)
+    assert not found.known_source
+    assert found.states == (
+        Predicate(
+            None, key(DALI_LUX, 0, 7, knx, 5), "equal", 20, "lux", Via.FIXED, False
+        ),
+    )
+
+
+def test_a_type_value_resolver_needs_its_block() -> None:
+    assert values(type_value(90, 0, 4, 0, 12)) == (
+        Predicate(None, key(DALI_LUX, 0, 4), "equal", 12, "lux", Via.MODULE, True),
+    )
+    assert values(broadcast(90, term(0, 2, 0xFF, 1))) == (
+        Unresolved(None, FUNCTION_MISMATCH, 90, via=Via.MODULE),
+    )
+    short = replace(type_value(90, 0, 4, 0, 12), data=b"\x00")
+    assert values(short) == (Unresolved(None, SHORT_BLOCK, 90, via=Via.MODULE),)
+
+
+def test_an_int32_block_names_its_number() -> None:
+    record = broadcast(24, function=7, int32_value=Int32Value(3, 2, -70000))
+    assert values(record) == (
+        Predicate(
+            None, key(GENERIC_I32, 0, 3), "greater", -70000, None, Via.GENERIC, False
+        ),
+    )
+    assert values(broadcast(24, term(0, 2, 0xFF, 1))) == (
+        Unresolved(None, FUNCTION_MISMATCH, 24, via=Via.GENERIC),
+    )
+    assert values(replace(record, data=b"\x00")) == (
+        Unresolved(None, SHORT_BLOCK, 24, via=Via.GENERIC),
+    )

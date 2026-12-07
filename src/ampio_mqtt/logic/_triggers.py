@@ -138,6 +138,8 @@ NOT_ONE_BIT = "the link layout is not one bit per io"
 NOT_WHOLE_TERMS = "the data is not a whole number of terms"
 BIT_OUTSIDE = "the bit is outside the layout's bytes"
 MASK_OUTSIDE = "the mask covers a bit outside the layout's bytes"
+NO_VALUE = "the byte starts no value of the layout"
+WIDTH_MISMATCH = "the term width does not match the value"
 
 
 def refused_source(refusal: str) -> str:
@@ -404,11 +406,165 @@ def _screen_mask_term(scope: _Scope, index: int, term: Term) -> list[State]:
     return _split(scope, index, term, place)
 
 
+_CELSIUS = "\u00b0C"
+# The unit by the leaf's visual type, for the visual types whose unit
+# depends on the io.
+_UNIT_BY_IO: Mapping[str, tuple[str | None, ...]] = {
+    "HumidityPressureMic": ("%", "hPa", None),
+    "HumidityPressure": ("%", "hPa", "hPa"),
+    "LuxIaqPressure": ("lux", "IAQ", "hPa"),
+}
+# The unit by the leaf's visual type.
+_UNIT_BY_VISUAL: Mapping[str, str | None] = {
+    "temperature": _CELSIUS,
+    "temperatureRO": _CELSIUS,
+    "temperatureRW": _CELSIUS,
+    "ow": _CELSIUS,
+    "owOld": _CELSIUS,
+    "CO2": "ppm",
+    "blindSlat": None,
+    "blind": None,
+    "KeyLock": None,
+    "buzzer": None,
+}
+# The functions whose values are lux, and the one whose values are volts
+# whatever its visual type.
+LUX_FUNCTIONS = ("DALI_LUX_CNT", "LIGHT")
+VOLT_FUNCTION = "MRDN_VOLTAGE"
+
+
+def _unit(scope: _Scope, sub_sf_id: int, io: int) -> str | None:
+    """The unit of a leaf's value, from its visual type and its function."""
+    function = scope.catalogue.special_functions[scope.sf_id]
+    if sub_sf_id == 0:
+        visual = function.visual_type
+    else:
+        sub = function.sub_functions.get(sub_sf_id)
+        visual = None if sub is None else sub.visual_type
+    if visual is not None:
+        if visual in _UNIT_BY_IO:
+            units = _UNIT_BY_IO[visual]
+            return units[io] if io < len(units) else None
+        if visual in _UNIT_BY_VISUAL:
+            return _UNIT_BY_VISUAL[visual]
+    special = scope.names.special_function
+    if scope.sf_id in (special[name] for name in LUX_FUNCTIONS):
+        return "lux"
+    if visual == "valueU16" or scope.sf_id == special[VOLT_FUNCTION]:
+        return "V"
+    return None
+
+
+type _Convert = Callable[[int], float]
+
+
+def _same(raw: int) -> float:
+    return raw
+
+
+def _value(
+    scope: _Scope,
+    index: int,
+    term: Term,
+    sub_sf_id: int,
+    io: int,
+    convert: _Convert,
+    *,
+    wide: bool,
+) -> State:
+    """The state of a term on one whole value, one byte or two when wide.
+
+    Operator any, or a mask over the whole value, gives a leaf state with the
+    converted value. Any other mask keeps the raw comparison.
+    """
+    if scope.wide != wide:
+        return scope.unresolved(index, WIDTH_MISMATCH, term.byte_number)
+    if term.operator == _ANY or term.mask == (0xFFFF if wide else 0xFF):
+        op = OPERATOR_NAMES[term.operator]
+        unit = _unit(scope, sub_sf_id, io)
+        return scope.predicate(index, sub_sf_id, io, op, convert(term.value), unit)
+    return scope.raw(index, [(sub_sf_id, io)], term)
+
+
+def _byte_term(scope: _Scope, index: int, term: Term) -> list[State]:
+    """One value per byte, in bytes 2-7."""
+    byte = term.byte_number
+    if not _FIRST_DATA_BYTE <= byte <= _LAST_DATA_BYTE:
+        return [scope.unresolved(index, NO_VALUE, byte)]
+    layout = scope.layout
+    io = layout.io_offset + byte - 2
+    return [_value(scope, index, term, layout.sub_sf_id, io, _same, wide=False)]
+
+
+def _word(convert: _Convert) -> _ReadTerm:
+    """One 2-byte value at each of bytes 2, 4 and 6, converted by ``convert``."""
+
+    def read(scope: _Scope, index: int, term: Term) -> list[State]:
+        byte = term.byte_number
+        if byte not in (2, 4, 6):
+            return [scope.unresolved(index, NO_VALUE, byte)]
+        layout = scope.layout
+        io = layout.io_offset + (byte - 2) // 2
+        return [_value(scope, index, term, layout.sub_sf_id, io, convert, wide=True)]
+
+    return read
+
+
+def _block_state(
+    scope: _Scope, number: int, operator: int, value: int, group: int = CAN_GROUP
+) -> State:
+    """The one state of a block: its number counts from the layout's io offset,
+    and its value has no scale."""
+    layout = scope.layout
+    io = layout.io_offset + number
+    op = OPERATOR_NAMES[operator]
+    unit = _unit(scope, layout.sub_sf_id, io)
+    return scope.predicate(None, layout.sub_sf_id, io, op, value, unit, group=group)
+
+
+# A typeVal source whose address has these bits is a KNX device, and its
+# leaves are in the KNX mac group.
+_KNX_BITS = 0x11010000
+KNX_GROUP = 5
+
+
+def _type_value(scope: _Scope) -> list[State]:
+    record = scope.record
+    if record.function != 6:
+        return [scope.unresolved(None, FUNCTION_MISMATCH)]
+    block = record.type_value
+    if block is None:
+        return [scope.unresolved(None, SHORT_BLOCK)]
+    knx = scope.source & _KNX_BITS == _KNX_BITS
+    group = KNX_GROUP if knx else CAN_GROUP
+    return [_block_state(scope, block.data_number, block.operator, block.value, group)]
+
+
+def _int32(scope: _Scope) -> list[State]:
+    record = scope.record
+    if record.function != 7:
+        return [scope.unresolved(None, FUNCTION_MISMATCH)]
+    block = record.int32_value
+    if block is None:
+        return [scope.unresolved(None, SHORT_BLOCK)]
+    return [_block_state(scope, block.data_number, block.operator, block.value)]
+
+
 # The trigger type of a layout's function -> its resolver.
 _RESOLVERS: Mapping[str, _Resolve] = {
     "binInOut": _per_term(_in_out_term),
     "bin": _per_term(_bin_term),
     "ScMaskInMask": _per_term(_screen_mask_term),
+    "u8": _per_term(_byte_term),
+    "temperature": _per_term(_word(lambda raw: (raw - 1000) / 10)),
+    "i16": _per_term(_word(_same)),
+    "i16Mul10": _per_term(_word(lambda raw: raw / 10)),
+    "i16Mul100": _per_term(_word(lambda raw: raw / 100)),
+    "u16": _per_term(_word(_same)),
+    "u16Mul100Plus10k": _per_term(_word(lambda raw: (raw - 10000) / 100)),
+    "ampio16": _per_term(_word(lambda raw: (raw - 10000) / 10)),
+    "TypeVal": _type_value,
+    "u32": _int32,
 }
 
 
@@ -418,6 +574,8 @@ def trigger_members() -> Iterator[Member]:
     yield OUTPUTS
     yield _MASK_SCREEN
     yield _MASK_INPUT
+    for name in (*LUX_FUNCTIONS, VOLT_FUNCTION):
+        yield ("special_function", name)
 
 
 class TriggerResolver:
