@@ -455,7 +455,7 @@ def test_the_source_is_known_when_a_device_entry_has_its_user_mac() -> None:
             no_resolver("event"),
             Via.FIXED,
         ),
-        (broadcast(133, term(0, 2, 1, 1)), NO_FUNCTION, Via.FIXED),
+        (broadcast(133, term(0, 2, 1, 1)), FUNCTION_MISMATCH, Via.FIXED),
         (
             broadcast(133, function=6, type_value=TypeValue(99, 0, 0, 0, 1)),
             NO_FUNCTION,
@@ -496,7 +496,7 @@ def test_a_record_without_terms_tests_nothing_once_its_resolver_is_found() -> No
     )
 
 
-def test_an_extra_type_names_the_function_of_a_type_value_layout() -> None:
+def test_a_term_record_on_a_type_value_layout_does_not_match() -> None:
     record = build_record(
         trigger=SOURCE,
         broadcast_type=133,
@@ -506,9 +506,7 @@ def test_an_extra_type_names_the_function_of_a_type_value_layout() -> None:
         destination=0,
         action_function=0,
     )
-    assert states(record) == (
-        Predicate(0, key(FLAG, 0, 10), "equal", 1, None, Via.FIXED, True),
-    )
+    assert states(record) == (Unresolved(None, FUNCTION_MISMATCH, 133, via=Via.FIXED),)
 
 
 def test_a_resolver_needs_the_in_out_names() -> None:
@@ -734,3 +732,142 @@ def test_an_index_past_the_table_dangles() -> None:
     found = links(whole + whole[:5], 0, 1)
     assert isinstance(found[0], LinkMember)
     assert found[1] == DanglingLink(1)
+
+
+TWO = 50
+LAYOUTS = make_catalogue(
+    {
+        TWO: function(
+            "TWO_LAYOUTS",
+            "bin",
+            fixed=True,
+            broadcasts={128: layout(0, 32, "bin"), 129: layout(32, 32, "bin")},
+        ),
+    }
+)
+
+
+def test_an_io_at_or_past_the_io_count_is_outside_the_layout() -> None:
+    assert resolve(
+        broadcast(128, term(0, 6, 1, 1)), SOURCE_MODULE, catalogue=LAYOUTS
+    ).states == (Unresolved(0, BIT_OUTSIDE, 128, 6, 0, Via.FIXED),)
+    assert resolve(
+        broadcast(128, term(2, 6, 3, 0)), SOURCE_MODULE, catalogue=LAYOUTS
+    ).states == (Unresolved(0, MASK_OUTSIDE, 128, 6, None, Via.FIXED),)
+    assert resolve(
+        broadcast(129, term(0, 2, 1, 1)), SOURCE_MODULE, catalogue=LAYOUTS
+    ).states == (Predicate(0, key(TWO, 0, 32), "equal", 1, None, Via.FIXED, False),)
+    resolver = TriggerResolver(module_maps(SOURCE_MODULE), LAYOUTS)
+    record = broadcast(128, term(0, 2, 1, 1), links=bytes([0, 1]))
+    table = LinkTable(entry(SOURCE, 128, 7, 0) + entry(SOURCE, 128, 6, 7))
+    past, last = resolver.links(record, table)
+    assert isinstance(past, LinkMember)
+    assert past.state == Unresolved(None, BIT_OUTSIDE, 128, 7, 0, Via.FIXED)
+    assert isinstance(last, LinkMember)
+    assert last.state == Unresolved(None, BIT_OUTSIDE, 128, 6, 7, Via.FIXED)
+
+
+def test_a_nonzero_term_index_is_kept_on_every_term_state() -> None:
+    first = term(0, 2, 1, 1)
+    (_, raw) = states(broadcast(15, first, term(2, 5, 0x03, 0)))
+    assert isinstance(raw, RawPredicate)
+    assert raw.term == 1
+    assert states(broadcast(15, first, term(0, 1, 1, 1)))[1] == Unresolved(
+        1, BIT_OUTSIDE, 15, 1, 0, Via.GENERIC
+    )
+    assert states(broadcast(15, term(0, 2, 1, 1), term(2, 7, 0x0101, 0), function=2))[
+        1
+    ] == Unresolved(1, MASK_OUTSIDE, 15, 7, None, Via.GENERIC)
+
+
+def test_an_unresolved_split_bit_gives_its_own_byte_and_bit() -> None:
+    assert states(broadcast(15, term(0, 1, 0x20, 0x20))) == (
+        Unresolved(0, BIT_OUTSIDE, 15, 1, 5, Via.GENERIC),
+    )
+    assert states(broadcast(15, term(0, 7, 0x0200, 0x0200), function=2)) == (
+        Unresolved(0, BIT_OUTSIDE, 15, 8, 1, Via.GENERIC),
+    )
+
+
+def test_a_link_failure_keeps_a_nonzero_bit_and_byte_on_every_path() -> None:
+    other = 0x2B3C
+    refused = module(user=other, factory=0x77, index=1, refusal="no maps")
+    mapped = ModuleLayout(MRDN, 2, 0, 24, "bin", 5, None)
+    start = module(broadcasts={15: mapped})
+    cases = [
+        (entry(SOURCE, 99, 5, 3), [SOURCE_MODULE], NO_LAYOUT, None),
+        (
+            entry(other, 15, 5, 3),
+            [SOURCE_MODULE, refused],
+            refused_source("no maps"),
+            None,
+        ),
+        (entry(SOURCE, 73, 5, 3), [SOURCE_MODULE], NOT_ONE_BIT, Via.FIXED),
+        (entry(SOURCE, 15, 4, 3), [start], BIT_OUTSIDE, Via.MODULE),
+    ]
+    for raw, modules, reason, via in cases:
+        (member,) = links(raw, 0, modules=modules)
+        assert isinstance(member, LinkMember)
+        assert member.state == Unresolved(None, reason, raw[4], raw[5] & 15, 3, via)
+
+
+def test_the_fixed_set_wins_over_the_generic_set() -> None:
+    both = make_catalogue(
+        {
+            60: function(
+                "FIXED_ONE", "bin", fixed=True, broadcasts={70: layout(0, 8, "bin")}
+            ),
+            61: function(
+                "GENERIC_ONE", "bin", generic=True, broadcasts={70: layout(8, 8, "bin")}
+            ),
+        }
+    )
+    assert lookup(70, None, both) == Layout(60, 0, 0, 8, "bin", None, Via.FIXED)
+
+
+def test_a_negative_two_byte_value_keeps_its_bits_under_the_width_mask() -> None:
+    found = states(broadcast(15, term(0, 2, 0xFFFF, -1), function=4))
+    assert len(found) == 16
+    assert all(isinstance(state, Predicate) and state.value == 1 for state in found)
+
+
+def test_an_event_with_data_but_no_terms_hears_no_number() -> None:
+    record = replace(
+        build_record(
+            trigger=None,
+            broadcast_type=43,
+            function=2,
+            terms=(),
+            destination=0,
+            action_function=0,
+        ),
+        data=b"\x82\x01",
+    )
+    assert TriggerResolver(module_maps(), BITS).trigger(record) == EventTrigger(None)
+
+
+def test_a_resolver_needs_the_screen_mask_names() -> None:
+    lacking = make_catalogue(
+        dict(BITS.special_functions),
+        sub_functions={k: v for k, v in SUB.items() if k != "sub_function_screen_mask"},
+    )
+    with pytest.raises(
+        CatalogueError,
+        match=r"sub_function_screen_mask\.BinInput, sub_function_screen_mask\.Screen",
+    ):
+        TriggerResolver(module_maps(), lacking)
+
+
+def test_each_module_resolves_through_its_own_leaf_tree() -> None:
+    other = 0x2B3C
+    second = module(
+        user=other, factory=0x77, index=1, supported=[fn(VIRTUAL, 0, (1, 24))]
+    )
+    resolver = TriggerResolver(module_maps(SOURCE_MODULE, second), BITS)
+    for source in (SOURCE, other, SOURCE):
+        found = resolver.trigger(broadcast(15, term(0, 2, 1, 1), source=source))
+        assert isinstance(found, BroadcastTrigger)
+        (state,) = found.states
+        assert isinstance(state, Predicate)
+        assert state.leaf == key(VIRTUAL, 1, 0, source)
+        assert state.in_tree

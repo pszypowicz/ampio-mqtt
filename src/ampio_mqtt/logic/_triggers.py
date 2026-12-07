@@ -231,12 +231,18 @@ def _in_out_place(names: Names) -> _Place:
 
 
 def _bin_place(layout: Layout) -> _Place:
-    """One bit per io from the layout's start byte, after its io offset."""
+    """One bit per io from the layout's start byte, after its io offset.
+
+    An io at or past the layout's io count is outside the layout.
+    """
     start = _FIRST_DATA_BYTE if layout.start_byte is None else layout.start_byte
+    end = layout.io_offset + layout.io_count
 
     def place(byte: int, bit: int) -> tuple[int, int] | None:
         if start <= byte <= _LAST_DATA_BYTE:
-            return layout.sub_sf_id, layout.io_offset + (byte - start) * 8 + bit
+            io = layout.io_offset + (byte - start) * 8 + bit
+            if io < end:
+                return layout.sub_sf_id, io
         return None
 
     return place
@@ -482,13 +488,12 @@ class TriggerResolver:
 
         sf_id = layout.sf_id
         if layout.data_type == "TypeVal":
-            if record.function == 6:
-                block = record.type_value
-                if block is None:
-                    return unresolved(SHORT_BLOCK)
-                named = block.data_type
-            else:
-                named = record.extra_types[0] if record.extra_types else 0
+            if record.function != 6:
+                return unresolved(FUNCTION_MISMATCH)
+            block = record.type_value
+            if block is None:
+                return unresolved(SHORT_BLOCK)
+            named = block.data_type
             if named not in self._functions:
                 return unresolved(NO_FUNCTION)
             sf_id = named
@@ -535,7 +540,7 @@ class TriggerResolver:
 
     def _tree(self, module: ModuleMap | None) -> frozenset[str]:
         """The leaf tree of a source module, empty for none or a refused one."""
-        if module is None or module.user_mac is None or module.refusal is not None:
+        if module is None or module.user_mac is None:
             return frozenset()
         tree = self._trees.get(module.index)
         if tree is None:
