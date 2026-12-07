@@ -16,6 +16,7 @@ from types import MappingProxyType
 from typing import Any
 
 from . import _protocol
+from ._address import ModuleAddress
 from .classification import input_channel_prefix
 from .errors import AmpioNotConfigured
 from .events import (
@@ -35,7 +36,6 @@ from .models import (
     AmpioServerInfo,
     CoverParameters,
     DesignerRecord,
-    ModuleAddress,
     ModuleRecord,
     PanelSettings,
 )

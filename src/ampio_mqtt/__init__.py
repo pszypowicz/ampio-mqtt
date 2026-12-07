@@ -10,6 +10,7 @@ if TYPE_CHECKING:
     # runtime import stays inside `__getattr__`.
     from .discovery import DiscoveryResult, discover
 
+from ._address import ModuleAddress
 from ._protocol import parse_module_address
 from .classification import (
     INPUT_KIND_KEYS,
@@ -59,7 +60,6 @@ from .models import (
     DesignerRecord,
     LockRefusal,
     LockTarget,
-    ModuleAddress,
     ModuleFunction,
     ModuleRecord,
     PanelLightSignal,

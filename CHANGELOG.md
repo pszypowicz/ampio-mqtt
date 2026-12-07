@@ -12,6 +12,18 @@ The prior 1.x.x stream (`1.0.0` through `1.7.0`) was a development series cut
 while the HA integration was taking shape; it has been retired in favour of the
 explicit beta posture above and is no longer the supported upgrade path.
 
+## Unreleased
+
+### Fixed
+
+- **`typing.get_type_hints(classify)` resolves the `address` annotation.** It
+  raised `NameError`, because `classification` imported `ModuleAddress` for type
+  checkers only. `ModuleAddress` now lives in a module of its own, which both
+  `models` and `classification` import at runtime. Import it from `ampio_mqtt`.
+  `ampio_mqtt.models` still holds the name at runtime, but a strict type checker
+  no longer treats it as an export of that module. A pickled `ModuleAddress`
+  names `ampio_mqtt._address`, so an older library version cannot load it.
+
 ## 0.80.0
 
 This release reads the M-SENS measurement map on the M-SENS leaf classes only. A

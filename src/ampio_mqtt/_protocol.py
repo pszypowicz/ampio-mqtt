@@ -34,6 +34,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, cast
 
+from ._address import ModuleAddress
 from .errors import AmpioProtocolError
 from .events import BusEventRaised
 from .models import (
@@ -44,7 +45,6 @@ from .models import (
     AmpioServerInfo,
     CoverParameters,
     DesignerRecord,
-    ModuleAddress,
     ModuleFunction,
     ModuleRecord,
     PanelSettings,
