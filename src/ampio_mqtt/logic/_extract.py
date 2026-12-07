@@ -15,9 +15,9 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ._catalogue import (
-    ENUM_NAMES,
     EXTRACTOR,
     JSON_TYPES,
+    SUB_FUNCTION_ENUM_NAMES,
     ActionFallback,
     ActionId,
     BroadcastLayout,
@@ -69,6 +69,28 @@ _ACTION_IDS = _Section(
 )
 _FUNCTIONS = _Section("the function table", '"0_version":{uuid:"0_version"')
 
+# The members that find each sub-function enum: every enum that has all of
+# them, or exactly them for an exact anchor. Every enum found must hold the
+# same members and values. The alarm and the Satel enums have one member
+# list, so their anchors find both. The screen enum holds every member of the
+# screen-mask enum, so the screen-mask anchor is exact.
+_SUB_FUNCTION_ANCHORS: Mapping[str, tuple[str, ...]] = {
+    "sub_function_in_out": ("in", "out"),
+    "sub_function_lcd_type": ("LcdType", "Multizone"),
+    "sub_function_thermostat": ("SetTemp", "LcdMultizone"),
+    "sub_function_time": ("Year", "DateLcd"),
+    "sub_function_alarm": ("Input", "PinFunc"),
+    "sub_function_satel": ("Input", "PinFunc"),
+    "sub_function_amplifier": ("MAMP_AMP_SRC", "MAMP_AMP_TEMPERATURE"),
+    "sub_function_tuner": ("RDS0_5", "MAMP_TUNER_STEREO"),
+    "sub_function_roller": ("DrivePos", "LockBin"),
+    "sub_function_screen": ("BinInput", "KeyLock"),
+    "sub_function_screen_mask": ("Screen", "BinInput"),
+    "sub_function_remote": ("Short", "RemoteNum"),
+    "sub_function_warm_white": ("WwPower", "WwColdness"),
+}
+_EXACT_ANCHORS = frozenset({"sub_function_screen_mask"})
+
 
 def extract_catalogue(bundle: bytes) -> Catalogue:
     """Read Designer's function catalogue from the bytes of its web bundle.
@@ -95,14 +117,17 @@ def extract_catalogue(bundle: bytes) -> Catalogue:
     action_fallback = _action_fallback(special_functions)
     action_ids = extraction.action_ids()
     functions = extraction.functions()
-    variables = (
-        extraction.special_function.variable,
-        extraction.action_id.variable,
-        extraction.broadcast_table.variable,
-        extraction.action_type.variable,
-        data_type,
-        trigger_type,
-    )
+    variables = {
+        "special_function": extraction.special_function.variable,
+        "action_id": extraction.action_id.variable,
+        "broadcast_table": extraction.broadcast_table.variable,
+        "action_type": extraction.action_type.variable,
+        "data_type": data_type,
+        "trigger_type": trigger_type,
+    }
+    enums = {name: extraction.int_members(var) for name, var in variables.items()}
+    for name in SUB_FUNCTION_ENUM_NAMES:
+        enums[name] = extraction.sub_function_enum(name)
     return Catalogue(
         bundle_sha256=hashlib.sha256(bundle).hexdigest(),
         extractor=EXTRACTOR,
@@ -114,10 +139,7 @@ def extract_catalogue(bundle: bytes) -> Catalogue:
         action_ids=action_ids,
         action_fallback=action_fallback,
         functions=functions,
-        enums={
-            name: extraction.int_members(variable)
-            for name, variable in zip(ENUM_NAMES, variables, strict=True)
-        },
+        enums=enums,
     )
 
 
@@ -174,6 +196,13 @@ class _Fields:
         if value is None:
             return None
         return _typed(self.section, value, kind, f"the field {key} of {self.what}")
+
+    def number(self, key: str) -> float | None:
+        """The number ``key``, or None when it is absent."""
+        value = self._fields.get(key)
+        if value is None or is_kind(value, int) or is_kind(value, float):
+            return value
+        raise self.error(f"has the field {key}, which is not a number")
 
     def required[T](self, key: str, kind: type[T]) -> T:
         """The field ``key`` of type ``kind``."""
@@ -252,6 +281,23 @@ class _Extraction:
             name: value for name, value in members.items() if isinstance(value, int)
         }
 
+    def sub_function_enum(self, name: str) -> dict[str, int]:
+        """The members of the sub-function enum ``name``, found by its anchor."""
+        anchor = _SUB_FUNCTION_ANCHORS[name]
+        words = name.removeprefix("sub_function_").replace("_", " ")
+        section = _Section(f"the {words} sub-function enum", ", ".join(anchor))
+        try:
+            owners = self._source.enums_with_members(
+                anchor, exact=name in _EXACT_ANCHORS
+            )
+        except ReaderError as err:
+            raise section.error(str(err)) from err
+        found = [self.int_members(owner) for owner in owners]
+        if any(members != found[0] for members in found[1:]):
+            listed = ", ".join(_shown(owner) for owner in owners)
+            raise section.error(f"the enums {listed} have the anchor and differ")
+        return found[0]
+
     def _enum(self, section: _Section) -> _Enum:
         try:
             variable = self._source.enum_with_member(section.anchor)
@@ -328,15 +374,26 @@ class _Extraction:
                 )
                 for sub_id, sub in fields.keyed("subSf")
             },
+            unused=fields.optional("unused", bool) or False,
+            not_a_leaf=fields.optional("notALeaf", bool) or False,
+            minimum=fields.number("min"),
+            maximum=fields.number("max"),
+            precision=fields.optional("precision", int),
         )
 
     def _sub_function(self, value: object, what: str, used: _Used) -> SubFunction:
         fields = _Fields(_SPECIAL_FUNCTIONS, value, what)
+        absent = fields.optional("broadcasts", dict) is None
         return SubFunction(
             name=fields.optional("name", str),
             action_type=self._action_type(fields),
             trigger_type=used.trigger_type(fields),
-            broadcasts=_broadcasts(fields, used),
+            broadcasts=None if absent else _broadcasts(fields, used),
+            visual_type=_member_name(fields.optional("visualType", EnumRef)),
+            minimum=fields.number("min"),
+            maximum=fields.number("max"),
+            precision=fields.optional("precision", int),
+            not_a_leaf=fields.optional("notALeaf", bool) or False,
         )
 
     def _action_type(self, fields: _Fields) -> str | None:

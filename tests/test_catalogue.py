@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import dataclasses
 import hashlib
 import json
 import os
@@ -32,6 +31,7 @@ from ampio_mqtt.logic import (
     load_catalogue,
     store_catalogue,
 )
+from ampio_mqtt.logic._catalogue import SUB_FUNCTION_ENUM_NAMES
 
 _MINI = (Path(__file__).parent / "data" / "mini_bundle.js").read_bytes()
 
@@ -75,7 +75,19 @@ _EXPECTED = Catalogue(
                     action_type="BinSimple",
                     trigger_type=None,
                     broadcasts={13: BroadcastLayout(0, 6, "bin", 1)},
-                )
+                ),
+                3: SubFunction("OUT_EMPTY", None, None, {}),
+                4: SubFunction(
+                    "OUT_LEAF",
+                    None,
+                    None,
+                    None,
+                    visual_type="temperature",
+                    minimum=-5,
+                    maximum=12.5,
+                    precision=2,
+                    not_a_leaf=True,
+                ),
             },
         ),
         5: _sf(
@@ -85,11 +97,15 @@ _EXPECTED = Catalogue(
             action_type="rol",
             action_dst_raw=16,
             broadcasts={5: BroadcastLayout(0, 6, "u8")},
+            minimum=-99,
+            maximum=99.9,
+            precision=1,
         ),
         7: _sf(
             "MRT",
             action_dst_raw=48,
             fixed=True,
+            unused=True,
             broadcasts={
                 200: BroadcastLayout(48, 2, "u8"),
                 201: BroadcastLayout(0, 2, "u8"),
@@ -100,6 +116,7 @@ _EXPECTED = Catalogue(
             rw="r",
             trigger_type="binInOut",
             broadcasts={40: BroadcastLayout(16, 4, "u8")},
+            not_a_leaf=True,
         ),
     },
     broadcast_tables={
@@ -154,6 +171,19 @@ _EXPECTED = Catalogue(
         },
         "data_type": {"u8": 0, "bin": 1, "rolBin": 2},
         "trigger_type": {"undefined": -1, "binInOut": 4, "rolTrg": 6},
+        "sub_function_in_out": {"in": 1, "out": 2},
+        "sub_function_lcd_type": {"LcdType": 0, "Multizone": 1},
+        "sub_function_thermostat": {"SetTemp": 1, "LcdMultizone": 9},
+        "sub_function_time": {"Year": 1, "DateLcd": 9},
+        "sub_function_alarm": {"Input": 1, "PinFunc": 9},
+        "sub_function_satel": {"Input": 1, "PinFunc": 9},
+        "sub_function_amplifier": {"MAMP_AMP_SRC": 1, "MAMP_AMP_TEMPERATURE": 6},
+        "sub_function_tuner": {"RDS0_5": 1, "MAMP_TUNER_STEREO": 6},
+        "sub_function_roller": {"DrivePos": 0, "LockBin": 3},
+        "sub_function_screen": {"Screen": 1, "BinInput": 2, "KeyLock": 6},
+        "sub_function_screen_mask": {"Screen": 1, "BinInput": 2},
+        "sub_function_remote": {"Short": 1, "RemoteNum": 3},
+        "sub_function_warm_white": {"WwPower": 1, "WwColdness": 2},
     },
 )
 
@@ -390,6 +420,7 @@ def test_a_write_to_a_name_a_section_reads_is_refused(
     [
         ("Me={};", "special-function enum", "enum Me is assigned 2 times"),
         ("Dk={};", "special-function table", "enum Dk is assigned 2 times"),
+        ("Io={};", "in out sub-function enum", "enum Io is assigned 2 times"),
     ],
 )
 def test_a_reassigned_enum_a_section_uses_is_refused(
@@ -634,6 +665,10 @@ def test_load_refuses_a_malformed_catalogue(edit: Any) -> None:
         lambda d: d["special_functions"]["1"].update(fixed=0),
         lambda d: d["functions"]["0_0"].update(f_no=[0, "1"]),
         lambda d: d["enums"].pop("trigger_type"),
+        lambda d: d["enums"].pop("sub_function_tuner"),
+        lambda d: d["special_functions"]["5"].update(minimum="-99"),
+        lambda d: d["special_functions"]["5"].update(maximum=True),
+        lambda d: d["special_functions"]["1"]["sub_functions"]["4"].pop("not_a_leaf"),
     ],
 )
 def test_load_refuses_a_wrong_extractor_key_or_field(edit: Any) -> None:
@@ -672,21 +707,16 @@ def test_load_reads_an_escaped_surrogate_pair() -> None:
     assert load_catalogue(text).functions["0_version"].fun_name == "\U0001f600"
 
 
-def test_load_accepts_any_integer_extractor() -> None:
-    catalogue = extract_catalogue(_MINI)
-    document = json.loads(dump_catalogue(catalogue))
-    document["extractor"] = EXTRACTOR + 1
-    assert load_catalogue(json.dumps(document)) == dataclasses.replace(
-        catalogue, extractor=EXTRACTOR + 1
-    )
-
-
-def test_a_loaded_extractor_version_dumps_back() -> None:
+@pytest.mark.parametrize("extractor", [EXTRACTOR - 1, EXTRACTOR + 1])
+def test_load_refuses_another_extractor(extractor: int) -> None:
     document = json.loads(dump_catalogue(extract_catalogue(_MINI)))
-    document["extractor"] = 7
-    loaded = load_catalogue(json.dumps(document))
-    assert loaded.extractor == 7
-    assert json.loads(dump_catalogue(loaded))["extractor"] == 7
+    document["extractor"] = extractor
+    with pytest.raises(CatalogueError) as caught:
+        load_catalogue(json.dumps(document))
+    assert str(caught.value) == (
+        f"the catalogue was read by extractor {extractor}, "
+        f"and this library reads extractor {EXTRACTOR}"
+    )
 
 
 @pytest.mark.parametrize("text", ["not json", "[]", "[" * 200000])
@@ -716,6 +746,17 @@ def test_a_real_bundle_extracts_the_surveyed_counts() -> None:
     assert len(catalogue.enums["special_function"]) == 154
     assert len(catalogue.functions) == 90
     assert catalogue.designer_version is not None
+    functions = catalogue.special_functions.values()
+    subs = [sub for sf in functions for sub in sf.sub_functions.values()]
+    assert (
+        sum(sf.unused for sf in functions),
+        sum(sf.not_a_leaf for sf in functions),
+    ) == (8, 5)
+    assert sum(sf.precision is not None for sf in functions) == 11
+    assert sum(sub.visual_type is not None for sub in subs) == 86
+    assert sum(sub.broadcasts is None for sub in subs) == 66
+    sizes = [len(catalogue.enums[name]) for name in SUB_FUNCTION_ENUM_NAMES]
+    assert sizes == [2, 2, 9, 9, 9, 9, 6, 6, 4, 6, 2, 3, 2]
     assert load_catalogue(dump_catalogue(catalogue)) == catalogue
 
 
@@ -814,3 +855,73 @@ def test_a_file_in_place_of_the_cache_dir_raises(tmp_path: Path) -> None:
     blocker.write_text("", encoding="utf-8")
     with pytest.raises(CatalogueError, match="cannot write"):
         store_catalogue(blocker, extract_catalogue(_MINI))
+
+
+@pytest.mark.parametrize(
+    ("old", "words", "anchor"),
+    [
+        ('e[e.in=1]="in",', "in out", "in, out"),
+        ('e[e.LcdType=0]="LcdType",', "lcd type", "LcdType, Multizone"),
+        ('e[e.SetTemp=1]="SetTemp",', "thermostat", "SetTemp, LcdMultizone"),
+        ('e[e.Year=1]="Year",', "time", "Year, DateLcd"),
+        (',e[e.PinFunc=9]="PinFunc"', "alarm", "Input, PinFunc"),
+        ('e[e.MAMP_AMP_SRC=1]="MAMP_AMP_SRC",', "amplifier", "MAMP_AMP_SRC"),
+        ('e[e.RDS0_5=1]="RDS0_5",', "tuner", "RDS0_5, MAMP_TUNER_STEREO"),
+        ('e[e.DrivePos=0]="DrivePos",', "roller", "DrivePos, LockBin"),
+        (',e[e.KeyLock=6]="KeyLock"', "screen", "BinInput, KeyLock"),
+        ('e[e.Short=1]="Short",', "remote", "Short, RemoteNum"),
+        ('e[e.WwPower=1]="WwPower",', "warm white", "WwPower, WwColdness"),
+    ],
+)
+def test_a_sub_function_enum_without_its_anchor_is_refused(
+    old: str, words: str, anchor: str
+) -> None:
+    with pytest.raises(CatalogueError) as caught:
+        extract_catalogue(_broken(old, "", -1))
+    assert f"the {words} sub-function enum" in str(caught.value)
+    assert anchor in str(caught.value)
+    assert "no enum has the members" in str(caught.value)
+
+
+def test_an_exact_anchor_skips_an_enum_with_more_members() -> None:
+    catalogue = extract_catalogue(_MINI)
+    assert catalogue.enums["sub_function_screen_mask"] == {"Screen": 1, "BinInput": 2}
+    with pytest.raises(CatalogueError) as caught:
+        extract_catalogue(_broken("Sm=(e=>(", 'Sm=(e=>(e[e.Extra=7]="Extra",'))
+    assert str(caught.value) == (
+        "the screen mask sub-function enum (anchor 'Screen, BinInput'): "
+        "no enum has exactly the members Screen, BinInput at character 0"
+    )
+
+
+def test_two_enums_with_one_anchor_must_agree() -> None:
+    with pytest.raises(CatalogueError) as caught:
+        extract_catalogue(_broken("Sa=(e=>(e[e.Input=1]", "Sa=(e=>(e[e.Input=3]"))
+    assert str(caught.value) == (
+        "the alarm sub-function enum (anchor 'Input, PinFunc'): "
+        "the enums 'Al', 'Sa' have the anchor and differ"
+    )
+
+
+def test_a_limit_that_is_not_a_number_is_refused() -> None:
+    with pytest.raises(
+        CatalogueError, match="has the field min, which is not a number"
+    ):
+        extract_catalogue(_broken("min:-99,", 'min:"low",'))
+
+
+def test_an_absent_and_an_empty_broadcasts_mapping_stay_apart() -> None:
+    catalogue = load_catalogue(dump_catalogue(extract_catalogue(_MINI)))
+    subs = catalogue.special_functions[1].sub_functions
+    assert (subs[3].broadcasts, subs[4].broadcasts) == ({}, None)
+
+
+def test_a_file_of_the_previous_extractor_is_refused(tmp_path: Path) -> None:
+    catalogue = extract_catalogue(_MINI)
+    document = json.loads(dump_catalogue(catalogue))
+    document["extractor"] = EXTRACTOR - 1
+    text = json.dumps(document)
+    with pytest.raises(CatalogueError, match=f"extractor {EXTRACTOR - 1}, "):
+        load_catalogue(text)
+    (tmp_path / f"{catalogue.bundle_sha256}.json").write_text(text, encoding="utf-8")
+    assert cached_catalogue(tmp_path, catalogue.bundle_sha256) is None

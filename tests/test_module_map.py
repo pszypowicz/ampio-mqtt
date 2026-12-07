@@ -957,6 +957,20 @@ def test_the_higher_sub_function_wins_a_shared_type() -> None:
     }
 
 
+def test_an_empty_or_absent_sub_function_mapping_writes_nothing() -> None:
+    function = replace(
+        special(broadcasts={15: BroadcastLayout(0, 48, "binInOut")}),
+        sub_functions={
+            1: SubFunction(None, None, None, {}),
+            2: SubFunction(None, None, None, None),
+        },
+    )
+    catalogue = replace(LAYOUTS, special_functions={VIRTUAL: function})
+    assert broadcast_map([], [fn(VIRTUAL, 0)], catalogue) == {
+        15: ModuleLayout(VIRTUAL, 0, 0, 48, "binInOut", None, None)
+    }
+
+
 def test_a_later_function_wins_a_type() -> None:
     assert broadcast_map([], [fn(VIRTUAL, 0), fn(MRDN, 9)], LAYOUTS)[15].sf_id == MRDN
     assert broadcast_map([], [fn(MRDN, 9), fn(VIRTUAL, 0)], LAYOUTS)[15] == VIRTUAL_15

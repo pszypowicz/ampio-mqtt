@@ -10,7 +10,7 @@ import math
 import re
 from bisect import bisect_right
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from itertools import chain
 from types import MappingProxyType
@@ -397,6 +397,29 @@ class BundleText:
             )
         self._refuse_changed_enum(owners[0], self._enum_starts[owners[0]])
         return owners[0]
+
+    def enums_with_members(
+        self, members: Sequence[str], *, exact: bool = False
+    ) -> tuple[str, ...]:
+        """The variables of every enum that has all of ``members``, or exactly
+        ``members`` when ``exact``, in source order.
+
+        Raises :class:`ReaderError` when no enum has them, or when the text
+        changes one that does.
+        """
+        wanted = set(members)
+        owners = tuple(
+            var
+            for var, found in self._enums.items()
+            if (set(found) == wanted if exact else wanted <= set(found))
+        )
+        if not owners:
+            listed = ", ".join(members)
+            which = "exactly the members" if exact else "the members"
+            raise ReaderError(0, f"no enum has {which} {_shown(listed)}")
+        for var in owners:
+            self._refuse_changed_enum(var, self._enum_starts[var])
+        return owners
 
     def _refuse_written(self, kind: str, name: str, at: int) -> None:
         """Raise :class:`ReaderError` at ``at`` when the text writes to ``name``."""

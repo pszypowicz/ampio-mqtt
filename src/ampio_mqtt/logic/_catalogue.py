@@ -10,7 +10,24 @@ from typing import Any, TypeGuard
 from ..errors import AmpioError
 
 CATALOGUE_SCHEMA = "ampio-logic-catalogue/1"
-EXTRACTOR = 1  # bump whenever extraction changes, so cached catalogues re-extract
+EXTRACTOR = 2  # bump whenever extraction changes, so cached catalogues re-extract
+
+# The sub-function enums that the module map and the trigger resolvers name.
+SUB_FUNCTION_ENUM_NAMES = (
+    "sub_function_in_out",
+    "sub_function_lcd_type",
+    "sub_function_thermostat",
+    "sub_function_time",
+    "sub_function_alarm",
+    "sub_function_satel",
+    "sub_function_amplifier",
+    "sub_function_tuner",
+    "sub_function_roller",
+    "sub_function_screen",
+    "sub_function_screen_mask",
+    "sub_function_remote",
+    "sub_function_warm_white",
+)
 
 # The names of `Catalogue.enums`, in the order the catalogue keeps them.
 ENUM_NAMES = (
@@ -20,6 +37,7 @@ ENUM_NAMES = (
     "action_type",
     "data_type",
     "trigger_type",
+    *SUB_FUNCTION_ENUM_NAMES,
 )
 
 # Each value kind a reader checks, as a message names it.
@@ -72,7 +90,13 @@ class SubFunction:
     name: str | None
     action_type: str | None  # action-type member name
     trigger_type: str | None  # trigger-type member name
-    broadcasts: Mapping[int, BroadcastLayout]
+    # None when the bundle gives the sub-function no broadcasts at all
+    broadcasts: Mapping[int, BroadcastLayout] | None
+    visual_type: str | None = None  # member name
+    minimum: float | None = None
+    maximum: float | None = None
+    precision: int | None = None  # decimal places
+    not_a_leaf: bool = False  # the sub-function gives no leaves
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,6 +113,11 @@ class SpecialFunction:
     generic: bool
     broadcasts: Mapping[int, BroadcastLayout]
     sub_functions: Mapping[int, SubFunction]
+    unused: bool = False  # the function gives no leaves, nor do its sub-functions
+    not_a_leaf: bool = False  # the function gives no leaves of its own
+    minimum: float | None = None
+    maximum: float | None = None
+    precision: int | None = None  # decimal places
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,9 +168,8 @@ class Catalogue:
     action_ids: Mapping[int, ActionId]
     action_fallback: Mapping[int, ActionFallback]
     functions: Mapping[str, FunctionEntry]
-    # Enums by name for code that names members: "special_function",
-    # "action_id", "broadcast_table", "action_type", "data_type",
-    # "trigger_type". Each maps a member name to its value.
+    # Enums by name for code that names members, in the order of
+    # `ENUM_NAMES`. Each maps a member name to its value.
     enums: Mapping[str, Mapping[str, int]]
 
 
@@ -167,8 +195,9 @@ def load_catalogue(text: str) -> Catalogue:
     Raises :class:`CatalogueError` when the text is not JSON, holds a lone
     surrogate, names a schema other than ``ampio-logic-catalogue/1``, lacks a
     field, holds a field of the wrong JSON type, or holds a key that is not a
-    decimal integer where the form has an int key. Any integer ``extractor``
-    is accepted, and the catalogue keeps it. A field the form does not define
+    decimal integer where the form has an int key. It also raises for an
+    ``extractor`` other than :data:`EXTRACTOR`, because another extractor
+    version reads other fields. A field the form does not define
     is ignored.
     """
     return load_document(_document(text))
@@ -196,9 +225,15 @@ def load_document(document: Mapping[str, Any]) -> Catalogue:
         raise CatalogueError(
             f"unknown catalogue schema {schema!r}, expected {CATALOGUE_SCHEMA!r}"
         )
+    extractor = _field(document, "extractor", "", _INT)
+    if extractor != EXTRACTOR:
+        raise CatalogueError(
+            f"the catalogue was read by extractor {extractor}, "
+            f"and this library reads extractor {EXTRACTOR}"
+        )
     return Catalogue(
         bundle_sha256=_field(document, "bundle_sha256", "", _STR),
-        extractor=_field(document, "extractor", "", _INT),
+        extractor=extractor,
         designer_version=_field(document, "designer_version", "", _OPTIONAL_STR),
         special_functions=_field(document, "special_functions", "", _SPECIALS),
         broadcast_tables=_field(document, "broadcast_tables", "", _TABLES),
@@ -281,11 +316,18 @@ def _by_str[T](read: _Read[T]) -> _Read[dict[str, T]]:
     return by_str
 
 
+def _number(value: object, path: str) -> float:
+    if is_kind(value, int) or is_kind(value, float):
+        return value
+    raise CatalogueError(f"the catalogue field {path} is not a number")
+
+
 _STR = _of(str)
 _INT = _of(int)
 _BOOL = _of(bool)
 _OPTIONAL_STR = _nullable(_STR)
 _OPTIONAL_INT = _nullable(_INT)
+_OPTIONAL_NUMBER = _nullable(_number)
 
 
 def _broadcast_layout(value: object, path: str) -> BroadcastLayout:
@@ -320,7 +362,12 @@ def _sub_function(value: object, path: str) -> SubFunction:
         name=_field(fields, "name", path, _OPTIONAL_STR),
         action_type=_field(fields, "action_type", path, _OPTIONAL_STR),
         trigger_type=_field(fields, "trigger_type", path, _OPTIONAL_STR),
-        broadcasts=_field(fields, "broadcasts", path, _BROADCASTS),
+        broadcasts=_field(fields, "broadcasts", path, _nullable(_BROADCASTS)),
+        visual_type=_field(fields, "visual_type", path, _OPTIONAL_STR),
+        minimum=_field(fields, "minimum", path, _OPTIONAL_NUMBER),
+        maximum=_field(fields, "maximum", path, _OPTIONAL_NUMBER),
+        precision=_field(fields, "precision", path, _OPTIONAL_INT),
+        not_a_leaf=_field(fields, "not_a_leaf", path, _BOOL),
     )
 
 
@@ -337,6 +384,11 @@ def _special_function(value: object, path: str) -> SpecialFunction:
         generic=_field(fields, "generic", path, _BOOL),
         broadcasts=_field(fields, "broadcasts", path, _BROADCASTS),
         sub_functions=_field(fields, "sub_functions", path, _by_int(_sub_function)),
+        unused=_field(fields, "unused", path, _BOOL),
+        not_a_leaf=_field(fields, "not_a_leaf", path, _BOOL),
+        minimum=_field(fields, "minimum", path, _OPTIONAL_NUMBER),
+        maximum=_field(fields, "maximum", path, _OPTIONAL_NUMBER),
+        precision=_field(fields, "precision", path, _OPTIONAL_INT),
     )
 
 
@@ -373,7 +425,7 @@ def _function(value: object, path: str) -> FunctionEntry:
 
 
 def _enums(value: object, path: str) -> dict[str, dict[str, int]]:
-    """The six enums, in the order of ``ENUM_NAMES``."""
+    """The enums, in the order of ``ENUM_NAMES``."""
     fields = _typed(value, dict, path)
     members = _by_str(_INT)
     return {name: _field(fields, name, path, members) for name in ENUM_NAMES}

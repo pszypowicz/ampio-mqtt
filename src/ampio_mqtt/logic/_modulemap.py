@@ -97,7 +97,9 @@ def broadcast_map(
             continue
         layers = [(0, function.broadcasts)]
         layers += [
-            (sub_id, sub.broadcasts) for sub_id, sub in function.sub_functions.items()
+            (sub_id, sub.broadcasts)
+            for sub_id, sub in function.sub_functions.items()
+            if sub.broadcasts is not None
         ]
         for sub_id, layouts in layers:
             for br_type, layout in layouts.items():
