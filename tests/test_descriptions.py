@@ -23,8 +23,10 @@ from conftest import (
 from ampio_mqtt import (
     AmpioAdminClient,
     AmpioClient,
+    AmpioObject,
     AmpioTimeoutError,
     DesignerRecord,
+    ModuleAddress,
     ModuleFunction,
     ModuleRecord,
     ModuleUpdated,
@@ -45,7 +47,6 @@ from ampio_mqtt._protocol import (
     resolve_module_capabilities,
     resolve_module_records,
 )
-from ampio_mqtt.models import AmpioObject, ModuleAddress
 
 
 def _object(**over: object) -> AmpioObject:

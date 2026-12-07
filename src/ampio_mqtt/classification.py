@@ -12,10 +12,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum, auto
-from typing import TYPE_CHECKING, Literal
+from typing import Literal
 
-if TYPE_CHECKING:
-    from .models import ModuleAddress
+from ._address import ModuleAddress
 
 # Device-class strings the library can emit. Values match Home Assistant's
 # SensorDeviceClass enum so consumers may pass them through directly.

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import typing
+
 import pytest
 
 from ampio_mqtt import ModuleAddress
@@ -39,6 +41,11 @@ def _sensor(
 def _input(typ: str | None, interp: int | None) -> InputKind | None:
     kind = classify(typ, interp, _IO_LEAF)
     return kind if isinstance(kind, InputKind) else None
+
+
+def test_classify_annotations_resolve_at_runtime() -> None:
+    """`typing.get_type_hints(classify)` resolves every annotation."""
+    assert typing.get_type_hints(classify)["address"] is ModuleAddress
 
 
 def test_temperature() -> None:
