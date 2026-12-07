@@ -73,6 +73,7 @@ from ampio_mqtt.logic._triggers import (
     lookup,
     no_resolver,
     refused_source,
+    trigger_members,
 )
 
 
@@ -1041,7 +1042,8 @@ def test_a_two_byte_value_is_scaled_and_has_the_unit_of_its_leaf(
     unit: str | None,
     in_tree: bool,
 ) -> None:
-    record = broadcast(broadcast_type, term(1, byte, 0xFFFF, raw), function=2)
+    function = 4 if broadcast_type in (68, 69) else 2  # signed values, signed terms
+    record = broadcast(broadcast_type, term(1, byte, 0xFFFF, raw), function=function)
     assert values(record) == (
         Predicate(0, key(*leaf), "less", value, unit, Via.MODULE, in_tree),
     )
@@ -1060,6 +1062,26 @@ def test_a_signed_value_keeps_its_sign() -> None:
     record = broadcast(70, term(1, 6, 0xFFFF, -5), function=4)
     assert values(record) == (
         Predicate(0, key(GENERIC_I16, 0, 2), "less", -5, None, Via.GENERIC, False),
+    )
+
+
+def test_equality_reads_the_term_bits_in_the_values_signedness() -> None:
+    record = broadcast(70, term(0, 6, 0xFFFF, 0xFFFF), function=2)
+    assert values(record) == (
+        Predicate(0, key(GENERIC_I16, 0, 2), "equal", -1, None, Via.GENERIC, False),
+    )
+
+
+def test_an_ordered_term_across_a_signedness_mismatch_keeps_its_comparison() -> None:
+    record = broadcast(70, term(2, 6, 0xFFFF, 5), function=2)
+    assert values(record) == (
+        RawPredicate(
+            0, (key(GENERIC_I16, 0, 2),), "greater", 0xFFFF, 5, Via.GENERIC, False
+        ),
+    )
+    record = broadcast(70, term(2, 6, 0xFFFF, -5), function=4)
+    assert values(record) == (
+        Predicate(0, key(GENERIC_I16, 0, 2), "greater", -5, None, Via.GENERIC, False),
     )
 
 
@@ -1212,6 +1234,10 @@ DEVICE_MODULE = module(
         2: on(ROLLER, 1, 0, "rolBin"),
         106: on(ROLLER, 3, 0, "rolBin"),
         107: on(ROLLER, 4, 0, "rolBin"),
+        108: on(ROLLER, 2, 0, "u8"),
+        109: on(ROLLER, 0, 16, "u8"),
+        110: on(ROLLER, 1, 8, "rolBin"),
+        76: on(GESTURE, 3, 5, "Gest"),
         11: on(SCREEN, 0, 0, "scNoInMask"),
         59: on(REMOTE, 0, 0, "Rke"),
         98: on(WARM_WHITE, 0, 0, "WW"),
@@ -1467,24 +1493,240 @@ def test_the_device_sub_functions_come_from_the_catalogue() -> None:
 
 
 @pytest.mark.parametrize(
-    ("group", "name"),
-    [
-        ("sub_function_time", "DayNight"),
-        ("sub_function_roller", "LockBin"),
-        ("sub_function_screen", "BinInput"),
-        ("sub_function_remote", "RemoteNum"),
-        ("sub_function_warm_white", "WwColdness"),
-    ],
+    ("group", "name"), sorted(set(trigger_members())), ids=lambda part: str(part)
 )
-def test_the_resolver_names_check_covers_every_device_table(
+def test_the_resolver_names_check_covers_every_member_it_uses(
     group: str, name: str
 ) -> None:
-    kept = {member: value for member, value in SUB[group].items() if member != name}
-    lacking = make_catalogue(
-        dict(DEVICES.special_functions), sub_functions={**SUB, group: kept}
-    )
+    kept = {
+        member: value
+        for member, value in DEVICES.enums[group].items()
+        if member != name
+    }
+    lacking = replace(DEVICES, enums={**DEVICES.enums, group: kept})
     with pytest.raises(CatalogueError, match=rf"{group}\.{name}$"):
         TriggerResolver(module_maps(), lacking)
+
+
+def test_the_resolvers_check_every_device_member_they_name() -> None:
+    expected = {
+        *(
+            ("sub_function_time", name)
+            for name in members_of("Year Mon MDay WDay DayNight Hour Min")
+        ),
+        *(
+            ("sub_function_thermostat", name)
+            for name in members_of("MeansTemp SetTemp DiffTemp Mode OnOff Lock Colling")
+        ),
+        *(
+            ("sub_function_amplifier", f"MAMP_AMP_{name}")
+            for name in members_of("SRC VOL BASS MID TREBLE TEMPERATURE")
+        ),
+        *(
+            ("sub_function_tuner", f"MAMP_TUNER_{name}")
+            for name in members_of("FREQ PROG_NUM RSSI STEREO")
+        ),
+        *(
+            ("sub_function_roller", name)
+            for name in members_of("DrivePos DriveBin SlatPos LockBin")
+        ),
+        ("sub_function_screen", "Screen"),
+        ("sub_function_screen", "BinInput"),
+        *(("sub_function_remote", name) for name in members_of("Short Long RemoteNum")),
+        *(
+            ("sub_function_warm_white", name)
+            for name in members_of("WwPower WwColdness")
+        ),
+    }
+    assert expected <= set(trigger_members())
+
+
+def members_of(text: str) -> list[str]:
+    return text.split()
+
+
+def moved(group: str, text: str) -> Catalogue:
+    return make_catalogue(
+        dict(DEVICES.special_functions), sub_functions={**SUB, group: members(text)}
+    )
+
+
+MOVED_ROLLER_MODULE = module(
+    supported=[fn(ROLLER, 4, (1, 4), (2, 4), (3, 4))],
+    broadcasts={
+        12: on(ROLLER, 5, 0, "u8"),
+        2: on(ROLLER, 6, 0, "rolBin"),
+        108: on(ROLLER, 7, 0, "u8"),
+        106: on(ROLLER, 8, 0, "rolBin"),
+    },
+)
+
+
+def test_the_roller_reads_its_sub_functions_from_the_catalogue() -> None:
+    catalogue = moved(
+        "sub_function_roller", "DrivePos=5 DriveBin=6 SlatPos=7 LockBin=8"
+    )
+
+    def roller(record: ConditionRecord) -> tuple[object, ...]:
+        return resolve(record, MOVED_ROLLER_MODULE, catalogue=catalogue).states
+
+    assert roller(broadcast(12, term(2, 3, 0xFF, 50), function=1)) == (
+        Predicate(0, key(ROLLER, 5, 1), "greater", 50, None, Via.MODULE, False),
+    )
+    assert roller(broadcast(2, term(0, 2, 0x0C, 0x08))) == (
+        Predicate(0, key(ROLLER, 6, 1), "equal", 2, None, Via.MODULE, False),
+    )
+    assert roller(broadcast(108, term(2, 3, 0xFF, 50), function=1)) == (
+        Predicate(0, key(ROLLER, 7, 1), "greater", 50, None, Via.MODULE, False),
+    )
+    assert roller(broadcast(106, term(0, 7, 0xC0, 0x40))) == (
+        Predicate(0, key(ROLLER, 8, 23), "equal", 1, None, Via.MODULE, False),
+    )
+
+
+def test_a_slat_layout_resolves_to_its_slat_leaf() -> None:
+    assert device(broadcast(108, term(2, 3, 0xFF, 50), function=1)) == (
+        via_module(0, (ROLLER, 2, 1), "greater", 50),
+    )
+
+
+def test_a_roller_layout_counts_from_its_io_offset() -> None:
+    assert device(broadcast(109, term(0, 3, 0xFF, 5), function=1)) == (
+        Predicate(0, key(ROLLER, 0, 17), "equal", 5, None, Via.MODULE, False),
+    )
+    assert device(broadcast(110, term(0, 3, 0x03, 0x01))) == (
+        Predicate(0, key(ROLLER, 1, 12), "equal", 1, None, Via.MODULE, False),
+    )
+
+
+def test_a_term_past_the_last_data_byte_is_outside_a_two_bit_or_one_bit_layout() -> (
+    None
+):
+    assert device(broadcast(106, term(0, 7, 0x0300, 0x0100), function=2)) == (
+        Unresolved(0, BIT_OUTSIDE, 106, 8, 0, Via.MODULE),
+    )
+    assert device(broadcast(11, term(0, 7, 0x0100, 0x0100), function=2)) == (
+        Unresolved(0, BIT_OUTSIDE, 11, 8, 0, Via.MODULE),
+    )
+
+
+def test_the_screen_inputs_count_from_byte_4() -> None:
+    assert device(broadcast(11, term(0, 5, 0x01, 1))) == (
+        via_module(0, (SCREEN, 2, 8), "equal", 1),
+    )
+    assert device(broadcast(11, term(0, 7, 0x01, 1))) == (
+        Predicate(0, key(SCREEN, 2, 24), "equal", 1, None, Via.MODULE, False),
+    )
+
+
+def test_a_screen_number_outside_its_mask_tests_no_single_screen() -> None:
+    for spec, function in ((term(0, 2, 0xFF, 0x0102), 2), (term(0, 2, 0xFF, -1), 4)):
+        assert device(broadcast(11, spec, function=function)) == (
+            Unresolved(0, NO_SCREEN, 11, 2, None, Via.MODULE),
+        )
+
+
+def test_the_screen_and_the_remote_read_their_sub_functions_from_the_catalogue() -> (
+    None
+):
+    screens = moved("sub_function_screen", "Screen=5 BinInput=6")
+    record = broadcast(11, term(0, 2, 0xFF, 2), term(0, 4, 0x01, 1))
+    assert resolve(record, DEVICE_MODULE, catalogue=screens).states == (
+        Predicate(0, key(SCREEN, 5, 2), "equal", 1, None, Via.MODULE, False),
+        Predicate(1, key(SCREEN, 6, 0), "equal", 1, None, Via.MODULE, False),
+    )
+    remote = moved("sub_function_remote", "Short=5 Long=6 RemoteNum=7")
+    record = broadcast(
+        59, term(0, 2, 0x02, 0x02), term(0, 3, 0x01, 0x01), term(0, 4, 0xFF, 7)
+    )
+    assert resolve(record, DEVICE_MODULE, catalogue=remote).states == (
+        Predicate(0, key(REMOTE, 5, 1), "equal", 1, None, Via.MODULE, False),
+        Predicate(1, key(REMOTE, 6, 0), "equal", 1, None, Via.MODULE, False),
+        Predicate(2, key(REMOTE, 7, 0), "equal", 7, None, Via.MODULE, False),
+    )
+
+
+def test_warm_white_reads_its_power_sub_function_from_the_catalogue() -> None:
+    catalogue = moved("sub_function_warm_white", "WwPower=5 WwColdness=6")
+    record = broadcast(99, term(0, 2, 0xFF, 40))
+    assert resolve(record, DEVICE_MODULE, catalogue=catalogue).states == (
+        Predicate(0, key(WARM_WHITE, 5, 3), "equal", 40, None, Via.MODULE, False),
+    )
+
+
+def test_warm_white_ends_at_the_last_data_byte() -> None:
+    assert device(broadcast(98, term(0, 7, 0xFF, 5), term(0, 8, 0xFF, 5))) == (
+        via_module(0, (WARM_WHITE, 2, 2), "equal", 5),
+        Unresolved(1, NO_FIELD, 98, 8, None, Via.MODULE),
+    )
+    assert device(broadcast(98, term(0, 2, 0xFF, 5))) == (
+        via_module(0, (WARM_WHITE, 1, 0), "equal", 5),
+    )
+
+
+def test_a_gesture_layout_keeps_its_sub_function_and_io_offset() -> None:
+    assert device(broadcast(76, term(0, 2, 0xFF, 4))) == (
+        Predicate(0, key(GESTURE, 3, 5), "equal", 4, None, Via.MODULE, False),
+    )
+
+
+def test_the_clock_reads_every_field() -> None:
+    record = broadcast(
+        16,
+        term(0, 3, 0xFF, 6),
+        term(0, 4, 0xFF, 7),
+        term(0, 5, 0xFF, 3),
+        term(0, 7, 0xFF, 30),
+    )
+    assert device(record) == (
+        via_fixed(0, (CLOCK, 2, 0), "equal", 6),
+        via_fixed(1, (CLOCK, 3, 0), "equal", 7),
+        via_fixed(2, (CLOCK, 4, 0), "equal", 3),
+        via_fixed(3, (CLOCK, 6, 0), "equal", 30),
+    )
+
+
+def test_a_thermostat_cooling_flag_is_the_top_status_bit() -> None:
+    assert device(broadcast(202, term(0, 6, 0x8000, 0x8000), function=2)) == (
+        via_fixed(0, (THERMOSTAT, 7, 1), "equal", 1),
+    )
+
+
+def test_a_signed_term_on_a_status_field_reads_its_bits() -> None:
+    record = broadcast(202, term(0, 6, 0x8000, -32768), function=4)
+    assert device(record) == (via_fixed(0, (THERMOSTAT, 7, 1), "equal", 1),)
+
+
+def test_a_signed_term_on_an_unsigned_value_reads_the_unsigned_bits() -> None:
+    record = broadcast(202, term(0, 2, 0xFFFF, -1), function=4)
+    assert device(record) == (
+        via_fixed(0, (THERMOSTAT, 2, 1), "equal", 6453.5, CELSIUS),
+    )
+    record = broadcast(202, term(2, 2, 0xFFFF, -1), function=4)
+    assert device(record) == (
+        RawPredicate(
+            0, (key(THERMOSTAT, 2, 1),), "greater", 0xFFFF, -1, Via.FIXED, True
+        ),
+    )
+
+
+def test_the_amplifier_and_the_tuner_read_every_byte() -> None:
+    record = broadcast(
+        40, term(0, 5, 0xFF, 105), term(0, 6, 0xFF, 95), term(0, 7, 0xFF, 120)
+    )
+    assert device(record) == (
+        via_module(0, (AMPLIFIER, 4, 0), "equal", 5),
+        via_module(1, (AMPLIFIER, 5, 0), "equal", -5),
+        via_module(2, (AMPLIFIER, 6, 0), "equal", 20),
+    )
+    record = broadcast(
+        39, term(0, 5, 0xFF, 9), term(0, 6, 0xFF, 50), term(0, 7, 0xFF, 1)
+    )
+    assert device(record) == (
+        via_module(0, (TUNER, 4, 0), "equal", 9),
+        via_module(1, (TUNER, 5, 0), "equal", 50),
+        via_module(2, (TUNER, 6, 0), "equal", 1),
+    )
 
 
 _SNAPSHOT = os.environ.get("AMPIO_TEST_SNAPSHOT")
@@ -1517,7 +1759,8 @@ def test_triggers_and_links_resolve_over_a_real_capture() -> None:
             if isinstance(found, BroadcastTrigger):
                 states += found.states
                 indices = {state.term for state in found.states}
-                assert None in indices or indices >= set(range(len(record.terms)))
+                whole_record = len(found.states) == 1 and found.states[0].term is None
+                assert whole_record or indices >= set(range(len(record.terms)))
                 known += found.known_source
             for member in resolver.links(record, table):
                 if isinstance(member, LinkMember):

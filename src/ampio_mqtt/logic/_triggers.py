@@ -158,6 +158,9 @@ def no_resolver(trigger_type: str) -> str:
 _EQUAL = 0
 _NOT_EQUAL = 3
 _ANY = 4
+_ORDERED = (1, 2, 5, 6)  # less, greater, greaterEqual, lessEqual
+# The broadcast functions whose 2-byte terms are signed.
+_SIGNED_FUNCTIONS = (4, 5)
 _FIRST_DATA_BYTE = 2
 _LAST_DATA_BYTE = 7
 _ENTRY_SIZE = 6
@@ -465,6 +468,14 @@ def _same(raw: int) -> float:
     return raw
 
 
+def _reinterpret(value: int, bits: int, signed: bool) -> int:
+    """The low ``bits`` of ``value`` read as a signed or an unsigned number."""
+    pattern = value & ((1 << bits) - 1)
+    if signed and pattern >> (bits - 1):
+        return pattern - (1 << bits)
+    return pattern
+
+
 def _value(
     scope: _Scope,
     index: int,
@@ -474,18 +485,30 @@ def _value(
     convert: _Convert,
     *,
     wide: bool,
+    signed: bool = False,
 ) -> State:
     """The state of a term on one whole value, one byte or two when wide.
 
     Operator any, or a mask over the whole value, gives a leaf state with the
-    converted value. Any other mask keeps the raw comparison.
+    converted value. Any other mask keeps the raw comparison. The term is
+    signed by its function and the value by ``signed``. Equal and notEqual
+    read the term's bits in the value's signedness. An ordered operator
+    across the two signednesses keeps the raw comparison.
     """
     if scope.wide != wide:
         return scope.unresolved(index, WIDTH_MISMATCH, term.byte_number)
     if term.operator == _ANY or term.mask == (0xFFFF if wide else 0xFF):
+        raw = term.value
+        if term.operator in (_EQUAL, _NOT_EQUAL):
+            raw = _reinterpret(raw, 16 if wide else 8, signed)
+        elif (
+            term.operator in _ORDERED
+            and (scope.record.function in _SIGNED_FUNCTIONS) != signed
+        ):
+            return scope.raw(index, [(sub_sf_id, io)], term)
         op = OPERATOR_NAMES[term.operator]
         unit = _unit(scope, sub_sf_id, io)
-        return scope.predicate(index, sub_sf_id, io, op, convert(term.value), unit)
+        return scope.predicate(index, sub_sf_id, io, op, convert(raw), unit)
     return scope.raw(index, [(sub_sf_id, io)], term)
 
 
@@ -499,7 +522,7 @@ def _byte_term(scope: _Scope, index: int, term: Term) -> list[State]:
     return [_value(scope, index, term, layout.sub_sf_id, io, _same, wide=False)]
 
 
-def _word(convert: _Convert) -> _ReadTerm:
+def _word(convert: _Convert, *, signed: bool = False) -> _ReadTerm:
     """One 2-byte value at each of bytes 2, 4 and 6, converted by ``convert``."""
 
     def read(scope: _Scope, index: int, term: Term) -> list[State]:
@@ -508,7 +531,18 @@ def _word(convert: _Convert) -> _ReadTerm:
             return [scope.unresolved(index, NO_VALUE, byte)]
         layout = scope.layout
         io = layout.io_offset + (byte - 2) // 2
-        return [_value(scope, index, term, layout.sub_sf_id, io, convert, wide=True)]
+        return [
+            _value(
+                scope,
+                index,
+                term,
+                layout.sub_sf_id,
+                io,
+                convert,
+                wide=True,
+                signed=signed,
+            )
+        ]
 
     return read
 
@@ -701,7 +735,11 @@ def _screen_number_term(scope: _Scope, index: int, term: Term) -> list[State]:
     Bytes 4-7 hold one bit per input."""
     names = scope.names
     if term.byte_number == 2:
-        if term.mask != 0xFF or term.operator not in (_EQUAL, _NOT_EQUAL):
+        if (
+            term.mask != 0xFF
+            or term.operator not in (_EQUAL, _NOT_EQUAL)
+            or term.value & ~term.mask
+        ):
             return [scope.unresolved(index, NO_SCREEN, 2)]
         active = int(term.operator == _EQUAL)
         screen = names.sub_function(_SCREEN)
@@ -788,9 +826,9 @@ _RESOLVERS: Mapping[str, _Resolve] = {
     "ScMaskInMask": _per_term(_screen_mask_term),
     "u8": _per_term(_byte_term),
     "temperature": _per_term(_word(lambda raw: (raw - 1000) / 10)),
-    "i16": _per_term(_word(_same)),
-    "i16Mul10": _per_term(_word(lambda raw: raw / 10)),
-    "i16Mul100": _per_term(_word(lambda raw: raw / 100)),
+    "i16": _per_term(_word(_same, signed=True)),
+    "i16Mul10": _per_term(_word(lambda raw: raw / 10, signed=True)),
+    "i16Mul100": _per_term(_word(lambda raw: raw / 100, signed=True)),
     "u16": _per_term(_word(_same)),
     "u16Mul100Plus10k": _per_term(_word(lambda raw: (raw - 10000) / 100)),
     "ampio16": _per_term(_word(lambda raw: (raw - 10000) / 10)),
