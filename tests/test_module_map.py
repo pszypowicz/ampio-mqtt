@@ -230,6 +230,15 @@ def test_check_names_lists_every_missing_member() -> None:
     assert names.broadcast_table["TABLE_ONE"] == 10
 
 
+def test_check_names_reads_a_missing_enum_group_as_missing_members() -> None:
+    bare = replace(MINI, enums={"special_function": {"ALPHA": 1}})
+    with pytest.raises(CatalogueError) as caught:
+        check_names(bare, [("action_id", "ACT_ONE"), ("broadcast_table", "TABLE_ONE")])
+    assert str(caught.value) == (
+        "the catalogue lacks the members action_id.ACT_ONE, broadcast_table.TABLE_ONE"
+    )
+
+
 def members(text: str) -> dict[str, int]:
     """Enum members from ``NAME=value`` words."""
     pairs = (word.split("=") for word in text.split())
@@ -343,6 +352,7 @@ CASE_RESULTS: list[tuple[int, int, int, str, str, str]] = [
         "OUT_BIN_00 BACKLIGHT_S_60",
     ),
     (9, 5, 0, "IO_TYPE_FLAG_BIN:32 LIGHT_PERCENT_NO_LCD:1 MULTITOUCH:1", "", ""),
+    (9, 6, 0, "IO_TYPE_FLAG_BIN:32", "", ""),
     (10, 6, 0, "IO_TYPE_FLAG_BIN:32 IO_TYPE_SEND_TIME:1", "", "LORA_10"),
     (10, 7, 0, "IO_TYPE_FLAG_BIN:32", "", ""),
     (
@@ -354,6 +364,7 @@ CASE_RESULTS: list[tuple[int, int, int, str, str, str]] = [
         "OUT_BIN_00 BACKLIGHT_P_OLD_50 BACKLIGHT_S_60",
     ),
     (11, 12, 0, "IO_TYPE_FLAG_BIN:32 LIGHT_PERCENT_NO_LCD:1 MULTITOUCH:1", "", ""),
+    (11, 13, 0, "IO_TYPE_FLAG_BIN:32", "", ""),
     (12, 10, 0, "IO_TYPE_FLAG_BIN:32 IO_TYPE_RGBW:4", "", "RGBW_00"),
     (12, 9, 0, "IO_TYPE_FLAG_BIN:32 IO_TYPE_RGBW:4", "", ""),
     (14, 0, 0, "IO_TYPE_FLAG_BIN:32 OC_U8_CNT:8", "", ""),
@@ -413,6 +424,7 @@ CASE_RESULTS: list[tuple[int, int, int, str, str, str]] = [
         "OUT_BIN_00 BACKLIGHT_P_OLD_50 BACKLIGHT_S_60",
     ),
     (33, 5, 0, "IO_TYPE_FLAG_BIN:32 LIGHT_PERCENT_NO_LCD:1 MULTITOUCH:1", "", ""),
+    (33, 6, 0, "IO_TYPE_FLAG_BIN:32", "", ""),
     (36, 0, 0, "IO_TYPE_FLAG_BIN:32 GEST_BR:1", "", ""),
     (37, 0, 0, "IO_TYPE_FLAG_BIN:32 ZWAVE_TYPE:1", "", "ZWAVE_70"),
     (38, 0, 0, "IO_TYPE_FLAG_BIN:32 MRDN_VOLTAGE:7 MRDN_BINARY:9", "", ""),
@@ -890,6 +902,19 @@ def test_one_type_reads_differently_under_two_tables() -> None:
 
 def test_a_sub_function_writes_after_its_function() -> None:
     assert broadcast_map([], [fn(VIRTUAL, 0)], LAYOUTS) == {15: VIRTUAL_15}
+
+
+def test_sub_functions_write_in_ascending_id_whatever_the_catalogue_order() -> None:
+    late, early = BroadcastLayout(7, 7, "u16", 7), BroadcastLayout(2, 2, "bin", 2)
+    shuffled = replace(
+        LAYOUTS,
+        special_functions={
+            VIRTUAL: special(subs={7: {15: late}, 2: {15: early}}),
+        },
+    )
+    assert broadcast_map([], [fn(VIRTUAL, 1)], shuffled)[15] == ModuleLayout(
+        VIRTUAL, 7, 7, 7, "u16", 7, None
+    )
 
 
 def test_a_later_function_wins_a_type() -> None:

@@ -59,16 +59,18 @@ class Names:
 
 def check_names(catalogue: Catalogue, members: Iterable[Member]) -> Names:
     """Return the enum mappings, or raise when the catalogue lacks a member."""
+    enums = {
+        enum: catalogue.enums.get(enum, {})
+        for enum in ("special_function", "broadcast_table", "action_id")
+    }
     missing = sorted(
-        {(enum, name) for enum, name in members if name not in catalogue.enums[enum]}
+        {(enum, name) for enum, name in members if name not in enums[enum]}
     )
     if missing:
         listed = ", ".join(f"{enum}.{name}" for enum, name in missing)
         raise CatalogueError(f"the catalogue lacks the members {listed}")
     return Names(
-        catalogue.enums["special_function"],
-        catalogue.enums["broadcast_table"],
-        catalogue.enums["action_id"],
+        enums["special_function"], enums["broadcast_table"], enums["action_id"]
     )
 
 
