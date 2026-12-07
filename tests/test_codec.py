@@ -664,6 +664,14 @@ def test_an_index_past_the_table_adds_nothing() -> None:
     )
 
 
+def test_an_index_past_the_table_does_not_drop_the_next_one() -> None:
+    record = decode_record(h("10 0f 05 00 00 12 34 04 02 05 00 00 82 01 01 00"))
+    assert (
+        description_key(record, LinkTable(TABLE))
+        == "0|BQAAEjQEAgAAAIIBAQ==|AA==|782rAA8y"
+    )
+
+
 def test_no_table_or_a_malformed_one_adds_no_link_parts() -> None:
     bare = "0|hwCrze8PAAASAAABI/8KhQQEAAAAcBcA|kCo="
     assert description_key(decode_record(VECTORS["V3"]), None) == bare
