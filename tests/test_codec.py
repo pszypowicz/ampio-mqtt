@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import base64
+import os
+from pathlib import Path
 from typing import Any
 
 import pytest
 
+from ampio_mqtt.logic import load_snapshot
 from ampio_mqtt.logic._codec import (
     CodecError,
     ConditionRecord,
@@ -19,6 +23,7 @@ from ampio_mqtt.logic._codec import (
     TypeValue,
     build_record,
     decode_record,
+    description_key,
     encode_record,
     join_container,
     link_table_from_entries,
@@ -632,3 +637,73 @@ def test_int32_edges_round_trip(value: int) -> None:
         **{**BUILT["V1"], "function": 7, "terms": [], "int32_value": given}
     )
     assert decode_record(encode_record(record)).int32_value == given
+
+
+KEYS = {
+    "V1": "0|AAAAEjQEAIIBAQ==|AAEC",
+    "V2": "0|FsAQAAACgv//LAEAGQ==|8AEDAA==",
+    "V3": "0|hwCrze8PAAASAAABI/8KhQQEAAAAcBcA|kCo=|782rAA8y|AgEAgAwD",
+    "V4": "0|KAIAAAECICEiBJT///v/AAAKAw==|UQD/",
+    "V5": "0|kAAAAQIgAsIAAAAAAg==|cAE=",
+    "V6": "0|AAAAAQITBgMBAAKc/w==|AAUB",
+    "V7": "0|MAAAAQIUBwAFoIYBAAA=|AAU=",
+    "E4": "0|BQAAEjQEMQAAggEB|AA==|782rAA8y",
+}
+E15 = h("0f 0e 05 00 00 12 34 04 01 05 00 82 01 01 00")
+
+
+@pytest.mark.parametrize("name", sorted(KEYS))
+def test_the_key_matches_designers(name: str) -> None:
+    assert description_key(decode_record(VECTORS[name]), LinkTable(TABLE)) == KEYS[name]
+
+
+def test_an_index_past_the_table_adds_nothing() -> None:
+    assert (
+        description_key(decode_record(E15), LinkTable(TABLE))
+        == "0|BQAAEjQEAQAAggEB|AA=="
+    )
+
+
+def test_no_table_or_a_malformed_one_adds_no_link_parts() -> None:
+    bare = "0|hwCrze8PAAASAAABI/8KhQQEAAAAcBcA|kCo="
+    assert description_key(decode_record(VECTORS["V3"]), None) == bare
+    assert (
+        description_key(decode_record(VECTORS["V3"]), LinkTable(TABLE + h("00")))
+        == bare
+    )
+
+
+_SNAPSHOT = os.environ.get("AMPIO_TEST_SNAPSHOT")
+
+
+@pytest.mark.skipif(
+    _SNAPSHOT is None, reason="set AMPIO_TEST_SNAPSHOT to a snapshot file"
+)
+def test_the_codec_reads_a_real_capture() -> None:
+    assert _SNAPSHOT is not None
+    snapshot = load_snapshot(Path(_SNAPSHOT).read_text(encoding="utf-8"))
+    stored = {
+        str(row["key"])
+        for row in snapshot.data["List"]
+        if str(row.get("key", "")).startswith("0|")
+    }
+    records = matched = 0
+    for device in snapshot.device_list["devices"]:
+        if int(device.get("protocol", 0)) >= 25:
+            continue
+        blob = base64.b64decode(device.get("conditions") or "")
+        table = LinkTable(base64.b64decode(device.get("linkedConditions") or ""))
+        container = split_container(blob)
+        assert join_container(container) == blob
+        entries = table.entries
+        assert entries is None or link_table_from_entries(entries).raw == table.raw
+        keys = []
+        for raw in container.records:
+            record = decode_record(raw)
+            assert encode_record(record) == raw
+            keys.append(description_key(record, table))
+        assert len(keys) == len(set(keys))
+        records += len(keys)
+        matched += sum(key in stored for key in keys)
+    assert records > 0
+    assert matched > 0

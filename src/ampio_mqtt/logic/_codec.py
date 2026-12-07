@@ -15,6 +15,7 @@ interpreted value is a property over the raw fields.
 
 from __future__ import annotations
 
+import base64
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
@@ -186,6 +187,7 @@ _FUNCTION_TYPE_VALUE = 6
 _FUNCTION_INT32 = 7
 _MIDDLE_EVENT_COUNT = 7
 _BLOCK_SIZE = 6
+_ENTRY_SIZE = 6
 
 
 @dataclass(frozen=True, slots=True)
@@ -771,3 +773,38 @@ def build_record(
         action_head=action_head,
         action_data=action_data,
     )
+
+
+def _b64(raw: bytes) -> str:
+    return base64.b64encode(raw).decode("ascii")
+
+
+def description_key(record: ConditionRecord, link_table: LinkTable | None) -> str:
+    """The key Designer stores for the description row of a condition.
+
+    The record id and the link indices are zeroed in the trigger part, and the
+    link table entries the indices name follow. A missing or malformed table
+    adds no entries, and an index past the table adds nothing.
+    """
+    raw = bytearray(encode_record(record))
+    id_start = (
+        3
+        + (record.extra_count is not None)
+        + len(record.head)
+        + 1
+        + len(record.extra_types)
+    )
+    raw[id_start : id_start + len(record.id_bytes)] = bytes(len(record.id_bytes))
+    if record.link_byte is not None:
+        indices_start = id_start + len(record.id_bytes) + 1
+        raw[indices_start : indices_start + len(record.link_indices)] = bytes(
+            len(record.link_indices)
+        )
+    offset = record.action_offset
+    parts = ["0", _b64(bytes(raw[2:offset])), _b64(bytes(raw[offset:]))]
+    if link_table is not None and link_table.well_formed:
+        for index in record.link_indices:
+            entry = link_table.raw[_ENTRY_SIZE * index : _ENTRY_SIZE * (index + 1)]
+            if len(entry) == _ENTRY_SIZE:
+                parts.append(_b64(entry))
+    return "|".join(parts)
