@@ -1088,6 +1088,26 @@ def test_load_refuses_derived_sets_that_differ_from_the_functions(edit: Any) -> 
         load_catalogue(_edited(edit))
 
 
+def test_a_missing_description_type_anchor_is_refused() -> None:
+    with pytest.raises(CatalogueError) as caught:
+        extract_catalogue(_broken('e[e.DEVICE_NAME=1]="DEVICE_NAME",', ""))
+    assert str(caught.value) == (
+        "the description-type enum (anchor 'DEVICE_NAME'): "
+        "no enum has the member DEVICE_NAME at character 0"
+    )
+
+
+def test_a_second_enum_with_the_description_type_anchor_is_refused() -> None:
+    other = 'var Zz=(e=>(e[e.DEVICE_NAME=1]="DEVICE_NAME",e))(Zz||{});\n'
+    text = _MINI.decode("utf-8") + other
+    with pytest.raises(CatalogueError) as caught:
+        extract_catalogue(text.encode("utf-8"))
+    assert str(caught.value).startswith(
+        "the description-type enum (anchor 'DEVICE_NAME'): enums "
+    )
+    assert "enums Bi, Zz have the member DEVICE_NAME at character" in str(caught.value)
+
+
 def test_a_file_of_the_previous_extractor_is_refused(tmp_path: Path) -> None:
     catalogue = extract_catalogue(_MINI)
     document = json.loads(dump_catalogue(catalogue))
