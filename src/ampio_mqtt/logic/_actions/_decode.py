@@ -24,9 +24,10 @@ from ._layout import (
     read_layout,
     write_layout,
 )
+from ._panels import PANELS
 
 # Every dispatch type with a parser. The family tasks add their registries.
-REGISTRY = merged(CORE, DEVICES)
+REGISTRY = merged(CORE, DEVICES, PANELS)
 
 
 def decode_data(

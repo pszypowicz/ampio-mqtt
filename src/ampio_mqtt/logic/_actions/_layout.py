@@ -372,13 +372,19 @@ class Variants:
         return self.layouts.get(data[0], self.other) if data else self.other
 
 
-def by_func(kind: str, table: Mapping[int, Layout | Variants]) -> Selector:
-    """A selector that picks by the func nibble, then by a variant byte."""
+def by_func(
+    kind: str,
+    table: Mapping[int, Layout | Variants],
+    unknown: str = "no {kind} layout for func {func}",
+) -> Selector:
+    """A selector that picks by the func nibble, then by a variant byte. An
+    unknown func gives the reason ``unknown``, with the kind and the func filled
+    in."""
 
     def select(func: int, data: bytes, context: Context) -> Layout | str:
         choice = table.get(func)
         if choice is None:
-            return f"no {kind} layout for func {func}"
+            return unknown.format(kind=kind, func=func)
         return choice.pick(data) if isinstance(choice, Variants) else choice
 
     return select

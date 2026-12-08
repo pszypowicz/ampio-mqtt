@@ -820,9 +820,15 @@ def test_a_selector_that_skips_its_marker_fails_the_sweep() -> None:
 
 
 # Selector bytes that random data rarely starts with, by dispatch type, so the
-# sweep reaches every variant that a first data byte picks.
+# sweep reaches every variant that the first data bytes pick.
 _VARIANT_BYTES = tuple(bytes([n]) for n in range(6))
-_PREFIXES = {kind: _VARIANT_BYTES for kind in ("u8", "i16", "WW", "rol", "dali")}
+_PREFIXES = {
+    **{kind: _VARIANT_BYTES for kind in ("u8", "i16", "WW", "rol", "dali")},
+    "LcdSetScNoAndMultizone": (
+        b"\x01",
+        *(bytes([0, code]) for code in (0, 1, 2, 10, 11, 12)),
+    ),
+}
 
 
 @pytest.mark.parametrize("kind", sorted(REGISTRY.selectors))
@@ -845,4 +851,12 @@ def test_the_registry_holds_exactly_the_registered_dispatch_types() -> None:
         "mrt",
         "dali",
         "GroupControl",
+        "BackLightRGWB",
+        "BackLightRgbOld",
+        "StatusLightRGB",
+        "lightPercent",
+        "lightPercentNoLcd",
+        "LcdSetScNoAndMultizone",
+        "LcdIcons",
+        "KeyLock",
     }
