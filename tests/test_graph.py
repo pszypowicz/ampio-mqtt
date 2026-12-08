@@ -1296,6 +1296,7 @@ def logic_snapshot(
     devices: Sequence[object],
     rows: Sequence[dict[str, object]] = (),
     objects: Sequence[SnapshotObject] = (),
+    integrations: Sequence[dict[str, object]] = (),
 ) -> LogicSnapshot:
     return LogicSnapshot(
         captured_at=datetime(2026, 12, 8, 9, 30, tzinfo=UTC),
@@ -1304,7 +1305,7 @@ def logic_snapshot(
         bundle=None,
         device_list={"devices": list(devices)},
         data={"List": list(rows), "Status": "OK", "Time": 1},
-        flag_conditions={"List": [], "Status": "OK", "Time": 1},
+        flag_conditions={"List": list(integrations), "Status": "OK", "Time": 1},
         scenes={"List": []},
         objects=tuple(objects),
     )
@@ -2177,6 +2178,137 @@ def test_the_masked_graph_holds_no_key_record_bytes_or_time() -> None:
     assert all(secret not in text for secret in secrets)
     assert "0|" not in text
     assert all(c["record"] is None for c in MASKED_RICH["conditions"])
+
+
+# --- the whole graph: integrations --------------------------------------------
+
+
+def integration_row(
+    row_id: int,
+    number: int,
+    trigger: str,
+    kind: str,
+    ip: object = "",
+    value: int = 0,
+    text: str = "",
+) -> dict[str, object]:
+    """A row of the integration table."""
+    return {
+        "id": row_id,
+        "nrFlagi": number,
+        "wymuszenie": trigger,
+        "akcja": kind,
+        "ipAddr": ip,
+        "wartosc": value,
+        "value1": text,
+    }
+
+
+LINKED = logic_snapshot(
+    [
+        device(SOURCE_FACTORY, SOURCE),
+        device(
+            HOLDER_FACTORY,
+            HOLDER,
+            fires(60002),
+            fires(300),
+            fires(60002, disabled=True),
+            switches(0x01, **hearing(300)),
+            fires(60002),
+        ),
+        device(0xE1, 0x7777, protocol=25),
+    ],
+    [data_row("x", "0|q", None)],
+    [SnapshotObject(70, "Bad", "flaga", "not a leaf")],
+    [
+        integration_row(4, 300, "zbocze_narastajace", "run_scene", "Evening", 2),
+        integration_row(8, 60008, "zdarzenie", "ipradio_next", 73),
+        integration_row(2, 60002, "zdarzenie", "bash_function", "/opt/gate open"),
+        integration_row(
+            5, 60002, "zdarzenie", "url_execute", "http://u:p@cam.example.com/x"
+        ),
+        integration_row(6, 300, "zdarzenie", "tts", "12,15", 60, "Door open"),
+        integration_row(3, 60003, "", "url_execute", "http://cam.example.com/y"),
+        integration_row(7, 61000, "zdarzenie", "call", text='{"body":"Hi"}'),
+    ],
+)
+FIRING = ["0xD00D#0", "0xD00D#2", "0xD00D#4"]  # every condition that fires 60002
+
+
+def linked_integrations(*fields: dict[str, object]) -> list[dict[str, object]]:
+    """The integrations of LINKED, with each entry's fields."""
+    heads: list[tuple[int, str, str, int, list[str]]] = [
+        (4, "run_scene", "flag_rising", 300, []),
+        (2, "bash_function", "event", 60002, FIRING),
+        (5, "url_execute", "event", 60002, FIRING),
+        (6, "tts", "event", 300, ["0xD00D#1"]),
+        (3, "url_execute", "detached", 60003, []),
+        (7, "call", "event", 61000, []),
+    ]
+    return [
+        {
+            "id": row_id,
+            "kind": kind,
+            "trigger": {"kind": trigger, "number": number},
+            "fields": found,
+            "fired_by": fired_by,
+        }
+        for (row_id, kind, trigger, number, fired_by), found in zip(
+            heads, fields, strict=True
+        )
+    ]
+
+
+def test_integrations_list_each_row_masked_by_kind() -> None:
+    same_form(
+        graph(LINKED)["integrations"],
+        linked_integrations(
+            {"selector": "Evening", "mode": "exact_name"},
+            {"command": "*** (14 chars)"},
+            {"url": "http://***@cam.example.com/***"},
+            {"outputs": "12,15", "volume": 60, "text": "*** (9 chars)"},
+            {"url": "http://cam.example.com/***"},
+            {"payload": "*** (13 chars)", "legacy": "*** (0 chars)"},
+        ),
+    )
+
+
+def test_revealed_integrations_write_every_field_verbatim() -> None:
+    same_form(
+        graph(LINKED, reveal=True)["integrations"],
+        linked_integrations(
+            {"selector": "Evening", "mode": "exact_name"},
+            {"command": "/opt/gate open"},
+            {"url": "http://u:p@cam.example.com/x"},
+            {"outputs": "12,15", "volume": 60, "text": "Door open"},
+            {"url": "http://cam.example.com/y"},
+            {"payload": '{"body":"Hi"}', "legacy": ""},
+        ),
+    )
+
+
+def test_an_event_links_the_first_event_row_with_its_number() -> None:
+    expected = {
+        "300": {"fired_by": ["0xD00D#1"], "heard_by": ["0xD00D#3"], "integration": 6},
+        "60002": {"fired_by": FIRING, "heard_by": [], "integration": 2},
+    }
+    for reveal in (False, True):
+        same_form(graph(LINKED, reveal=reveal)["events"], expected)
+
+
+def test_an_integration_row_is_reported_after_the_data_rows() -> None:
+    assert graph(LINKED)["unsupported"] == [
+        gap("0xE1", None, None, "protocol 25 condition container"),
+        gap(None, None, None, "object 70 has a leaf that is not a leaf key"),
+        gap(None, None, None, "data row 0: the id is not an integer"),
+        gap(None, None, None, "integration row 1: the ipAddr field is not a string"),
+    ]
+
+
+def test_the_masked_graph_holds_no_integration_secret() -> None:
+    text = dump_graph(decode(LINKED, GRAPH_CATALOGUE, library="0.81.0"))
+    secrets = ("/opt/gate open", "u:p@", "/x", "/y", "Door open", "body")
+    assert all(secret not in text for secret in secrets)
 
 
 def catalogue_without(member: tuple[str, str]) -> Catalogue:

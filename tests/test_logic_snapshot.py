@@ -367,9 +367,11 @@ def test_load_refuses_a_malformed_snapshot(
 
 # The logic package may import the standard library, itself and the error
 # base. It refuses the connection, the store, the client and the standard
-# network modules, because it is pure and synchronous.
+# network modules, because it is pure and synchronous. The URL parser only
+# splits text, so it is the one network-package module it may import.
 _ALLOWED_OWN = ("ampio_mqtt.logic", "ampio_mqtt.errors")
 _NETWORK = ("asyncio", "http", "socket", "ssl", "urllib")
+_URL_PARSER = "urllib.parse"
 
 
 def _import_candidates(source: str, package: str) -> list[tuple[str, ...]]:
@@ -394,6 +396,8 @@ def _import_candidates(source: str, package: str) -> list[tuple[str, ...]]:
 
 def _allowed(name: str) -> bool:
     top = name.split(".")[0]
+    if name == _URL_PARSER:
+        return True
     if top in _NETWORK:
         return False
     if top == "__future__" or top in sys.stdlib_module_names:
@@ -430,6 +434,8 @@ def test_the_logic_package_imports_only_the_standard_library_and_itself() -> Non
         "from ..client import AmpioAdminClient",
         "import asyncio",
         "from urllib.request import urlopen",
+        "from urllib import request",
+        "import urllib",
         "import http.client",
     ],
 )
@@ -447,6 +453,8 @@ def test_the_import_check_refuses_a_session_import(source: str) -> None:
         "from ..errors import AmpioError",
         "from .. import errors",
         "from ampio_mqtt.logic import load_snapshot",
+        "from urllib.parse import urlsplit",
+        "from urllib import parse",
     ],
 )
 def test_the_import_check_accepts_the_standard_library_and_the_package(

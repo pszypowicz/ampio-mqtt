@@ -34,6 +34,7 @@ from ._graph_conditions import (
     middle_json,
     trigger_json,
 )
+from ._graph_integrations import read_integrations
 from ._graph_modules import DeviceEntries, ModuleEntry
 from ._leaves import LeafKeyError, parse_leaf_key
 from ._mask import MASKED, masked_text
@@ -117,9 +118,10 @@ def decode(
 
     ``library`` is the decoding library's version. Unless ``reveal``, every
     description key reads ``***``, and the capture time, the record bytes, the
-    created times, the action payloads and each object leaf that is not a leaf
-    key are masked. Raises :class:`CatalogueError` when the catalogue lacks a
-    member name the decoders use.
+    created times, the action payloads, each object leaf that is not a leaf
+    key and each sensitive integration field are masked. Raises
+    :class:`CatalogueError` when the catalogue lacks a member name the
+    decoders use.
     """
     return LogicGraph(_Decoder(snapshot, catalogue, reveal).document(library))
 
@@ -165,6 +167,12 @@ class _Decoder:
         for position, reason in self._data.refused:
             self._report(None, None, None, f"data row {position}: {reason}")
         snapshot, catalogue = self._snapshot, self._catalogue
+        integrations = read_integrations(
+            snapshot.flag_conditions["List"],
+            {number: refs.fired_by for number, refs in self._events.items()},
+            self._report,
+            reveal=self._reveal,
+        )
         return {
             "schema": GRAPH_SCHEMA,
             "library": library,
@@ -186,12 +194,12 @@ class _Decoder:
                 str(number): {
                     "fired_by": refs.fired_by,
                     "heard_by": refs.heard_by,
-                    "integration": None,
+                    "integration": integrations.event_rows.get(number),
                 }
                 for number, refs in sorted(self._events.items())
             },
             "orphan_descriptions": self._orphans(),
-            "integrations": [],
+            "integrations": integrations.entries,
             "scenes": [],
             "unsupported": self._unsupported,
         }
