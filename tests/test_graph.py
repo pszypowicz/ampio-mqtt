@@ -50,6 +50,7 @@ from ampio_mqtt.logic._mask import MASKED, key_hash, masked_items, masked_text
 from ampio_mqtt.logic._modulemap import ModuleMap, ModuleMaps
 from ampio_mqtt.logic._triggers import (
     NOT_IN_TREE,
+    BroadcastTrigger,
     Predicate,
     RawPredicate,
     State,
@@ -546,6 +547,34 @@ def test_an_int32_trigger_writes_its_block_as_its_one_term() -> None:
     )
 
 
+def test_a_trigger_writes_the_mac_group_it_is_given() -> None:
+    record = broadcast(133, function=6, type_value=TypeValue(LEVEL, 0, 1, 0, 20))
+    trigger = BroadcastTrigger(OTHER, False, 5, ())
+    same_form(
+        trigger_json(trigger, record),
+        {
+            "kind": "broadcast",
+            "source": "0x2B3C",
+            "known_source": False,
+            "group": 5,
+            "broadcast_type": 133,
+            "extra_types": [],
+            "function": "typeVal",
+            "combine": "and",
+            "terms": [
+                {
+                    "data_type": LEVEL,
+                    "data_no": 0,
+                    "value_type": 1,
+                    "op": "equal",
+                    "value": 20,
+                }
+            ],
+            "predicates": [],
+        },
+    )
+
+
 def unresolved_trigger(
     broadcast_type: int, function: str, reason: str
 ) -> dict[str, object]:
@@ -821,6 +850,10 @@ def test_each_link_member_form_keeps_its_entry() -> None:
             "op": "and",
             "members": [
                 {
+                    "index": 1,
+                    "source": "0x1A2B",
+                    "known_source": True,
+                    "negated": False,
                     "leaf": flag(3),
                     "op": "equal",
                     "value": 1,
@@ -829,12 +862,12 @@ def test_each_link_member_form_keeps_its_entry() -> None:
                     "via": "fixed",
                     "byte": 2,
                     "bit": 3,
-                    "index": 1,
-                    "source": "0x1A2B",
-                    "known_source": True,
-                    "negated": False,
                 },
                 {
+                    "index": 0,
+                    "source": "0x1A2B",
+                    "known_source": True,
+                    "negated": True,
                     "leaf": flag(9),
                     "unresolved": True,
                     "reason": "the leaf is not in the source module's tree",
@@ -843,12 +876,12 @@ def test_each_link_member_form_keeps_its_entry() -> None:
                     "bit": 1,
                     "term": None,
                     "via": "fixed",
-                    "index": 0,
-                    "source": "0x1A2B",
-                    "known_source": True,
-                    "negated": True,
                 },
                 {
+                    "index": 2,
+                    "source": "0x2B3C",
+                    "known_source": False,
+                    "negated": False,
                     "leaf": None,
                     "unresolved": True,
                     "reason": "no layout for the broadcast type",
@@ -857,10 +890,6 @@ def test_each_link_member_form_keeps_its_entry() -> None:
                     "bit": 0,
                     "term": None,
                     "via": None,
-                    "index": 2,
-                    "source": "0x2B3C",
-                    "known_source": False,
-                    "negated": False,
                 },
                 {"index": 5, "dangling": True},
             ],

@@ -191,11 +191,11 @@ def _member(member: LinkMember | DanglingLink) -> JsonObject:
     if isinstance(member, DanglingLink):
         return {"index": member.index, "dangling": True}
     return {
-        **state_json(member.state, member.broadcast_type),
         "index": member.index,
         "source": written_mac(member.source),
         "known_source": member.known_source,
         "negated": member.negated,
+        **state_json(member.state, member.broadcast_type),
     }
 
 
