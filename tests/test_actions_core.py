@@ -18,7 +18,7 @@ from ampio_mqtt.logic._actions import (
 )
 from ampio_mqtt.logic._actions._action import action_head
 from ampio_mqtt.logic._actions._core import CORE
-from ampio_mqtt.logic._actions._layout import Layout, Mask
+from ampio_mqtt.logic._actions._layout import Layout, Mask, Scalar
 from ampio_mqtt.logic._extract import extract_catalogue
 from ampio_mqtt.logic._legacy import Names
 
@@ -193,6 +193,34 @@ _VECTORS: dict[str, _Vector] = {
         function_id=0,
         sub_function_id=0,
         targets=("leaf_0_1234_259_2_0",),
+    ),
+    "bin-high-values": _Vector(
+        "bin",
+        dst=128,
+        sf=3,
+        func=1,
+        data="00 01 80 FF 64 00 00 2C 01 00",
+        key="bin/1",
+        function_id=1,
+        sub_function_id=0,
+        targets=("leaf_0_1234_3_0_0",),
+        params={
+            "value": 128,
+            "value_after": 255,
+            "delay_s": 100 / 100,
+            "duration_s": 300 / 100,
+        },
+    ),
+    "bin-high-sub-function": _Vector(
+        "bin",
+        dst=0,
+        sf=288,
+        func=0,
+        data="80 01",
+        key="bin/0",
+        function_id=0,
+        sub_function_id=128,
+        targets=("leaf_0_1234_288_0_0",),
     ),
     "binsimple-time": _Vector(
         "BinSimple",
@@ -369,6 +397,28 @@ _VECTORS: dict[str, _Vector] = {
         data="01 01",
         reason="data too short for the u8/6 layout",
     ),
+    "u8-high-shift": _Vector(
+        "u8",
+        dst=0,
+        sf=67,
+        func=11,
+        data="00 01 02 05 00 0A 00 01 00 00 80 00 FF 01",
+        key="u8/11/0",
+        function_id=5,
+        sub_function_id=0,
+        targets=("leaf_0_1234_67_0_0",),
+        params={
+            "source_function": 1,
+            "source_data_type": 2,
+            "source_value_number": 5,
+            "value_offset_type": 0,
+            "multiplier": 10,
+            "divider": 1,
+            "shift": 32768,
+            "minimum": 0,
+            "maximum": 255,
+        },
+    ),
     "u8-cycle": _Vector(
         "u8",
         dst=0,
@@ -534,6 +584,76 @@ _VECTORS: dict[str, _Vector] = {
         func=6,
         data="00 01 E8 03 18 FC 01 00",
         reason="no i16 layout for special function 38",
+    ),
+    "i16-high-speed": _Vector(
+        "i16",
+        dst=274,
+        sf=18,
+        func=0,
+        data="00 01 64 00 00 00 64 00 00 00 80 05 00 C8 00 00",
+        key="i16/0",
+        function_id=1,
+        sub_function_id=0,
+        targets=("leaf_0_1234_18_0_0",),
+        params={
+            "value": 100,
+            "value_final": 0,
+            "delay_s": 100 / 100,
+            "speed_up": 32768,
+            "speed_down": 5,
+            "duration_s": 200 / 100,
+        },
+    ),
+    "i16-high-source": _Vector(
+        "i16",
+        dst=274,
+        sf=18,
+        func=11,
+        data="00 01 02 03 00 00 80 FF FF 0A 00 00 80 FF FF 01",
+        key="i16/11/0",
+        function_id=5,
+        sub_function_id=0,
+        targets=("leaf_0_1234_18_0_0",),
+        params={
+            "source_function": 1,
+            "source_data_type": 2,
+            "source_value_number": 3,
+            "value_offset_type": 0,
+            "multiplier": 32768,
+            "divider": 65535,
+            "shift": 10,
+            "minimum": -32768,
+            "maximum": -1,
+        },
+    ),
+    "i16-negative-step": _Vector(
+        "i16",
+        dst=274,
+        sf=18,
+        func=6,
+        data="00 01 E8 03 18 FC FF FF",
+        key="i16/6",
+        function_id=0,
+        sub_function_id=0,
+        targets=("leaf_0_1234_18_0_0",),
+        params={"value": 1000, "value_final": -1000, "step_size": -1},
+    ),
+    "i16-negative-range": _Vector(
+        "i16",
+        dst=274,
+        sf=18,
+        func=10,
+        data="00 01 18 FC 9C FF F6 FF 0A",
+        key="i16/10",
+        function_id=4,
+        sub_function_id=0,
+        targets=("leaf_0_1234_18_0_0",),
+        params={
+            "minimum": -1000,
+            "maximum": -100,
+            "step_size": -10,
+            "interval_s": 10 / 100,
+        },
     ),
     "i16-cycle": _Vector(
         "i16",
@@ -827,6 +947,18 @@ _VECTORS: dict[str, _Vector] = {
         data="00 01",
         reason="no WW layout for func 2",
     ),
+    "ww-high-power-time": _Vector(
+        "WW",
+        dst=337,
+        sf=81,
+        func=0,
+        data="00 01 80 00 80",
+        key="WW/0/0",
+        function_id=0,
+        sub_function_id=0,
+        targets=("leaf_0_1234_81_0_0",),
+        params={"power_level": 128, "power_time_s": 32768 / 10},
+    ),
     "ww-coldness": _Vector(
         "WW",
         dst=337,
@@ -886,6 +1018,30 @@ _VECTORS: dict[str, _Vector] = {
         sub_function_id=4,
         targets=("leaf_0_1234_81_0_0",),
         params={"minimum": 0, "step_size": 1, "interval_s": 10 / 100},
+    ),
+    "ww-min-power": _Vector(
+        "WW",
+        dst=337,
+        sf=81,
+        func=1,
+        data="01 01 00 01 0A",
+        key="WW/1/min",
+        function_id=1,
+        sub_function_id=1,
+        targets=("leaf_0_1234_81_0_0",),
+        params={"minimum": 0, "step_size": 1, "interval_s": 10 / 100},
+    ),
+    "ww-min-max-coldness": _Vector(
+        "WW",
+        dst=337,
+        sf=81,
+        func=1,
+        data="05 01 00 FF 01 0A",
+        key="WW/1/min-max",
+        function_id=1,
+        sub_function_id=5,
+        targets=("leaf_0_1234_81_0_0",),
+        params={"minimum": 0, "maximum": 255, "step_size": 1, "interval_s": 10 / 100},
     ),
     "ww-auto-other": _Vector(
         "WW",
@@ -954,6 +1110,17 @@ _VECTORS: dict[str, _Vector] = {
         sub_function_id=0,
         extra="33",
         event=65535,
+    ),
+    "event-high-u8": _Vector(
+        "event",
+        dst=144,
+        sf=12,
+        func=0,
+        data="C8",
+        key="event/any/u8",
+        function_id=0,
+        sub_function_id=0,
+        event=200,
     ),
     "event-6": _Vector(
         "event",
@@ -1077,6 +1244,73 @@ def test_a_width_from_the_data_length_is_a_mask_before_fixed_fields() -> None:
     for layout in layouts:
         rests = [s for s in layout.segments if s.width is None]
         assert all(isinstance(s, Mask) for s in rests), layout.key
+
+
+# The params that the tables read as signed (i16le), by layout key. Every other
+# param reads unsigned.
+_SIGNED = {
+    "i16/6": {"value", "value_final", "step_size"},
+    "i16/0": {"value", "value_final"},
+    "i16/1": {"value", "value_final"},
+    "i16/2": {"value", "value_final"},
+    "i16/10": {"minimum", "maximum", "step_size"},
+    "i16/11/0": {"shift", "minimum", "maximum"},
+}
+
+
+def test_every_param_reads_with_the_signedness_of_its_table() -> None:
+    for name, vector in _VECTORS.items():
+        action = _decode(vector)
+        if action.layout is None or action.context is None:
+            continue
+        layout = action.layout
+        # The same action with every byte of every param set.
+        data = b""
+        for segment, value in zip(layout.segments, action.values, strict=True):
+            raw = segment.write(value)
+            param = isinstance(segment, Scalar) and segment.param
+            data += b"\xff" * len(raw) if param else raw
+        again = decode_data(
+            vector.kind, vector.dst, vector.func, data, action.context, CORE
+        )
+        assert again.layout == layout, name
+        params = set(again.params)
+        negative = {n for n, v in again.fields.items() if n in params and v < 0}
+        assert negative == _SIGNED.get(layout.key, set()), name
+
+
+@pytest.mark.parametrize(
+    ("kind", "sf", "func", "picked", "other"),
+    [
+        (
+            "WW",
+            81,
+            1,
+            {
+                0: "WW/1/max",
+                3: "WW/1/max",
+                1: "WW/1/min",
+                4: "WW/1/min",
+                2: "WW/1/min-max",
+                5: "WW/1/min-max",
+            },
+            "WW/1/other",
+        ),
+        ("WW", 81, 0, {n: f"WW/0/{n}" for n in range(5)}, "WW/0/other"),
+        ("u8", 67, 11, {0: "u8/11/0", 1: "u8/11/1"}, "u8/11/other"),
+        ("i16", 18, 11, {0: "i16/11/0", 1: "i16/11/1"}, "i16/11/other"),
+    ],
+    ids=["WW-func-1", "WW-func-0", "u8-func-11", "i16-func-11"],
+)
+def test_the_first_byte_picks_the_variant(
+    kind: str, sf: int, func: int, picked: dict[int, str], other: str
+) -> None:
+    context = Context(_MAC, sf, None, _NAMES)
+    for byte in range(256):
+        data = bytes([byte]) + bytes(20)
+        action = decode_data(kind, 0, func, data, context, CORE)
+        assert action.layout is not None
+        assert action.layout.key == picked.get(byte, other), byte
 
 
 def test_bin_and_binsimple_read_the_same_bytes_under_their_own_keys() -> None:

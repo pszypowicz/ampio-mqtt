@@ -266,6 +266,25 @@ class Leaf:
 
 
 @dataclass(frozen=True, slots=True)
+class Implied:
+    """A param that the layout implies and no byte holds."""
+
+    param: str
+    value: int
+    width: int = 0
+    name: None = None
+
+    def read(self, raw: bytes) -> Value:
+        return None
+
+    def write(self, value: Value) -> bytes:
+        return b""
+
+    def view(self, value: Value, context: Context, fields: Mapping[str, int]) -> View:
+        return View(params={self.param: self.value})
+
+
+@dataclass(frozen=True, slots=True)
 class Data:
     """An array parameter."""
 

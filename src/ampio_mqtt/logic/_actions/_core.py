@@ -10,9 +10,11 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 
+from .._legacy import VIRTUAL_IN_OUT
 from ._layout import (
     Constant,
     Context,
+    Implied,
     Layout,
     Mask,
     Registry,
@@ -22,8 +24,8 @@ from ._layout import (
     Selector,
 )
 
-# The special functions whose bin outputs a mask names under sub-function 2.
-VIRTUAL_IN_OUT = "IO_VIRTUAL_IN_OUT_BIN"
+# A bin mask names the outputs of this special function and of VIRTUAL_IN_OUT
+# under sub-function 2.
 R14_IN_OUT = "R14_BIN_IN_OUT"
 # The one special function that i16 actions decode for.
 ANALOG_I16 = "IO_TYPE_FLAG_ANALOG_I16"
@@ -251,9 +253,6 @@ _RGBW: dict[int, Layout | _Variants] = {
 _WW_MASK = Mask(None, 0, width=1)
 _POWER = (Scalar("power_level"), _seconds("power_time_s", 2, 10))
 _COLDNESS = (Scalar("coldness_level"), _seconds("coldness_time_s", 2, 10))
-# A param that no byte names: the raw value of zero bytes is 0, plus the offset.
-_NOT_FROM_MEMORY = Scalar("from_memory", 0)
-_FROM_MEMORY = Scalar("from_memory", 0, offset=1)
 _WW_MAX = _layout(
     "WW/1/max", (_SUB, _WW_MASK, Scalar("maximum"), Scalar("step_size"), _INTERVAL), 1
 )
@@ -279,9 +278,17 @@ _WW: dict[int, Layout | _Variants] = {
             1: _layout("WW/0/1", (Constant(1), _WW_MASK, *_COLDNESS), 0, 1),
             2: _layout("WW/0/2", (Constant(2), _WW_MASK, *_POWER, *_COLDNESS), 0, 2),
             3: _layout(
-                "WW/0/3", (Constant(3), _WW_MASK, *_POWER, _NOT_FROM_MEMORY), 0, 3
+                "WW/0/3",
+                (Constant(3), _WW_MASK, *_POWER, Implied("from_memory", 0)),
+                0,
+                3,
             ),
-            4: _layout("WW/0/4", (Constant(4), _WW_MASK, *_POWER, _FROM_MEMORY), 0, 3),
+            4: _layout(
+                "WW/0/4",
+                (Constant(4), _WW_MASK, *_POWER, Implied("from_memory", 1)),
+                0,
+                3,
+            ),
         },
         _layout("WW/0/other", (_SUB, _WW_MASK), 0),
     ),

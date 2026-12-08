@@ -25,6 +25,7 @@ from ampio_mqtt.logic._actions._layout import (
     Bits,
     Constant,
     Data,
+    Implied,
     Index,
     Layout,
     Leaf,
@@ -69,13 +70,14 @@ def _segments() -> list[Segment]:
         Mask(None, 1),
         Index(None, 1),
         Leaf(None, 1, 0),
+        Implied("p", 1),
         Data("d"),
         Reserved(1),
     ]
 
 
 def test_every_segment_kind_has_a_width() -> None:
-    assert [s.width for s in _segments()] == [1, 1, None, 1, 0, None, 1]
+    assert [s.width for s in _segments()] == [1, 1, None, 1, 0, 0, None, 1]
 
 
 # --- the segment kinds ---------------------------------------------------
@@ -200,6 +202,22 @@ def test_leaf_has_no_bytes_and_one_target() -> None:
     assert leaf.read(b"") is None
     assert leaf.write(None) == b""
     assert leaf.view(None, _CONTEXT, {}).targets == (_key(_TOY_SF, 2, 5),)
+
+
+def test_implied_is_a_param_without_bytes() -> None:
+    implied = Implied("memory", 1)
+    assert implied.name is None
+    assert implied.read(b"") is None
+    assert implied.write(None) == b""
+    view = implied.view(None, _CONTEXT, {})
+    assert (view.params, view.targets, view.opaque) == ({"memory": 1}, (), frozenset())
+
+
+def test_a_layout_with_an_implied_param_reads_no_bytes_for_it() -> None:
+    layout = _layout(Scalar("a"), Implied("memory", 1))
+    assert read_layout(layout, b"\x05\x06") == ((5, None), b"\x06")
+    assert fields_of(layout, (5, None)) == {"a": 5}
+    assert write_layout(layout, (5, None), b"\x06") == b"\x05\x06"
 
 
 def test_data_is_an_array_param() -> None:
