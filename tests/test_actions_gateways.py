@@ -51,7 +51,7 @@ _NAMES = Names(
     {},
 )
 # The layout keys that a record on the reference install decodes to.
-_PROVEN = {"JablotronPin/0", "JablotronZone/12"}
+_PROVEN = {"JablotronPin/0", "JablotronZone/11", "JablotronZone/12"}
 
 
 @dataclass(frozen=True)

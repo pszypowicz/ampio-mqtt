@@ -48,7 +48,7 @@ MP3_PLAYER = "MP3"
 KNX_BUS = "KNX_TYPE"
 
 # The layout keys that a record on the reference install decodes to.
-_PROVEN = frozenset({"JablotronPin/0", "JablotronZone/12"})
+_PROVEN = frozenset({"JablotronPin/0", "JablotronZone/11", "JablotronZone/12"})
 
 # The family's layout builder.
 _layout = partial(keyed_layout, proven=_PROVEN)

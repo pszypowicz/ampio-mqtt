@@ -914,6 +914,7 @@ _R19 = {
     "rol/0",
     "event/any/u16le",
     "JablotronPin/0",
+    "JablotronZone/11",
     "JablotronZone/12",
     "BackLightRGWB/0",
     "lightPercentNoLcd/0",
@@ -936,6 +937,7 @@ _PROVEN_VECTORS = {
     "rol/0": ("rol", 0, 5, 0, "02 01 00 00 00 3C"),
     "event/any/u16le": ("event", 144, 12, 1, "2C 01"),
     "JablotronPin/0": ("Jablotron", 112, 296, 0, "07"),
+    "JablotronZone/11": ("Jablotron", 112, 296, 0, "0B 00 00 01"),
     "JablotronZone/12": ("Jablotron", 112, 296, 0, "0C 05 00 00 00"),
     "BackLightRGWB/0": ("BackLightRGWB", 80, 7, 0, "01 FF 80 00 C8 05 01"),
     "lightPercentNoLcd/0": ("lightPercentNoLcd", 176, 290, 0, "64 00"),
@@ -1013,6 +1015,4 @@ def test_a_real_capture_decodes_whole() -> None:
             unchanged += encode_action(action) != head
     assert undecoded == 0
     assert unchanged == 0
-    # The capture also reaches the Jablotron zone layout for func 11, which is
-    # not marked proven.
-    assert reached == _R19 | {"JablotronZone/11"}
+    assert reached == _R19
