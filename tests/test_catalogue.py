@@ -26,13 +26,12 @@ from ampio_mqtt.logic import (
     TableLayout,
     cached_catalogue,
     default_cache_dir,
-    desc_id,
     dump_catalogue,
     extract_catalogue,
     load_catalogue,
     store_catalogue,
 )
-from ampio_mqtt.logic._catalogue import SUB_FUNCTION_ENUM_NAMES
+from ampio_mqtt.logic._catalogue import SUB_FUNCTION_ENUM_NAMES, desc_id
 from ampio_mqtt.logic._extract import _Extraction
 from ampio_mqtt.logic._jsread import BundleText
 
@@ -111,6 +110,8 @@ _EXPECTED = Catalogue(
         7: _sf(
             "MRT",
             action_dst_raw=48,
+            desc_id=23,
+            sub_functions={0: SubFunction("MRT_ZERO", None, None, None)},
             fixed=True,
             unused=True,
             broadcasts={
@@ -760,6 +761,10 @@ def test_load_refuses_a_malformed_catalogue(edit: Any) -> None:
         lambda d: d["special_functions"]["5"].update(minimum="-99"),
         lambda d: d["special_functions"]["5"].update(maximum=True),
         lambda d: d["special_functions"]["1"]["sub_functions"]["4"].pop("not_a_leaf"),
+        lambda d: d["special_functions"]["1"].update(desc_id="3"),
+        lambda d: d["special_functions"]["1"]["sub_functions"]["4"].update(
+            desc_id=True
+        ),
     ],
 )
 def test_load_refuses_a_wrong_extractor_key_or_field(edit: Any) -> None:
@@ -1030,17 +1035,34 @@ def test_desc_id_reads_the_exact_pair() -> None:
     assert desc_id(catalogue, 1, 2) == 12  # the sub-function alone
     assert desc_id(catalogue, 1, 3) is None  # no fallback to the parent's type
     assert desc_id(catalogue, 5, 0) == 10  # sub-function 0 replaces the parent's
-    assert desc_id(catalogue, 7, 0) is None
+    assert desc_id(catalogue, 7, 0) == 23  # sub-function 0 without a type
+    assert desc_id(catalogue, 9, 0) is None
     assert desc_id(catalogue, 99, 0) is None
 
 
-def test_a_malformed_desc_id_is_refused() -> None:
-    with pytest.raises(
-        CatalogueError,
-        match="the special function 'OUT_BIN' has the field descId, "
-        "which is not an integer or a member",
-    ):
-        extract_catalogue(_broken("descId:Bi.OW", 'descId:"3"'))
+@pytest.mark.parametrize(
+    ("new", "reason"),
+    [
+        (
+            "descId:3",
+            "the field descId of the special function 'OUT_BIN' is not an enum member",
+        ),
+        (
+            'descId:"3"',
+            "the field descId of the special function 'OUT_BIN' is not an enum member",
+        ),
+        (
+            "descId:Rw.r",
+            (
+                "the special function 'OUT_BIN' names the enum 'Rw' in the field "
+                "descId, not the description-type enum or the special-function enum"
+            ),
+        ),
+    ],
+)
+def test_a_malformed_desc_id_is_refused(new: str, reason: str) -> None:
+    with pytest.raises(CatalogueError, match=reason):
+        extract_catalogue(_broken("descId:Bi.OW", new))
 
 
 def _edited(edit: Any) -> str:

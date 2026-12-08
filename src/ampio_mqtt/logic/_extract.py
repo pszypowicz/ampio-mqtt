@@ -61,6 +61,8 @@ _ACTION_ID_ENUM = _Section("the action-id enum", "OUT_BIN_00")
 _ACTION_TYPE_ENUM = _Section("the action-type enum", "U8EnumP25")
 _BROADCAST_TABLE_ENUM = _Section("the broadcast-table enum", "ROLLER_BLOCK_6A")
 
+_DESCRIPTION_TYPE_ENUM = _Section("the description-type enum", "DEVICE_NAME")
+
 _SPECIAL_FUNCTIONS = _Section("the special-function table", 'name:"IO_TYPE_NAME"')
 # A regular-expression anchor can match only from the first digit of a run, so
 # the search stays linear on a long run of digits.
@@ -218,15 +220,6 @@ class _Fields:
             return value
         raise self.error(f"has the field {key}, which is not a number")
 
-    def int_or_member(self, key: str) -> int | None:
-        """The int ``key`` gives, itself or an enum member's value, or None."""
-        value = self._fields.get(key)
-        if isinstance(value, EnumRef):
-            value = value.value
-        if value is None or is_kind(value, int):
-            return value
-        raise self.error(f"has the field {key}, which is not an integer or a member")
-
     def required[T](self, key: str, kind: type[T]) -> T:
         """The field ``key`` of type ``kind``."""
         what = f"the field {key} of {self.what}"
@@ -296,6 +289,7 @@ class _Extraction:
         self.action_id = self._enum(_ACTION_ID_ENUM)
         self.action_type = self._enum(_ACTION_TYPE_ENUM)
         self.broadcast_table = self._enum(_BROADCAST_TABLE_ENUM)
+        self.description_type = self._enum(_DESCRIPTION_TYPE_ENUM)
 
     def int_members(self, variable: str) -> dict[str, int]:
         """The members of an enum that have an int value, in source order."""
@@ -402,7 +396,7 @@ class _Extraction:
             minimum=fields.number("min"),
             maximum=fields.number("max"),
             precision=fields.optional("precision", int),
-            desc_id=fields.int_or_member("descId"),
+            desc_id=self._desc_id(fields),
         )
 
     def _sub_function(self, value: object, what: str, used: _Used) -> SubFunction:
@@ -418,7 +412,24 @@ class _Extraction:
             maximum=fields.number("max"),
             precision=fields.optional("precision", int),
             not_a_leaf=fields.optional("notALeaf", bool) or False,
-            desc_id=fields.int_or_member("descId"),
+            desc_id=self._desc_id(fields),
+        )
+
+    def _desc_id(self, fields: _Fields) -> int | None:
+        """The value of the optional field descId, a member of one of two enums."""
+        ref = fields.optional("descId", EnumRef)
+        if ref is None:
+            return None
+        if ref.enum not in (
+            self.description_type.variable,
+            self.special_function.variable,
+        ):
+            raise fields.error(
+                f"names the enum {_shown(ref.enum)} in the field descId, "
+                f"not {self.description_type.words} or {self.special_function.words}"
+            )
+        return _typed(
+            fields.section, ref.value, int, f"the field descId of {fields.what}"
         )
 
     def _action_type(self, fields: _Fields) -> str | None:

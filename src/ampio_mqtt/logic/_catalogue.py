@@ -254,7 +254,9 @@ def load_catalogue(text: str) -> Catalogue:
     field, holds a field of the wrong JSON type, or holds a key that is not a
     decimal integer where the form has an int key. It also raises for an
     ``extractor`` other than :data:`EXTRACTOR`, because another extractor
-    version reads other fields. A field the form does not define
+    version reads other fields. It raises when the fixed broadcasts, the
+    generic broadcasts or the action fallback differ from what the special
+    functions give. A field the form does not define
     is ignored.
     """
     return load_document(_document(text))
@@ -298,7 +300,7 @@ def load_document(document: Mapping[str, Any]) -> Catalogue:
         generic_broadcasts=_field(document, "generic_broadcasts", "", _TABLE),
         action_ids=_field(document, "action_ids", "", _by_int(_action_id)),
         action_fallback=_field(
-            document, "action_fallback", "", _by_int(_action_fallback)
+            document, "action_fallback", "", _by_int(_fallback_entry)
         ),
         functions=_field(document, "functions", "", _by_str(_function)),
         function_labels=_field(document, "function_labels", "", _by_str(_by_int(_STR))),
@@ -476,7 +478,7 @@ def _action_id(value: object, path: str) -> ActionId:
     )
 
 
-def _action_fallback(value: object, path: str) -> ActionFallback:
+def _fallback_entry(value: object, path: str) -> ActionFallback:
     fields = _typed(value, dict, path)
     return ActionFallback(
         sf_id=_field(fields, "sf_id", path, _INT),
