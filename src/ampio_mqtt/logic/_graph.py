@@ -116,9 +116,10 @@ def decode(
     """The logic of ``snapshot``, decoded with ``catalogue``, as a graph.
 
     ``library`` is the decoding library's version. Unless ``reveal``, every
-    description key reads ``***``, and the record bytes, the created times and
-    the action payloads are masked. Raises :class:`CatalogueError` when the catalogue
-    lacks a member name the decoders use.
+    description key reads ``***``, and the capture time, the record bytes, the
+    created times, the action payloads and each object leaf that is not a leaf
+    key are masked. Raises :class:`CatalogueError` when the catalogue lacks a
+    member name the decoders use.
     """
     return LogicGraph(_Decoder(snapshot, catalogue, reveal).document(library))
 
@@ -169,7 +170,7 @@ class _Decoder:
             "library": library,
             "revealed": self._reveal,
             "snapshot": {
-                "captured_at": captured_text(snapshot.captured_at),
+                "captured_at": self._text(captured_text(snapshot.captured_at)),
                 "server_version": snapshot.server_version,
             },
             "catalogue": {
@@ -288,11 +289,12 @@ class _Decoder:
     def _event(self, number: int) -> _EventRefs:
         return self._events.setdefault(number, _EventRefs())
 
-    def _created(self, created: int | None) -> str | None:
-        if created is None:
-            return None
-        text = iso_created(created)
+    def _text(self, text: str) -> str:
+        """``text`` as it is, or masked unless ``reveal``."""
         return text if self._reveal else masked_text(text)
+
+    def _created(self, created: int | None) -> str | None:
+        return None if created is None else self._text(iso_created(created))
 
     def _objects(self) -> tuple[JsonObject, dict[str, list[str]]]:
         """The objects by id, and the ids of the objects on each leaf key."""
@@ -300,14 +302,16 @@ class _Decoder:
         by_leaf: dict[str, list[str]] = {}
         for found in sorted(self._snapshot.objects, key=lambda obj: obj.id):
             ref = str(found.id)
-            objects[ref] = {"name": found.name, "kind": found.kind, "leaf": found.leaf}
+            leaf = found.leaf
             try:
-                parse_leaf_key(found.leaf)
+                parse_leaf_key(leaf)
             except LeafKeyError:
+                leaf = self._text(leaf)
                 reason = f"object {ref} has a leaf that is not a leaf key"
                 self._report(None, None, None, reason)
             else:
-                by_leaf.setdefault(found.leaf, []).append(ref)
+                by_leaf.setdefault(leaf, []).append(ref)
+            objects[ref] = {"name": found.name, "kind": found.kind, "leaf": leaf}
         return objects, by_leaf
 
     def _group_list(self) -> list[JsonObject]:

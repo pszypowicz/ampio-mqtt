@@ -1087,8 +1087,7 @@ def pin(
 
 def test_a_secret_action_masks_its_ids_and_names() -> None:
     same_form(
-        action_json(decoded(1, (4,))),
-        pin("***", "*** (4 chars)", "***", "*** (6 chars)", "*** (0 items)"),
+        action_json(decoded(1, (4,))), pin("***", "***", "***", "***", "*** (0 items)")
     )
 
 
@@ -1098,15 +1097,15 @@ def test_a_revealed_secret_action_is_verbatim() -> None:
     )
 
 
-def test_a_secret_action_keeps_a_null_name_and_sub_function_id() -> None:
+def test_a_secret_action_masks_a_null_name_and_keeps_a_layout_null_sub_id() -> None:
     expected = {
         "dispatch_type": "toy",
         "type": "toy",
         "layout": "toy/barepin",
         "function_id": "***",
-        "function": None,
+        "function": "***",
         "sub_function_id": None,
-        "sub_function": None,
+        "sub_function": "***",
         "targets": [{"leaf": f"leaf_0_3c4d_{TOY}_9_0"}],
         "params": {},
         "arrays": {},
@@ -1406,7 +1405,7 @@ def small_graph() -> dict[str, Any]:
         "schema": "ampio-logic-graph/1",
         "library": "0.81.0",
         "revealed": False,
-        "snapshot": {"captured_at": "2026-12-08T09:30:00Z", "server_version": "4.1.2"},
+        "snapshot": {"captured_at": "*** (20 chars)", "server_version": "4.1.2"},
         "catalogue": {"bundle_sha256": "ab" * 32, "extractor": EXTRACTOR},
         "modules": [
             {
@@ -1583,6 +1582,7 @@ def test_a_small_graph_is_written_whole() -> None:
 def test_a_revealed_small_graph_keeps_the_keys_times_and_bytes() -> None:
     expected = small_graph()
     expected["revealed"] = True
+    expected["snapshot"]["captured_at"] = "2026-12-08T09:30:00Z"
     first, second = expected["conditions"]
     first.update(
         key=key_of(HALL),
@@ -1987,7 +1987,7 @@ def test_a_secret_condition_masks_its_key_and_still_finds_its_duplicate() -> Non
         None,
     ]
     action = masked["0xD00D#2"]["action"]
-    assert (action["function_id"], action["function"]) == ("***", "*** (4 chars)")
+    assert (action["function_id"], action["function"]) == ("***", "***")
 
 
 def test_each_later_equal_condition_names_the_first() -> None:
@@ -2106,13 +2106,14 @@ def test_leaves_gather_every_named_leaf_and_every_object_leaf() -> None:
     assert leaves[f"leaf_2_1a2b_{FLAG}_0_0"]["module"] is None
 
 
-def test_an_object_with_a_bad_leaf_stays_and_is_reported() -> None:
+def test_an_object_with_a_bad_leaf_stays_masked_and_is_reported() -> None:
     assert list(MASKED_RICH["objects"]) == ["9", "10", "70", "71", "72", "73"]
     assert MASKED_RICH["objects"]["70"] == {
         "name": "Bad",
         "kind": "flaga",
-        "leaf": "not a leaf",
+        "leaf": "*** (10 chars)",
     }
+    assert REVEALED_RICH["objects"]["70"]["leaf"] == "not a leaf"
     assert MASKED_RICH["unsupported"] == [
         gap(None, None, None, "object 70 has a leaf that is not a leaf key"),
         gap(None, None, None, "data row 8: the id is not an integer"),
@@ -2144,7 +2145,7 @@ def test_each_state_and_member_form_reaches_the_graph() -> None:
     assert masked["0xD00D#9"]["trigger"]["event"] is None
 
 
-def test_the_masked_graph_holds_no_key_record_bytes_or_created_time() -> None:
+def test_the_masked_graph_holds_no_key_record_bytes_or_time() -> None:
     text = dump_graph(LogicGraph(MASKED_RICH))
     revealed = [*REVEALED_RICH["conditions"], *REVEALED_RICH["orphan_descriptions"]]
     secrets = [
@@ -2154,6 +2155,7 @@ def test_the_masked_graph_holds_no_key_record_bytes_or_created_time() -> None:
         if value is not None
     ]
     assert len(secrets) > len(revealed)
+    secrets.append(REVEALED_RICH["snapshot"]["captured_at"])
     assert all(secret not in text for secret in secrets)
     assert "0|" not in text
     assert all(c["record"] is None for c in MASKED_RICH["conditions"])
@@ -2275,6 +2277,7 @@ def test_a_real_capture_decodes_whole_and_masks_what_it_must() -> None:
             actions[ref] = decoder.decode(decode_record(raw), holder)
     shown = revealed.document
     hidden = masked.document
+    assert _is_masked_text(hidden["snapshot"]["captured_at"])
     assert [c["ref"] for c in shown["conditions"]] == inventory
     assert [c["ref"] for c in hidden["conditions"]] == inventory
     assert shown["unsupported"] == []
@@ -2292,7 +2295,9 @@ def test_a_real_capture_decodes_whole_and_masks_what_it_must() -> None:
     assert named
     assert all(leaf["module"] is not None for leaf in named)
     assert shown["orphan_descriptions"]
-    assert all(row["key"] == "***" for row in hidden["orphan_descriptions"])
+    for row in hidden["orphan_descriptions"]:
+        assert row["key"] == "***"
+        assert row["created"] is None or _is_masked_text(row["created"])
     secrets = 0
     for condition, found in zip(shown["conditions"], hidden["conditions"], strict=True):
         ref = condition["ref"]
@@ -2312,12 +2317,10 @@ def test_a_real_capture_decodes_whole_and_masks_what_it_must() -> None:
             assert hidden_action["params"][name] == "***"
         if action.secret:
             secrets += 1
-            assert hidden_action["function_id"] == "***"
-            if shown_action["sub_function_id"] is not None:
-                assert hidden_action["sub_function_id"] == "***"
-            for name in ("function", "sub_function"):
-                if shown_action[name] is not None:
-                    assert _is_masked_text(hidden_action[name])
+            for name in ("function_id", "function", "sub_function"):
+                assert hidden_action[name] == "***"
+            sub_id = None if shown_action["sub_function_id"] is None else "***"
+            assert hidden_action["sub_function_id"] == sub_id
     assert secrets >= 1
     assert "0|" not in json.dumps(hidden)
     for graph in (masked, revealed):

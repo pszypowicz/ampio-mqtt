@@ -17,7 +17,7 @@ from ._codec import (
     OPERATOR_NAMES,
     ConditionRecord,
 )
-from ._mask import MASKED, masked_items, masked_text
+from ._mask import MASKED, masked_items
 from ._triggers import (
     NOT_IN_TREE,
     BroadcastTrigger,
@@ -215,16 +215,13 @@ def _byte_list(raw: bytes, reveal: bool) -> list[int] | str:
     return list(raw) if reveal else masked_items(raw)
 
 
-def _secret_name(name: str | None) -> str | None:
-    return None if name is None else masked_text(name)
-
-
 def action_json(action: Action, *, reveal: bool = False) -> JsonObject:
     """A record's action, decoded or undecoded.
 
     Unless ``reveal``, the arrays, the opaque params, the bytes past the
-    layout and an undecoded action's data are masked. So are a secret
-    action's function and sub-function ids and names. A null stays null.
+    layout and an undecoded action's data are masked. A secret action's
+    function id, function and sub-function read ``***``, null included. Its
+    sub-function id reads ``***``, or null when the layout has none.
     """
     layout = action.layout
     if layout is None:
@@ -239,10 +236,9 @@ def action_json(action: Action, *, reveal: bool = False) -> JsonObject:
     sub_function_id: int | str | None = action.sub_function_id
     sub_function = action.sub_function
     if action.secret and not reveal:
-        function_id = MASKED
-        function = _secret_name(function)
-        sub_function_id = None if sub_function_id is None else MASKED
-        sub_function = _secret_name(sub_function)
+        function_id = function = sub_function = MASKED
+        if sub_function_id is not None:
+            sub_function_id = MASKED
     opaque = action.opaque
     return {
         "dispatch_type": action.dispatch_type,
