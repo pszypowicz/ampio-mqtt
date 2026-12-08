@@ -1580,20 +1580,25 @@ def test_a_real_capture_checks_alike_masked_and_revealed() -> None:
         text = dump_findings(found, library="0.0.0", revealed=flag)
         assert json.loads(text)["graph"]["revealed"] is flag
 
-    def keyed(found: Sequence[Finding], rewrite: bool) -> set[tuple[str, ...]]:
-        return {
-            (f.code, *f.subjects)
-            for f in found
-            if (f.code == "rewrite-conflict") is rewrite
-        }
+    def keyed(found: Sequence[Finding]) -> set[tuple[str, ...]]:
+        return {(f.code, *f.subjects) for f in found if f.code != "rewrite-conflict"}
 
     # Every code but rewrite-conflict agrees in code and subjects.
-    apart = len(keyed(hidden_findings, False) ^ keyed(shown_findings, False))
+    apart = len(keyed(hidden_findings) ^ keyed(shown_findings))
     assert apart == 0, f"{apart} findings differ between masked and revealed"
-    # A masked rewrite flag counts as false, so a secret action can only drop
-    # a rewrite-conflict finding from the masked set, never add or change one.
-    extra = len(keyed(hidden_findings, True) - keyed(shown_findings, True))
-    assert extra == 0, f"{extra} masked rewrite-conflict findings are not revealed"
+    # A masked rewrite flag counts as false, so a secret action's write drops
+    # out of a masked rewrite-conflict finding, which can then list fewer
+    # subjects or vanish. Each masked finding's subjects sit within those of
+    # a revealed one.
+    revealed_sets = [
+        set(f.subjects) for f in shown_findings if f.code == "rewrite-conflict"
+    ]
+    outside = sum(
+        not any(set(f.subjects) <= shown for shown in revealed_sets)
+        for f in hidden_findings
+        if f.code == "rewrite-conflict"
+    )
+    assert outside == 0, f"{outside} masked rewrite-conflict findings fit none revealed"
 
     codes = {f.code for f in shown_findings}
     for code in ("orphan-description", "detached-integration"):
