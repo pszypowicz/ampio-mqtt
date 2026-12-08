@@ -2293,6 +2293,7 @@ def test_a_real_capture_decodes_whole_and_masks_what_it_must() -> None:
     assert all(leaf["module"] is not None for leaf in named)
     assert shown["orphan_descriptions"]
     assert all(row["key"] == "***" for row in hidden["orphan_descriptions"])
+    secrets = 0
     for condition, found in zip(shown["conditions"], hidden["conditions"], strict=True):
         ref = condition["ref"]
         assert found["key"] == "***"
@@ -2310,10 +2311,14 @@ def test_a_real_capture_decodes_whole_and_masks_what_it_must() -> None:
         for name in action.opaque & set(shown_action["params"]):
             assert hidden_action["params"][name] == "***"
         if action.secret:
+            secrets += 1
             assert hidden_action["function_id"] == "***"
-            assert hidden_action["function"] is None or _is_masked_text(
-                hidden_action["function"]
-            )
+            if shown_action["sub_function_id"] is not None:
+                assert hidden_action["sub_function_id"] == "***"
+            for name in ("function", "sub_function"):
+                if shown_action[name] is not None:
+                    assert _is_masked_text(hidden_action[name])
+    assert secrets >= 1
     assert "0|" not in json.dumps(hidden)
     for graph in (masked, revealed):
         assert load_graph(dump_graph(graph)).document == graph.document
