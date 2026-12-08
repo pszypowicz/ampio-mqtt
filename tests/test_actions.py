@@ -801,10 +801,24 @@ def test_a_selector_that_skips_its_marker_fails_the_sweep() -> None:
         _sweep(_BLIND_REGISTRY, "toy", [0, 1, 4, 63])
 
 
+# Selector bytes that random data rarely starts with, by dispatch type, so the
+# sweep reaches every variant that a first data byte picks.
+_VARIANT_BYTES = tuple(bytes([n]) for n in range(6))
+_PREFIXES = {"u8": _VARIANT_BYTES, "i16": _VARIANT_BYTES, "WW": _VARIANT_BYTES}
+
+
 @pytest.mark.parametrize("kind", sorted(REGISTRY.selectors))
 def test_the_registered_selectors_round_trip(kind: str) -> None:
-    _sweep(REGISTRY, kind, _LENGTHS)
+    _sweep(REGISTRY, kind, _LENGTHS, _PREFIXES.get(kind, ()))
 
 
 def test_the_registry_holds_exactly_the_registered_dispatch_types() -> None:
-    assert set(REGISTRY.selectors) == set()
+    assert set(REGISTRY.selectors) == {
+        "bin",
+        "BinSimple",
+        "u8",
+        "i16",
+        "rgbw",
+        "WW",
+        "event",
+    }
