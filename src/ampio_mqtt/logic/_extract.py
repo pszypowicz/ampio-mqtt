@@ -501,16 +501,18 @@ class _Extraction:
         section = _FUNCTION_LABELS
         enum = re.escape(self.action_type.variable)
         opening = re.compile(
-            rf"switch\([\w$]+\)\{{(?=case {enum}\.[\w$]+:[\w$]+=)", re.ASCII
+            rf"switch\([\w$]+\)\{{(?=case {enum}\.[\w$]+:([\w$]+)=)", re.ASCII
         )
-        found = [match.end() for match in opening.finditer(self._text)]
+        found = list(opening.finditer(self._text))
         if len(found) != 1:
             raise section.error(f"the anchor is found {len(found)} times")
+        start = found[0].end()
+        # The name that the first case assigns, and every case must assign.
+        assigned = found[0].group(1)
         case = re.compile(rf"case {enum}\.([\w$]+):([\w$]+)=", re.ASCII)
         members = self.int_members(self.action_type.variable)
         labels: dict[str, dict[int, str]] = {}
-        assigned: str | None = None
-        position = found[0]
+        position = start
         while not self._text.startswith(_LABEL_END, position):
             match = case.match(self._text, position)
             if match is None:
@@ -520,9 +522,8 @@ class _Extraction:
                 raise section.error(f"names {_shown(member)}, no action type")
             if member in labels:
                 raise section.error(f"names {_shown(member)} twice")
-            if assigned not in (None, name):
+            if name != assigned:
                 raise section.error(f"assigns {_shown(name)} after {_shown(assigned)}")
-            assigned = name
             try:
                 value, end = self._source.read_literal(match.end())
             except ReaderError as err:
@@ -535,11 +536,9 @@ class _Extraction:
             position = end + len(_LABEL_BREAK)
         # Other switches assign other names, so only a case that assigns the
         # switch's own name can be a label case left outside the parsed span.
-        same = re.compile(
-            rf"case {enum}\.[\w$]+:{re.escape(assigned or '')}=", re.ASCII
-        )
+        same = re.compile(rf"case {enum}\.[\w$]+:{re.escape(assigned)}=", re.ASCII)
         for outside in same.finditer(self._text):
-            if not found[0] <= outside.start() < position:
+            if not start <= outside.start() < position:
                 raise section.error(
                     f"a label case at character {outside.start()} "
                     "lies outside the switch"
