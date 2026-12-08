@@ -100,6 +100,11 @@ def test_scalar_offset_and_divisor() -> None:
     assert scalar.view(1200, _CONTEXT, {}).params == {"t": 20.0}
 
 
+def test_scalar_divides_exactly() -> None:
+    scalar = Scalar("t", width=2, divisor=10, offset=-1000)
+    assert scalar.view(1205, _CONTEXT, {}).params == {"t": 20.5}
+
+
 def test_scalar_without_divisor_adds_the_offset() -> None:
     assert Scalar("t", offset=3).view(4, _CONTEXT, {}).params == {"t": 7}
 
@@ -312,9 +317,23 @@ _TOY_EVENT = Layout("event/any", "event", (Scalar("event"),))
 _TOY_ORDERED = Layout("toy/ordered", "toy", (Mask(None, 3, width=2),))
 _TOY_GROWING = Layout("toy/growing", "toy", (Scalar("n"), Data("d", width="n")))
 _TOY_REST_EXTRA = Layout("toy/restextra", "toy", (Data("d"),))
+_TOY_MID = Layout(
+    "toy/mid",
+    "toy",
+    (Scalar("a"), Constant(3), Data("d"), Scalar("z", width=2)),
+)
+_TOY_IO_FIELD = Layout(
+    "toy/iofield",
+    "toy",
+    (Scalar("screen"), Mask("toy_sf", 3, width=1, io_field="screen", io_step=4)),
+)
 
 
 def _toy(func: int, data: bytes, context: Context) -> Layout | str:
+    if func == 0 and data[:1] != b"\x07":
+        return "toy needs its marker byte"
+    if func == 6 and data[1:2] != b"\x03":
+        return "toy needs its second marker byte"
     return {
         0: _TOY,
         1: "toy reason",
@@ -322,13 +341,27 @@ def _toy(func: int, data: bytes, context: Context) -> Layout | str:
         3: _TOY_ORDERED,
         4: _TOY_GROWING,
         5: _TOY_EVENT,
+        6: _TOY_MID,
+        7: _TOY_IO_FIELD,
     }.get(func, "toy has no such func")
 
 
+def _event(func: int, data: bytes, context: Context) -> Layout | str:
+    return _TOY_EVENT if func == 0 else "event has no such func"
+
+
+def _blind(func: int, data: bytes, context: Context) -> Layout | str:
+    return _TOY
+
+
 _TOY_REGISTRY = Registry(
-    {"toy": _toy},
+    {"toy": _toy, "event": _event},
     (("special_function", "toy_sf"),),
     frozenset({"event"}),
+)
+# A selector that skips the marker check, so a constant can differ from its byte.
+_BLIND_REGISTRY = Registry(
+    {"toy": _blind}, _TOY_REGISTRY.members, _TOY_REGISTRY.semantic
 )
 
 
@@ -343,10 +376,11 @@ def _catalogue() -> Catalogue:
         action_fallback={
             32: ActionFallback(40, "toy"),
             64: ActionFallback(41, "other"),
+            96: ActionFallback(43, "event"),
         },
         functions={
-            "5_2": FunctionEntry(5, 2, (10, 11), "Toy", ("a", "b", "c")),
-            "5_4": FunctionEntry(5, 4, (), "Four", ("p", "q")),
+            "5_2": FunctionEntry(5, 2, (2, 0), "Toy", ("a", "b", "c")),
+            "5_4": FunctionEntry(5, 4, (9, 8, 1), "Four", ("p", "q")),
         },
         function_labels={"toy": {2: "LabelTwo", 4: "LabelFour"}},
     )
@@ -456,14 +490,17 @@ def test_a_holder_without_a_device_row_gives_no_type() -> None:
     assert action.context.typ is None
 
 
-def test_names_from_the_label_table_and_the_number_list() -> None:
-    action = _decoder().decode(_record(32, 0, b"\x07\x02\x0b\x01"), _holder())
-    assert (action.function, action.sub_function) == ("LabelTwo", "b")
+@pytest.mark.parametrize(("sub", "name"), [(0, "b"), (2, "a")])
+def test_names_from_the_label_table_and_the_number_list(sub: int, name: str) -> None:
+    # sub 0 is the direct index of "a", so only the number list gives "b"
+    data = bytes([7, 2, sub, 1])
+    action = _decoder().decode(_record(32, 0, data), _holder())
+    assert (action.function, action.sub_function) == ("LabelTwo", name)
 
 
 def test_a_sub_name_by_direct_index_when_the_number_list_misses() -> None:
-    action = _decoder().decode(_record(32, 0, b"\x07\x02\x02\x01"), _holder())
-    assert action.sub_function == "c"
+    action = _decoder().decode(_record(32, 0, b"\x07\x02\x01\x01"), _holder())
+    assert action.sub_function == "b"
 
 
 def test_a_sub_name_misses_when_neither_route_names_it() -> None:
@@ -477,7 +514,7 @@ def test_a_function_without_an_entry_has_no_sub_name_and_no_label() -> None:
 
 
 def test_a_number_list_hit_past_the_names_falls_to_the_direct_index() -> None:
-    # entry 5_4 has an empty number list, so sub 1 is the direct index "q"
+    # sub 1 sits at list position 2 of entry 5_4, past its two names
     action = _decoder().decode(_record(32, 0, b"\x07\x04\x01\x01"), _holder())
     assert (action.function, action.sub_function) == ("LabelFour", "q")
 
@@ -536,12 +573,20 @@ def test_encode_round_trips_an_undecoded_action() -> None:
 
 
 def test_encode_round_trips_a_decoded_action() -> None:
-    record = _record(32, 0, b"\x09\x02\x0b\x05zz")
+    record = _record(32, 0, b"\x07\x02\x0b\x05zz")
     action = _decoder().decode(record, _holder())
     assert action.layout is _TOY
     assert (
         encode_action(action, _TOY_REGISTRY) == record.action_head + record.action_data
     )
+
+
+def test_a_constant_that_differs_from_its_byte_still_round_trips() -> None:
+    data = b"\x09\x02\x0b\x05zz"
+    action = decode_data("toy", 32, 0, data, _CONTEXT, _BLIND_REGISTRY)
+    assert action.layout is _TOY
+    assert action.values[0] == 9
+    assert encode_action(action, _BLIND_REGISTRY) == b"\x20" + data
 
 
 def test_encode_refuses_a_value_that_does_not_fit() -> None:
@@ -661,9 +706,16 @@ def test_event_is_the_event_number_of_an_event_layout() -> None:
 
 def test_event_is_none_for_an_undecoded_event_action() -> None:
     empty = decode_data("event", 32, 0, b"", _CONTEXT, _TOY_REGISTRY)
-    assert empty.type == "event"
-    assert empty.event is None
-    action = _decoder().decode(_record(64, 0, b""), _holder(user_mac=None))
+    assert empty.reason == "data too short for the event/any layout"
+    assert (empty.type, empty.event) == ("event", None)
+    action = _decoder().decode(_record(96, 0, b"\x01"), _holder(user_mac=None))
+    assert (action.type, action.event) == ("event", None)
+    assert action.reason == "the holder has no user mac"
+
+
+def test_event_is_none_for_a_decoded_action_of_another_type() -> None:
+    action = decode_data("toy", 32, 0, b"\x07\x02\x0b\x05", _CONTEXT, _TOY_REGISTRY)
+    assert action.layout is not None
     assert action.event is None
 
 
@@ -690,6 +742,10 @@ def _check_layout(layout: Layout, registry: Registry) -> None:
     for source in (layout.function, layout.sub_function):
         if isinstance(source, str):
             assert source in named, layout.key
+    for index, segment in enumerate(layout.segments):
+        if isinstance(segment, Mask) and segment.io_field is not None:
+            earlier = {s.name for s in layout.segments[:index]}
+            assert segment.io_field in earlier, layout.key
     assert layout.type in {*registry.selectors, *registry.semantic}, layout.key
 
 
@@ -701,7 +757,11 @@ def _sweep_names(registry: Registry) -> Names:
     return Names({m: 1000 + i for i, m in enumerate(members)}, {}, {}, {})
 
 
-def _sweep(registry: Registry, kind: str, lengths: list[int]) -> None:
+def _sweep(
+    registry: Registry, kind: str, lengths: list[int], prefixes: tuple[bytes, ...] = ()
+) -> None:
+    """Round-trip random data. The first samples of each case start with the
+    given prefixes, for selectors that test marker bytes."""
     names = _sweep_names(registry)
     contexts = sorted(
         itertools.product([0, *names.special_function.values()], [None, 4, 19, 22, 23]),
@@ -709,8 +769,10 @@ def _sweep(registry: Registry, kind: str, lengths: list[int]) -> None:
     )
     for func, length in itertools.product(range(16), lengths):
         rng = random.Random(f"{kind}/{func}/{length}")
-        for _ in range(8):
+        for sample in range(8):
             data = rng.randbytes(length)
+            if sample < len(prefixes):
+                data = (prefixes[sample] + data)[:length]
             sf_id, typ = rng.choice(contexts)
             context = Context(_MAC, sf_id, typ, names)
             action = decode_data(kind, 32, func, data, context, registry)
@@ -720,37 +782,23 @@ def _sweep(registry: Registry, kind: str, lengths: list[int]) -> None:
                 values = zip(action.layout.segments, action.values, strict=True)
                 for segment, value in values:
                     if isinstance(segment, Constant):
-                        assert value == data[_offset(action.layout, segment, action)]
-
-
-def _offset(layout: Layout, target: Segment, action: Action) -> int:
-    position = 0
-    fields: dict[str, int] = {}
-    for index, (segment, value) in enumerate(
-        zip(layout.segments, action.values, strict=True)
-    ):
-        if segment is target:
-            return position
-        width = segment.width
-        if width is None:
-            width = len(_written(layout, action)) - position
-            width -= sum(
-                w for s in layout.segments[index + 1 :] if isinstance(w := s.width, int)
-            )
-        elif isinstance(width, str):
-            width = fields[width]
-        if segment.name is not None and isinstance(value, int):
-            fields[segment.name] = value
-        position += width
-    raise AssertionError("the segment is not in the layout")
-
-
-def _written(layout: Layout, action: Action) -> bytes:
-    return write_layout(layout, action.values, action.extra)
+                        assert value == segment.value, action.layout.key
+                # A view that raises fails the sweep.
+                assert isinstance(action.targets, tuple)
+                assert isinstance(action.params, dict)
+                assert isinstance(action.arrays, dict)
+                assert isinstance(action.opaque, frozenset)
 
 
 def test_the_sweep_holds_for_the_toy_registry() -> None:
-    _sweep(_TOY_REGISTRY, "toy", [0, 1, 2, 4, 5, 63, 260])
+    lengths = [0, 1, 2, 3, 4, 5, 6, 63, 260]
+    _sweep(_TOY_REGISTRY, "toy", lengths, (b"\x07\x03", b"\x01\x03"))
+    _sweep(_TOY_REGISTRY, "event", lengths)
+
+
+def test_a_selector_that_skips_its_marker_fails_the_sweep() -> None:
+    with pytest.raises(AssertionError):
+        _sweep(_BLIND_REGISTRY, "toy", [0, 1, 4, 63])
 
 
 @pytest.mark.parametrize("kind", sorted(REGISTRY.selectors))
