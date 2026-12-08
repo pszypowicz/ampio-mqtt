@@ -1719,6 +1719,11 @@ def test_load_keeps_a_key_it_does_not_know() -> None:
     }
 
 
+def test_load_reads_an_escaped_surrogate_pair() -> None:
+    text = '{"schema": "ampio-logic-graph/1", "x": "\\ud83d\\ude00"}'
+    assert load_graph(text).document["x"] == "\U0001f600"
+
+
 def test_load_reads_a_finite_float() -> None:
     text = '{"schema": "ampio-logic-graph/1", "x": 2.5}'
     assert load_graph(text).document["x"] == 2.5
@@ -1738,6 +1743,15 @@ def test_load_reads_a_finite_float() -> None:
         ('{"schema": "ampio-logic-graph/1", "x": -Infinity}', "holds -Infinity"),
         ('{"schema": "ampio-logic-graph/1", "x": 1e400}', "holds 1e400"),
         ('{"schema": "ampio-logic-graph/1", "x": [-1.5e999]}', "holds -1.5e999"),
+        (
+            '{"schema": "ampio-logic-graph/1", "modules": [{"mac": "0x1\\ud800"}]}',
+            "holds a lone surrogate",
+        ),
+        (
+            '{"schema": "ampio-logic-graph/1", "conditions": [{"ref": "\\udc00#0"}]}',
+            "holds a lone surrogate",
+        ),
+        ('{"schema": "ampio-logic-graph/1", "\\ud800": 1}', "holds a lone surrogate"),
     ],
 )
 def test_load_refuses_text_that_is_no_graph(text: str, message: str) -> None:

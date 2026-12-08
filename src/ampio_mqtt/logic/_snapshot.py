@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from ..errors import AmpioError
+from ._utf8 import holds_lone_surrogate
 
 SNAPSHOT_FORMAT = "ampio-logic-snapshot/1"
 
@@ -22,10 +23,8 @@ class SnapshotError(AmpioError, ValueError):
 
 def _check_utf8(value: object, what: str) -> None:
     """Refuse ``value`` when its JSON text holds a lone surrogate."""
-    try:
-        json.dumps(value, ensure_ascii=False).encode("utf-8")
-    except UnicodeEncodeError as err:
-        raise SnapshotError(f"{what} holds a lone surrogate") from err
+    if holds_lone_surrogate(value):
+        raise SnapshotError(f"{what} holds a lone surrogate")
 
 
 def _check_reply(

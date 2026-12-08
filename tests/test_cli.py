@@ -1969,6 +1969,14 @@ def _graph_with(name: str, value: object) -> bytes:
     return json.dumps(document).encode("utf-8")
 
 
+def _graph_with_a_lone_surrogate() -> bytes:
+    """A graph whose first module mac, a finding subject, holds a lone
+    surrogate as a JSON escape."""
+    document = json.loads(_graph_text())
+    document["modules"][0]["mac"] = "0x1\ud800"
+    return json.dumps(document).encode("utf-8")
+
+
 @pytest.mark.parametrize(
     ("content", "message"),
     [
@@ -1994,6 +2002,10 @@ def _graph_with(name: str, value: object) -> bytes:
             lambda: _graph_with("revealed", 1),
             "cannot use --graph {path!r}: the graph's revealed is not a bool",
         ),
+        (
+            _graph_with_a_lone_surrogate,
+            "cannot use --graph {path!r}: the graph holds a lone surrogate",
+        ),
     ],
     ids=[
         "missing",
@@ -2003,6 +2015,7 @@ def _graph_with(name: str, value: object) -> bytes:
         "unusable-field",
         "no-revealed",
         "revealed-not-a-bool",
+        "lone-surrogate",
     ],
 )
 def test_logic_check_exits_4_for_a_graph_it_cannot_use(

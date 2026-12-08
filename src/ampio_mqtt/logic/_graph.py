@@ -50,6 +50,7 @@ from ._triggers import (
     RawPredicate,
     TriggerResolver,
 )
+from ._utf8 import holds_lone_surrogate
 
 GRAPH_SCHEMA = "ampio-logic-graph/1"
 
@@ -91,9 +92,9 @@ def load_graph(text: str) -> LogicGraph:
     """Read a graph from its JSON text.
 
     Raises :class:`GraphError` when the text is not JSON, holds NaN, an
-    infinity or a number too large for a float, is not an object, or names a
-    schema other than ``ampio-logic-graph/1``. A key this release does not
-    know is kept.
+    infinity, a number too large for a float or a lone surrogate, is not an
+    object, or names a schema other than ``ampio-logic-graph/1``. A key this
+    release does not know is kept.
     """
     try:
         document = json.loads(text, parse_constant=_no_constant, parse_float=_finite)
@@ -103,6 +104,8 @@ def load_graph(text: str) -> LogicGraph:
         raise GraphError("the graph is not JSON") from err
     if not isinstance(document, dict):
         raise GraphError("a logic graph is a JSON object")
+    if holds_lone_surrogate(document):
+        raise GraphError("the graph holds a lone surrogate")
     schema = document.get("schema")
     if schema != GRAPH_SCHEMA:
         raise GraphError(f"unknown graph schema {schema!r}, expected {GRAPH_SCHEMA!r}")

@@ -8,6 +8,7 @@ from dataclasses import asdict, dataclass
 from typing import Any, TypeGuard
 
 from ..errors import AmpioError
+from ._utf8 import holds_lone_surrogate
 
 CATALOGUE_SCHEMA = "ampio-logic-catalogue/1"
 EXTRACTOR = 4  # bump whenever extraction changes, so cached catalogues re-extract
@@ -270,10 +271,8 @@ def _document(text: str) -> dict[str, Any]:
         raise CatalogueError("the catalogue is not JSON") from err
     if not isinstance(document, dict):
         raise CatalogueError("a catalogue is a JSON object")
-    try:
-        json.dumps(document, ensure_ascii=False).encode("utf-8")
-    except UnicodeEncodeError as err:
-        raise CatalogueError("the catalogue holds a lone surrogate") from err
+    if holds_lone_surrogate(document):
+        raise CatalogueError("the catalogue holds a lone surrogate")
     return document
 
 
