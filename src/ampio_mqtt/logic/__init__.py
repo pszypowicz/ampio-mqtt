@@ -18,6 +18,7 @@ from ._catalogue import (
     SpecialFunction,
     SubFunction,
     TableLayout,
+    desc_id,
     dump_catalogue,
     load_catalogue,
 )
@@ -51,6 +52,7 @@ __all__ = [
     "TableLayout",
     "cached_catalogue",
     "default_cache_dir",
+    "desc_id",
     "dump_catalogue",
     "dump_snapshot",
     "extract_catalogue",

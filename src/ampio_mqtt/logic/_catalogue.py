@@ -10,7 +10,7 @@ from typing import Any, TypeGuard
 from ..errors import AmpioError
 
 CATALOGUE_SCHEMA = "ampio-logic-catalogue/1"
-EXTRACTOR = 3  # bump whenever extraction changes, so cached catalogues re-extract
+EXTRACTOR = 4  # bump whenever extraction changes, so cached catalogues re-extract
 
 # The sub-function enums that the module map and the trigger resolvers name.
 SUB_FUNCTION_ENUM_NAMES = (
@@ -97,6 +97,7 @@ class SubFunction:
     maximum: float | None = None
     precision: int | None = None  # decimal places
     not_a_leaf: bool = False  # the sub-function gives no leaves
+    desc_id: int | None = None  # description type of the pair (sf, this sub-function)
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,6 +119,7 @@ class SpecialFunction:
     minimum: float | None = None
     maximum: float | None = None
     precision: int | None = None  # decimal places
+    desc_id: int | None = None  # description type of the pair (this function, 0)
 
 
 @dataclass(frozen=True, slots=True)
@@ -173,6 +175,59 @@ class Catalogue:
     # Enums by name for code that names members, in the order of
     # `ENUM_NAMES`. Each maps a member name to its value.
     enums: Mapping[str, Mapping[str, int]]
+
+
+def desc_id(catalogue: Catalogue, sf_id: int, sub_id: int) -> int | None:
+    """The description type of the exact pair (special function, sub-function).
+
+    A special function's own type belongs to the pair (sf, 0), and a
+    sub-function 0 that carries its own type replaces it. A pair without a
+    type gives None, whatever its parent function carries.
+    """
+    sf = catalogue.special_functions.get(sf_id)
+    if sf is None:
+        return None
+    sub = sf.sub_functions.get(sub_id)
+    if sub is not None and sub.desc_id:
+        return sub.desc_id
+    return (sf.desc_id or None) if sub_id == 0 else None
+
+
+def broadcast_set(
+    special_functions: Mapping[int, SpecialFunction],
+    chosen: Callable[[SpecialFunction], bool],
+) -> dict[int, TableLayout]:
+    """The top-level broadcasts of the chosen special functions, by type.
+
+    The special functions and their broadcasts are walked in ascending order,
+    and a later special function overwrites an earlier one on a type.
+    """
+    found: dict[int, TableLayout] = {}
+    for sf_id, sf in special_functions.items():
+        if not chosen(sf):
+            continue
+        for br_type, layout in sf.broadcasts.items():
+            found[br_type] = TableLayout(
+                sf_id, 0, layout.io_offset, layout.io_count, layout.data_type
+            )
+    return dict(sorted(found.items()))
+
+
+def action_fallback(
+    special_functions: Mapping[int, SpecialFunction],
+) -> dict[int, ActionFallback]:
+    """The special function of each raw action destination, by destination.
+
+    The special functions are walked in ascending id order, and a later
+    special function overwrites an earlier one on a destination.
+    """
+    fallback: dict[int, ActionFallback] = {}
+    for sf_id, sf in special_functions.items():
+        destination, action_type = sf.action_dst_raw, sf.action_type
+        if destination is None or action_type is None:
+            continue
+        fallback[destination] = ActionFallback(sf_id, action_type)
+    return dict(sorted(fallback.items()))
 
 
 def dump_catalogue(catalogue: Catalogue) -> str:
@@ -233,7 +288,7 @@ def load_document(document: Mapping[str, Any]) -> Catalogue:
             f"the catalogue was read by extractor {extractor}, "
             f"and this library reads extractor {EXTRACTOR}"
         )
-    return Catalogue(
+    catalogue = Catalogue(
         bundle_sha256=_field(document, "bundle_sha256", "", _STR),
         extractor=extractor,
         designer_version=_field(document, "designer_version", "", _OPTIONAL_STR),
@@ -249,6 +304,17 @@ def load_document(document: Mapping[str, Any]) -> Catalogue:
         function_labels=_field(document, "function_labels", "", _by_str(_by_int(_STR))),
         enums=_field(document, "enums", "", _enums),
     )
+    specials = catalogue.special_functions
+    if (
+        catalogue.fixed_broadcasts != broadcast_set(specials, lambda sf: sf.fixed)
+        or catalogue.generic_broadcasts
+        != broadcast_set(specials, lambda sf: sf.generic)
+        or catalogue.action_fallback != action_fallback(specials)
+    ):
+        raise CatalogueError(
+            "the catalogue's derived sets differ from its special functions"
+        )
+    return catalogue
 
 
 type _Read[T] = Callable[[object, str], T]
@@ -371,6 +437,7 @@ def _sub_function(value: object, path: str) -> SubFunction:
         maximum=_field(fields, "maximum", path, _OPTIONAL_NUMBER),
         precision=_field(fields, "precision", path, _OPTIONAL_INT),
         not_a_leaf=_field(fields, "not_a_leaf", path, _BOOL),
+        desc_id=_field(fields, "desc_id", path, _OPTIONAL_INT),
     )
 
 
@@ -392,6 +459,7 @@ def _special_function(value: object, path: str) -> SpecialFunction:
         minimum=_field(fields, "minimum", path, _OPTIONAL_NUMBER),
         maximum=_field(fields, "maximum", path, _OPTIONAL_NUMBER),
         precision=_field(fields, "precision", path, _OPTIONAL_INT),
+        desc_id=_field(fields, "desc_id", path, _OPTIONAL_INT),
     )
 
 

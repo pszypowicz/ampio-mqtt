@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import re
-from collections.abc import Callable, Container, Mapping
+from collections.abc import Container, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -18,7 +18,6 @@ from ._catalogue import (
     EXTRACTOR,
     JSON_TYPES,
     SUB_FUNCTION_ENUM_NAMES,
-    ActionFallback,
     ActionId,
     BroadcastLayout,
     Catalogue,
@@ -27,6 +26,8 @@ from ._catalogue import (
     SpecialFunction,
     SubFunction,
     TableLayout,
+    action_fallback,
+    broadcast_set,
     is_kind,
 )
 from ._jsread import BundleText, EnumRef, ReaderError
@@ -125,7 +126,7 @@ def extract_catalogue(bundle: bytes) -> Catalogue:
     data_types = in_table.data_types | in_map.data_types
     data_type = _one_enum("dataType", "data-type", data_types)
     trigger_type = _one_enum("sfTrgType", "trigger-type", in_table.trigger_types)
-    action_fallback = _action_fallback(special_functions)
+    fallbacks = action_fallback(special_functions)
     action_ids = extraction.action_ids()
     functions = extraction.functions()
     function_labels = extraction.function_labels()
@@ -146,10 +147,10 @@ def extract_catalogue(bundle: bytes) -> Catalogue:
         designer_version=_designer_version(text),
         special_functions=special_functions,
         broadcast_tables=broadcast_tables,
-        fixed_broadcasts=_broadcast_set(special_functions, lambda sf: sf.fixed),
-        generic_broadcasts=_broadcast_set(special_functions, lambda sf: sf.generic),
+        fixed_broadcasts=broadcast_set(special_functions, lambda sf: sf.fixed),
+        generic_broadcasts=broadcast_set(special_functions, lambda sf: sf.generic),
         action_ids=action_ids,
-        action_fallback=action_fallback,
+        action_fallback=fallbacks,
         functions=functions,
         function_labels=function_labels,
         enums=enums,
@@ -216,6 +217,15 @@ class _Fields:
         if value is None or is_kind(value, int) or is_kind(value, float):
             return value
         raise self.error(f"has the field {key}, which is not a number")
+
+    def int_or_member(self, key: str) -> int | None:
+        """The int ``key`` gives, itself or an enum member's value, or None."""
+        value = self._fields.get(key)
+        if isinstance(value, EnumRef):
+            value = value.value
+        if value is None or is_kind(value, int):
+            return value
+        raise self.error(f"has the field {key}, which is not an integer or a member")
 
     def required[T](self, key: str, kind: type[T]) -> T:
         """The field ``key`` of type ``kind``."""
@@ -392,6 +402,7 @@ class _Extraction:
             minimum=fields.number("min"),
             maximum=fields.number("max"),
             precision=fields.optional("precision", int),
+            desc_id=fields.int_or_member("descId"),
         )
 
     def _sub_function(self, value: object, what: str, used: _Used) -> SubFunction:
@@ -407,6 +418,7 @@ class _Extraction:
             maximum=fields.number("max"),
             precision=fields.optional("precision", int),
             not_a_leaf=fields.optional("notALeaf", bool) or False,
+            desc_id=fields.int_or_member("descId"),
         )
 
     def _action_type(self, fields: _Fields) -> str | None:
@@ -588,43 +600,6 @@ def _one_enum(field: str, words: str, found: set[str]) -> str:
         )
     (variable,) = found
     return variable
-
-
-def _broadcast_set(
-    special_functions: Mapping[int, SpecialFunction],
-    chosen: Callable[[SpecialFunction], bool],
-) -> dict[int, TableLayout]:
-    """The top-level broadcasts of the chosen special functions, by type.
-
-    The special functions and their broadcasts are walked in ascending order,
-    and a later special function overwrites an earlier one on a type.
-    """
-    found: dict[int, TableLayout] = {}
-    for sf_id, sf in special_functions.items():
-        if not chosen(sf):
-            continue
-        for br_type, layout in sf.broadcasts.items():
-            found[br_type] = TableLayout(
-                sf_id, 0, layout.io_offset, layout.io_count, layout.data_type
-            )
-    return dict(sorted(found.items()))
-
-
-def _action_fallback(
-    special_functions: Mapping[int, SpecialFunction],
-) -> dict[int, ActionFallback]:
-    """The special function of each raw action destination, by destination.
-
-    The special functions are walked in ascending id order, and a later
-    special function overwrites an earlier one on a destination.
-    """
-    fallback: dict[int, ActionFallback] = {}
-    for sf_id, sf in special_functions.items():
-        destination, action_type = sf.action_dst_raw, sf.action_type
-        if destination is None or action_type is None:
-            continue
-        fallback[destination] = ActionFallback(sf_id, action_type)
-    return dict(sorted(fallback.items()))
 
 
 def _designer_version(text: str) -> str | None:

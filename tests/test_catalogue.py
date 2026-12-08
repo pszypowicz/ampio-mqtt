@@ -26,6 +26,7 @@ from ampio_mqtt.logic import (
     TableLayout,
     cached_catalogue,
     default_cache_dir,
+    desc_id,
     dump_catalogue,
     extract_catalogue,
     load_catalogue,
@@ -66,6 +67,7 @@ _EXPECTED = Catalogue(
             trigger_type="binInOut",
             action_type="bin",
             action_dst_raw=257,
+            desc_id=3,
             generic=True,
             broadcasts={
                 12: BroadcastLayout(0, 6, "bin"),
@@ -77,6 +79,7 @@ _EXPECTED = Catalogue(
                     action_type="BinSimple",
                     trigger_type=None,
                     broadcasts={13: BroadcastLayout(0, 6, "bin", 1)},
+                    desc_id=12,
                 ),
                 3: SubFunction("OUT_EMPTY", None, None, {}),
                 4: SubFunction(
@@ -98,7 +101,9 @@ _EXPECTED = Catalogue(
             trigger_type="rolTrg",
             action_type="rol",
             action_dst_raw=16,
+            desc_id=5,
             broadcasts={5: BroadcastLayout(0, 6, "u8")},
+            sub_functions={0: SubFunction("ROLLER_ZERO", None, None, None, desc_id=10)},
             minimum=-99,
             maximum=99.9,
             precision=1,
@@ -842,6 +847,8 @@ def test_a_real_bundle_extracts_the_surveyed_counts() -> None:
     ) == (8, 5)
     assert sum(sf.precision is not None for sf in functions) == 11
     assert sum(sub.visual_type is not None for sub in subs) == 86
+    assert sum(sf.desc_id is not None for sf in functions) == 47
+    assert sum(sub.desc_id is not None for sub in subs) == 26
     assert sum(sub.broadcasts is None for sub in subs) == 66
     sizes = [len(catalogue.enums[name]) for name in SUB_FUNCTION_ENUM_NAMES]
     assert sizes == [2, 2, 9, 9, 9, 9, 6, 6, 4, 6, 2, 3, 2]
@@ -1015,6 +1022,48 @@ def test_an_absent_and_an_empty_broadcasts_mapping_stay_apart() -> None:
     catalogue = load_catalogue(dump_catalogue(extract_catalogue(_MINI)))
     subs = catalogue.special_functions[1].sub_functions
     assert (subs[3].broadcasts, subs[4].broadcasts) == ({}, None)
+
+
+def test_desc_id_reads_the_exact_pair() -> None:
+    catalogue = extract_catalogue(_MINI)
+    assert desc_id(catalogue, 1, 0) == 3  # the parent alone
+    assert desc_id(catalogue, 1, 2) == 12  # the sub-function alone
+    assert desc_id(catalogue, 1, 3) is None  # no fallback to the parent's type
+    assert desc_id(catalogue, 5, 0) == 10  # sub-function 0 replaces the parent's
+    assert desc_id(catalogue, 7, 0) is None
+    assert desc_id(catalogue, 99, 0) is None
+
+
+def test_a_malformed_desc_id_is_refused() -> None:
+    with pytest.raises(
+        CatalogueError,
+        match="the special function 'OUT_BIN' has the field descId, "
+        "which is not an integer or a member",
+    ):
+        extract_catalogue(_broken("descId:Bi.OW", 'descId:"3"'))
+
+
+def _edited(edit: Any) -> str:
+    document = json.loads(dump_catalogue(extract_catalogue(_MINI)))
+    edit(document)
+    return json.dumps(document)
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        lambda d: d["fixed_broadcasts"].pop("200"),
+        lambda d: d["generic_broadcasts"]["12"].update(io_count=7),
+        lambda d: d["action_fallback"].pop("16"),
+    ],
+    ids=["fixed", "generic", "fallback"],
+)
+def test_load_refuses_derived_sets_that_differ_from_the_functions(edit: Any) -> None:
+    with pytest.raises(
+        CatalogueError,
+        match="the catalogue's derived sets differ from its special functions",
+    ):
+        load_catalogue(_edited(edit))
 
 
 def test_a_file_of_the_previous_extractor_is_refused(tmp_path: Path) -> None:
