@@ -120,8 +120,8 @@ def decode(
     ``library`` is the decoding library's version. Unless ``reveal``, every
     description key reads ``***``, and the capture time, the record bytes, the
     created times, the action payloads, each object leaf that is not a leaf
-    key, each sensitive integration field, scene arg and unparsed scene
-    action, and the scene schedules are masked. Raises
+    key, each sensitive integration field, scene arg, unknown scene verb and
+    unparsed scene action, and the scene schedules are masked. Raises
     :class:`CatalogueError` when the catalogue lacks a member name the
     decoders use.
     """

@@ -50,6 +50,8 @@ _NUMERIC_VERBS = frozenset(
 _PIN_VERBS = frozenset({"arm", "disarm"})
 # The verbs the graph writes in the clear.
 _KNOWN_VERBS = _NUMERIC_VERBS | _PIN_VERBS | {"setText", "setHeatingMode"}
+# The fields of a schedule, in the order the graph writes them.
+_SCHEDULE_FIELDS = ("day", "hour", "minute", "action")
 _PREFIX = "set/"
 _OBJECT_ID = re.compile(r"[0-9]+")
 _DECIMAL = re.compile(r"-?[0-9]+")
@@ -105,10 +107,7 @@ _ITEMS: tuple[tuple[str, tuple[tuple[str, _Test, str], ...]], ...] = (
     ),
     (
         "Schedules",
-        tuple(
-            (name, _null_or_number, "a number")
-            for name in ("day", "hour", "minute", "action")
-        ),
+        tuple((name, _null_or_number, "a number") for name in _SCHEDULE_FIELDS),
     ),
 )
 
@@ -202,7 +201,10 @@ def read_scenes(
                     for item in row["Actions"]
                 ],
                 "schedules": (
-                    [dict(item) for item in schedules]
+                    [
+                        {name: item.get(name) for name in _SCHEDULE_FIELDS}
+                        for item in schedules
+                    ]
                     if reveal
                     else masked_items(schedules)
                 ),

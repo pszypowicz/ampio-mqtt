@@ -178,7 +178,7 @@ def test_a_revealed_entry_writes_every_arg_and_schedule_verbatim() -> None:
             ],
             "schedules": [
                 {"day": 127, "hour": 20, "minute": 30, "action": 0},
-                {"hour": 6},
+                {"day": None, "hour": 6, "minute": None, "action": None},
             ],
         },
     )
@@ -459,31 +459,42 @@ def test_a_decimal_past_the_digit_limit_stays_a_string() -> None:
 # --- the schedules ------------------------------------------------------------
 
 
+def schedule(
+    day: object = None,
+    hour: object = None,
+    minute: object = None,
+    action: object = None,
+) -> dict[str, object]:
+    """A schedule as the graph writes it."""
+    return {"day": day, "hour": hour, "minute": minute, "action": action}
+
+
 @pytest.mark.parametrize(
-    ("schedules", "masked"),
+    ("schedules", "masked", "revealed"),
     [
-        ([], "*** (0 items)"),
-        ([{"day": 1, "hour": 7, "minute": 30, "action": 0}], "*** (1 items)"),
+        ([], "*** (0 items)", []),
+        (
+            [{"day": 1, "hour": 7, "minute": 30, "action": 0}],
+            "*** (1 items)",
+            [schedule(1, 7, 30, 0)],
+        ),
         (
             [
-                {"day": None, "hour": 6.5, "minute": ABSENT, "note": "spare"},
+                {"day": None, "hour": 6.5, "note": "spare"},
                 {},
-                {"action": -1},
+                {"action": -1, "minute": 5, "day": 2},
             ],
             "*** (3 items)",
+            [schedule(hour=6.5), schedule(), schedule(2, None, 5, -1)],
         ),
     ],
 )
-def test_the_schedules_are_masked_by_count_and_revealed_as_stored(
-    schedules: list[dict[str, object]], masked: str
+def test_the_schedules_are_masked_by_count_and_revealed_by_field(
+    schedules: list[dict[str, object]], masked: str, revealed: list[object]
 ) -> None:
-    stored = [
-        {key: value for key, value in item.items() if value is not ABSENT}
-        for item in schedules
-    ]
-    row = scene(schedules=stored)
+    row = scene(schedules=schedules)
     assert entry_of(row)["schedules"] == masked
-    same_form(entry_of(row, reveal=True)["schedules"], stored)
+    same_form(entry_of(row, reveal=True)["schedules"], revealed)
 
 
 # --- rows with a field of the wrong type --------------------------------------

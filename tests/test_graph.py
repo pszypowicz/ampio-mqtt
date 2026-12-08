@@ -2418,6 +2418,16 @@ def test_revealed_scenes_write_every_arg_verbatim() -> None:
     )
 
 
+def test_a_revealed_schedule_writes_only_its_four_fields() -> None:
+    odd = {"minute": 5, "note": float("nan"), "day": 1}
+    snapshot = logic_snapshot([], scenes=[scene_row(5, "Evening", [], schedules=[odd])])
+    text = dump_graph(decode(snapshot, GRAPH_CATALOGUE, library="0.81.0", reveal=True))
+    same_form(
+        load_graph(text).document["scenes"][0]["schedules"],
+        [{"day": 1, "hour": None, "minute": 5, "action": None}],
+    )
+
+
 def test_the_masked_graph_holds_no_scene_secret() -> None:
     text = dump_graph(decode(LINKED, GRAPH_CATALOGUE, library="0.81.0"))
     secrets = ("8642", "9753", "garage", "owner", "set/1", "set/8", '"hour"')
