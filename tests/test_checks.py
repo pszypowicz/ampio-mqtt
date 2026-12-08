@@ -7,6 +7,7 @@ from __future__ import annotations
 import base64
 import copy
 import json
+import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -34,6 +35,7 @@ from ampio_mqtt.logic import (
 )
 from ampio_mqtt.logic._actions._decode import REGISTRY
 from ampio_mqtt.logic._catalogue import ENUM_NAMES, action_fallback, broadcast_set
+from ampio_mqtt.logic._checks import _order
 from ampio_mqtt.logic._codec import (
     ConditionRecord,
     LinkTable,
@@ -53,8 +55,8 @@ HOLDER_FACTORY, HOLDER = 0xD00D, 0x3C4D  # the module that holds the conditions
 OTHER = 0x2B3C  # a user mac that no device entry has
 SHARED = 0x5555  # a user mac that two device entries have
 KNX_SOURCE = 0x11010203
-FLAG, SENDER, DIM, GROUPS, PANEL, LEVEL, TYPED = 3, 6, 8, 9, 23, 77, 1100
-SWITCH, DIMMER, KEYPAD, GROUPED, FIRE = 32, 48, 64, 80, 0x90  # destinations
+FLAG, SENDER, DIM, GROUPS, KNX, PANEL, LEVEL, TYPED = 3, 6, 8, 9, 10, 23, 77, 1100
+SWITCH, DIMMER, KEYPAD, GROUPED, BUS, FIRE = 32, 48, 64, 80, 96, 0x90  # destinations
 FLAG_DESC = 12  # the description type of a flag leaf
 
 
@@ -95,6 +97,7 @@ FUNCTIONS = {
     SENDER: special("EVENT_SENDER", action="event", destination=FIRE),
     DIM: special("DIMMER_LEVELS", action="u8", destination=DIMMER),
     GROUPS: special("GROUP_CONTROL", action="GroupControl", destination=GROUPED),
+    KNX: special("KNX_TYPE", action="KNX", destination=BUS),
     PANEL: special(
         "SATEL_TYPE",
         action="Satel",
@@ -403,6 +406,26 @@ def test_same_event_lists_every_enabled_condition_in_one_finding() -> None:
     ]
 
 
+def test_a_null_on_either_side_never_gives_same_event() -> None:
+    # Neither event trigger has a term, so neither has a first value. The
+    # first action fires no event, and the second fires 300.
+    nulls = holding(
+        switches(0x01, trigger=None, function=2, terms=()),
+        fires(300, trigger=None, function=2, terms=()),
+        # It hears 301, and its action fires no event.
+        switches(0x02, **hearing(301)),
+    )
+    conditions = decoded(nulls).document["conditions"]
+    assert [c["trigger"]["first_value"] for c in conditions] == [None, None, 301]
+    assert [c["action"]["event"] for c in conditions] == [None, 300, None]
+    assert findings(nulls) == [
+        ("unfired-event", *holder(2)),
+        ("unheard-event", *holder(1)),
+        ("unresolved", *holder(0)),
+        ("unresolved", *holder(1)),
+    ]
+
+
 # --- infinite-repeat ----------------------------------------------------------------
 
 REPEATS = holding(
@@ -447,6 +470,35 @@ def test_infinite_repeat_names_the_interval() -> None:
         "The action repeats every 0.25 s and its trigger can start it again, so "
         "it can repeat without end."
     )
+
+
+def sends(period: int, **fields: Any) -> ConditionRecord:
+    """A record that sends a KNX frame every ``period`` seconds."""
+    return record(
+        BUS, (0, 0x0A, 0x01, 0, 1, 0, 1, *period.to_bytes(2, "big")), **fields
+    )
+
+
+def test_a_knx_send_period_is_not_designers_interval() -> None:
+    knx = snapshot(
+        [
+            device(SOURCE_FACTORY, SOURCE),
+            device(
+                HOLDER_FACTORY,
+                HOLDER,
+                sends(60, **hearing(300)),
+                sends(60, middle_function=2, middle_seconds=1.0, middle_count=3),
+                repeats(50, middle_function=2, middle_seconds=1.0, middle_count=3),
+                supported=(DIM, 4, KNX, 1),
+            ),
+        ]
+    )
+    params = [c["action"]["params"] for c in decoded(knx).document["conditions"]]
+    assert [p.get("send_interval_s") for p in params] == [60, 60, None]
+    assert findings(knx) == [
+        ("infinite-repeat", *holder(2)),
+        ("unfired-event", *holder(0)),
+    ]
 
 
 # --- rewrite-conflict ---------------------------------------------------------------
@@ -597,12 +649,32 @@ def test_event_numbers_and_integrations_meet() -> None:
         ("orphan-integration", "integration:7"),
         ("orphan-integration", "integration:8"),
         ("detached-integration", "integration:3"),
-        ("disabled", *holder(11)),
-        ("disabled", *holder(13)),
+        # Digit runs in a subject compare as numbers.
         ("disabled", *holder(3)),
         ("disabled", *holder(9)),
+        ("disabled", *holder(11)),
+        ("disabled", *holder(13)),
         ("unfired-event", *holder(8)),
         ("unheard-event", *holder(7)),
+    ]
+
+
+def test_event_60000_is_the_first_integration_event() -> None:
+    assert findings(holding(fires(60000), fires(59999))) == [
+        ("missing-integration", *holder(0)),
+        ("unheard-event", *holder(1)),
+    ]
+    rows = [
+        integration_row(1, 60000, "zdarzenie"),
+        integration_row(2, 59999, "zdarzenie"),
+    ]
+    disabled = holding(
+        fires(60000, disabled=True), fires(59999, disabled=True), integrations=rows
+    )
+    assert findings(disabled) == [
+        ("orphan-integration", "integration:1"),
+        ("disabled", *holder(0)),
+        ("disabled", *holder(1)),
     ]
 
 
@@ -947,6 +1019,12 @@ def test_every_code_has_its_severity_and_its_designer_flag() -> None:
     ]
 
 
+def natural(text: str) -> list[str | int]:
+    """``text`` with each run of digits read as a number."""
+    parts = re.split("([0-9]+)", text)
+    return [int(part) if index % 2 else part for index, part in enumerate(parts)]
+
+
 def test_findings_sort_by_severity_then_code_then_first_subject() -> None:
     for fixture in FIXTURES:
         found = check(decoded(fixture))
@@ -954,11 +1032,28 @@ def test_findings_sort_by_severity_then_code_then_first_subject() -> None:
             (
                 ("error", "warning", "info").index(f.severity),
                 f.code,
-                f.subjects[0] if f.subjects else "",
+                natural(first := f.subjects[0] if f.subjects else ""),
+                first,
             )
             for f in found
         ]
         assert ranks == sorted(ranks)
+
+
+def test_a_natural_tie_falls_back_to_the_plain_string() -> None:
+    subjects = ["0xA#11", "0xA#3", "0xA#03", "0xA#2", "0xB#1", ""]
+    found = [
+        Finding("disabled", "info", (s,) if s else (), "", False) for s in subjects
+    ]
+    ordered = sorted(found, key=_order)
+    assert [f.subjects for f in ordered] == [
+        (),
+        ("0xA#2",),
+        ("0xA#03",),
+        ("0xA#3",),
+        ("0xA#11",),
+        ("0xB#1",),
+    ]
 
 
 # --- the fields the checks read -------------------------------------------------------

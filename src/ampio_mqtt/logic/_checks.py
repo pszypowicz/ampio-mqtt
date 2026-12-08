@@ -9,6 +9,7 @@ only, so it never quotes a name, a description or a masked value.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -51,6 +52,7 @@ _RESTARTING = frozenset({"counter", "differentPrevState", "belowTime", "differen
 _INTEGRATION_EVENTS = 60000
 # The start of every leaf key in the CAN mac group.
 _CAN_LEAF = f"leaf_{CAN_GROUP}_"
+_DIGITS = re.compile(r"([0-9]+)")
 
 type _Item = Mapping[str, Any]
 
@@ -69,7 +71,8 @@ class Finding:
 
 def check(graph: LogicGraph) -> tuple[Finding, ...]:
     """The findings of ``graph``, sorted by severity (error, warning, info),
-    then code, then first subject.
+    then code, then first subject. Subjects compare in natural order, where a
+    run of digits compares as a number, and then as plain strings.
 
     Reads only the graph document. Raises :class:`GraphError` when a field a
     rule reads is missing or has the wrong type. A key no rule reads is
@@ -103,9 +106,15 @@ def dump_findings(findings: Iterable[Finding], *, library: str, revealed: bool) 
     return json.dumps(document, ensure_ascii=False, indent=2) + "\n"
 
 
-def _order(finding: Finding) -> tuple[int, str, str]:
+def _natural(text: str) -> list[str | int]:
+    """``text`` split into runs, each run of digits read as a number."""
+    parts = _DIGITS.split(text)
+    return [int(part) if index % 2 else part for index, part in enumerate(parts)]
+
+
+def _order(finding: Finding) -> tuple[int, str, list[str | int], str]:
     first = finding.subjects[0] if finding.subjects else ""
-    return _SEVERITIES.index(finding.severity), finding.code, first
+    return _SEVERITIES.index(finding.severity), finding.code, _natural(first), first
 
 
 def _finding(code: str, subjects: Iterable[str], message: str) -> Finding:

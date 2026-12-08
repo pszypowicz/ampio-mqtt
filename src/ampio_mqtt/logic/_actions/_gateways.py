@@ -363,7 +363,7 @@ _KNX = _keyed(
         _big_endian("group_address"),
         _big_endian("datapoint_main"),
         _big_endian("datapoint_sub"),
-        _big_endian("interval_s"),
+        _big_endian("send_interval_s"),
     ),
     0,
 )

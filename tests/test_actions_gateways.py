@@ -1397,7 +1397,7 @@ _VECTORS: dict[str, _Vector] = {
             "group_address": 2561,
             "datapoint_main": 1,
             "datapoint_sub": 1,
-            "interval_s": 60,
+            "send_interval_s": 60,
         },
     ),
     "knx-2": _Vector(
@@ -1414,7 +1414,7 @@ _VECTORS: dict[str, _Vector] = {
             "group_address": 2561,
             "datapoint_main": 32768,
             "datapoint_sub": 1,
-            "interval_s": 0,
+            "send_interval_s": 0,
         },
         extra="EE",
     ),
@@ -1448,7 +1448,7 @@ _VECTORS: dict[str, _Vector] = {
             "group_address": 0x8A01,
             "datapoint_main": 0x8002,
             "datapoint_sub": 0x9003,
-            "interval_s": 0xFFFE,
+            "send_interval_s": 0xFFFE,
         },
     ),
 }
