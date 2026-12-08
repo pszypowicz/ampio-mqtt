@@ -32,6 +32,7 @@ from ._graph_conditions import (
     action_json,
     link_json,
     middle_json,
+    rewrite_json,
     trigger_json,
 )
 from ._graph_integrations import read_integrations
@@ -264,7 +265,10 @@ class _Decoder:
             "trigger": trigger_json(trigger, record),
             "middle": middle_json(record),
             "link": link_json(members, record),
-            "action": action_json(action, reveal=self._reveal),
+            "action": {
+                **action_json(action, reveal=self._reveal),
+                **rewrite_json(action, self._catalogue, reveal=self._reveal),
+            },
             "duplicate_of": None if earlier == ref else earlier,
             "record": base64.b64encode(raw).decode("ascii") if self._reveal else None,
         }

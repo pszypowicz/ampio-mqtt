@@ -11,6 +11,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from ._actions import Action, Group
+from ._catalogue import Catalogue
 from ._codec import (
     BROADCAST_FUNCTION_NAMES,
     MIDDLE_FUNCTION_NAMES,
@@ -31,6 +32,9 @@ from ._triggers import (
 )
 
 type JsonObject = dict[str, Any]
+
+# The sub-name that Designer's rewrite check compares against.
+REWRITE = "REWRITE"
 
 
 def written_mac(mac: int) -> str:
@@ -75,16 +79,23 @@ def _terms(record: ConditionRecord) -> list[JsonObject]:
 def trigger_json(
     trigger: BroadcastTrigger | EventTrigger, record: ConditionRecord
 ) -> JsonObject:
-    """A record's trigger: a broadcast with its terms and states, or an event."""
+    """A record's trigger: a broadcast with its terms and states, or an event.
+
+    An event's ``first_value`` is its first term's value, or None without a
+    term.
+    """
     if isinstance(trigger, EventTrigger):
+        terms = record.terms
+        first_value = terms[0].value if terms else None
         if trigger.number is None:
             return {
                 "kind": "event",
                 "event": None,
+                "first_value": first_value,
                 "unresolved": True,
                 "reason": trigger.reason,
             }
-        return {"kind": "event", "event": trigger.number}
+        return {"kind": "event", "event": trigger.number, "first_value": first_value}
     broadcast_type = record.broadcast_type
     return {
         "kind": "broadcast",
@@ -261,3 +272,34 @@ def action_json(action: Action, *, reveal: bool = False) -> JsonObject:
         "event": action.event,
         "unverified": action.unverified,
     }
+
+
+def _sub_name(names: Sequence[str], index: int) -> str | None:
+    """The sub-name at ``index``, or None past the end."""
+    return names[index] if index < len(names) else None
+
+
+def rewrite_json(
+    action: Action, catalogue: Catalogue, *, reveal: bool = False
+) -> JsonObject:
+    """A decoded action's rewrite flags, and nothing for an undecoded action.
+
+    The entry is the function table's entry for the action type and the
+    function id. ``rewrite_gate`` holds when the entry exists and its sub-name
+    at the function id's index is not empty. ``rewrite`` holds when the gate
+    holds and the sub-name at the sub-function id's index is ``REWRITE``.
+    Unless ``reveal``, a secret action's flags read ``***``.
+    """
+    layout = action.layout
+    if layout is None:
+        return {}
+    if action.secret and not reveal:
+        return {"rewrite_gate": MASKED, "rewrite": MASKED}
+    function_id = action.id_of(layout.function)
+    value = catalogue.enums["action_type"][layout.type]
+    entry = catalogue.functions.get(f"{value}_{function_id}")
+    names = () if entry is None else entry.sub_names
+    gate = bool(_sub_name(names, function_id))
+    sub_id = action.sub_function_id
+    rewrite = gate and sub_id is not None and _sub_name(names, sub_id) == REWRITE
+    return {"rewrite_gate": gate, "rewrite": rewrite}

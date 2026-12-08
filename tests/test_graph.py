@@ -29,6 +29,7 @@ from ampio_mqtt.logic import (
     SpecialFunction,
     SubFunction,
     TableLayout,
+    _graph_modules,
     decode,
     dump_graph,
     extract_catalogue,
@@ -64,10 +65,12 @@ from ampio_mqtt.logic._graph_conditions import (
     action_json,
     link_json,
     middle_json,
+    rewrite_json,
     state_json,
     trigger_json,
     written_mac,
 )
+from ampio_mqtt.logic._leaves import leaf_tree
 from ampio_mqtt.logic._legacy import (
     OUT_BIN,
     VIRTUAL_IN_OUT,
@@ -194,8 +197,12 @@ CATALOGUE = Catalogue(
     action_ids={},
     action_fallback={32: ActionFallback(TOY, "toy")},
     functions={
+        f"{TOY_TYPE}_0": FunctionEntry(TOY_TYPE, 0, (), "Zero", ("", "REWRITE")),
+        f"{TOY_TYPE}_1": FunctionEntry(TOY_TYPE, 1, (), "One", ("REWRITE", "SET")),
         f"{TOY_TYPE}_2": FunctionEntry(TOY_TYPE, 2, (), "Two", ("zero", "one")),
+        f"{TOY_TYPE}_3": FunctionEntry(TOY_TYPE, 3, (), "Three", ()),
         f"{TOY_TYPE}_4": FunctionEntry(TOY_TYPE, 4, (), "Four", ("keypad",)),
+        f"{TOY_TYPE}_5": FunctionEntry(TOY_TYPE, 5, (), "Five", ("SET", "REWRITE")),
     },
     function_labels={"toy": {2: "LabelTwo", 4: "Four"}},
     enums=enums(),
@@ -692,34 +699,55 @@ def test_a_trigger_from_an_unknown_source_without_a_layout() -> None:
     )
 
 
-def event(*terms: TermSpec) -> ConditionRecord:
+def event(
+    *terms: TermSpec, function: int = 2, type_value: TypeValue | None = None
+) -> ConditionRecord:
     """A record whose trigger is an event."""
     return build_record(
         trigger=None,
         broadcast_type=0,
-        function=2,
+        function=function,
         terms=terms,
+        type_value=type_value,
         destination=0,
         action_function=0,
     )
 
 
-def test_an_event_trigger_writes_its_number() -> None:
-    same_form(
-        resolved(event(term(0, 2, 0xFFFF, 1234))), {"kind": "event", "event": 1234}
-    )
+def unheard(first_value: int | None) -> dict[str, object]:
+    """An event trigger without a number."""
+    return {
+        "kind": "event",
+        "event": None,
+        "first_value": first_value,
+        "unresolved": True,
+        "reason": "the event term is not a single equal on the number",
+    }
 
 
-def test_an_event_trigger_without_a_number_writes_the_reason() -> None:
-    same_form(
-        resolved(event(term(1, 2, 0xFFFF, 1234))),
-        {
-            "kind": "event",
-            "event": None,
-            "unresolved": True,
-            "reason": "the event term is not a single equal on the number",
-        },
-    )
+@pytest.mark.parametrize(
+    ("record", "expected"),
+    [
+        (
+            event(term(0, 2, 0xFFFF, 1234)),
+            {"kind": "event", "event": 1234, "first_value": 1234},
+        ),
+        # A function 4 value is signed, and the number reads it unsigned.
+        (
+            event(term(0, 2, 0xFFFF, -5), function=4),
+            {"kind": "event", "event": 0xFFFB, "first_value": -5},
+        ),
+        (event(term(1, 2, 0xFFFF, 1234)), unheard(1234)),
+        (event(term(0, 2, 0xFF, 7), term(0, 3, 0xFF, 8)), unheard(7)),
+        (event(), unheard(None)),
+        # A typeVal block is no term.
+        (event(function=6, type_value=TypeValue(LEVEL, 2, 1, 0, 20)), unheard(None)),
+    ],
+)
+def test_an_event_trigger_writes_its_number_and_first_value(
+    record: ConditionRecord, expected: dict[str, object]
+) -> None:
+    same_form(resolved(record), expected)
 
 
 # --- middles ------------------------------------------------------------------
@@ -1147,6 +1175,59 @@ def test_an_action_without_a_type_has_no_dispatch_type() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("function_id", "sub_id", "gate", "rewrite"),
+    [
+        # The gate holds and the sub-name at the sub-function id is REWRITE.
+        (1, 0, True, True),
+        (1, 1, True, False),
+        # A sub-function id past the end names no sub-name.
+        (1, 2, True, False),
+        # REWRITE at the sub-function id, but no sub-name at the function id.
+        (5, 1, False, False),
+        # REWRITE at the sub-function id, but an empty sub-name at the function id.
+        (0, 1, False, False),
+        # An empty sub-name list.
+        (3, 0, False, False),
+        # No entry for the function id.
+        (6, 0, False, False),
+    ],
+)
+def test_the_rewrite_flags_follow_the_function_table(
+    function_id: int, sub_id: int, gate: bool, rewrite: bool
+) -> None:
+    action = decoded(0, (function_id, sub_id, *TOY_DATA[2:]))
+    expected = {"rewrite_gate": gate, "rewrite": rewrite}
+    same_form(rewrite_json(action, CATALOGUE), expected)
+    same_form(rewrite_json(action, CATALOGUE, reveal=True), expected)
+
+
+def test_a_layout_without_a_sub_function_never_rewrites() -> None:
+    # The bare PIN layout has no sub-function id, and digit 1 passes the gate.
+    same_form(
+        rewrite_json(decoded(2, (1,)), CATALOGUE, reveal=True),
+        {"rewrite_gate": True, "rewrite": False},
+    )
+
+
+@pytest.mark.parametrize(
+    ("reveal", "expected"),
+    [
+        (False, {"rewrite_gate": "***", "rewrite": "***"}),
+        (True, {"rewrite_gate": True, "rewrite": True}),
+    ],
+)
+def test_a_secret_action_masks_its_rewrite_flags(
+    reveal: bool, expected: dict[str, object]
+) -> None:
+    # PIN digit 1 is the function id, and its sub-function id is 0.
+    same_form(rewrite_json(decoded(1, (1,)), CATALOGUE, reveal=reveal), expected)
+
+
+def test_an_undecoded_action_has_no_rewrite_flags() -> None:
+    assert rewrite_json(decoded(9, (1, 2, 3)), CATALOGUE, reveal=True) == {}
+
+
 # --- the whole graph: an invented catalogue and snapshot ----------------------
 
 SENDER, PANEL = 6, 23  # the event and PIN-panel special functions
@@ -1454,6 +1535,7 @@ def small_graph() -> dict[str, Any]:
                 "channel": 0,
                 "objects": [],
                 "can_name": "Lamp",
+                "in_tree": True,
             },
             holder_flag(0): {
                 "module": "0xD00D",
@@ -1462,6 +1544,7 @@ def small_graph() -> dict[str, Any]:
                 "channel": 0,
                 "objects": ["64"],
                 "can_name": None,
+                "in_tree": True,
             },
         },
         "groups": [{"id": 1, "name": "Ground floor", "parent": None}],
@@ -1515,6 +1598,8 @@ def small_graph() -> dict[str, Any]:
                     "extra": "*** (0 items)",
                     "event": 300,
                     "unverified": False,
+                    "rewrite_gate": False,
+                    "rewrite": False,
                 },
                 "duplicate_of": None,
                 "record": None,
@@ -1529,7 +1614,7 @@ def small_graph() -> dict[str, Any]:
                 "description": None,
                 "created": None,
                 "disabled": False,
-                "trigger": {"kind": "event", "event": 300},
+                "trigger": {"kind": "event", "event": 300, "first_value": 300},
                 "middle": None,
                 "link": None,
                 "action": {
@@ -1546,6 +1631,8 @@ def small_graph() -> dict[str, Any]:
                     "extra": "*** (0 items)",
                     "event": None,
                     "unverified": False,
+                    "rewrite_gate": False,
+                    "rewrite": False,
                 },
                 "duplicate_of": None,
                 "record": None,
@@ -1696,6 +1783,7 @@ def test_only_an_object_with_a_fresh_integer_factory_mac_gives_a_module() -> Non
     for leaf in (f"leaf_0_7777_{FLAG}_0_0", f"leaf_0_2b3c_{FLAG}_0_0"):
         assert found["leaves"][leaf]["module"] is None
         assert found["leaves"][leaf]["can_name"] is None
+        assert found["leaves"][leaf]["in_tree"] is False
 
 
 def test_a_negative_mac_is_no_mac() -> None:
@@ -1794,6 +1882,61 @@ def test_capabilities_ascend_by_function_and_a_later_count_wins() -> None:
     assert json.dumps(found["modules"][0]["capabilities"]) == '{"3": 8, "6": 2}'
 
 
+REFUSED = 0x4E4F  # the user mac of a module whose map is refused
+
+
+def tree_snapshot() -> LogicSnapshot:
+    """Leaves in and out of the source module's tree, on a refused module, and
+    without a module."""
+    leaves = [
+        flag(1),
+        flag(2),
+        "leaf_0_1a2b_99_0_0",
+        f"leaf_0_{REFUSED:x}_{FLAG}_0_0",
+        f"leaf_0_7777_{FLAG}_0_0",
+        f"leaf_2_1a2b_{FLAG}_0_0",
+    ]
+    return logic_snapshot(
+        [
+            device(SOURCE_FACTORY, SOURCE, supported=(FLAG, 2)),
+            device(0xA1, REFUSED, protocol=25),
+        ],
+        objects=[
+            SnapshotObject(number, "Object", "flaga", leaf)
+            for number, leaf in enumerate(leaves, start=1)
+        ],
+    )
+
+
+def test_a_leaf_is_in_its_module_tree_and_null_for_a_refused_map() -> None:
+    leaves = graph(tree_snapshot())["leaves"]
+    found = {key: (leaf["module"], leaf["in_tree"]) for key, leaf in leaves.items()}
+    assert found == {
+        flag(1): ("0xC0DE", True),
+        # Past the supported count.
+        flag(2): ("0xC0DE", False),
+        # A function the catalogue lacks.
+        "leaf_0_1a2b_99_0_0": ("0xC0DE", False),
+        f"leaf_0_{REFUSED:x}_{FLAG}_0_0": ("0xA1", None),
+        f"leaf_0_7777_{FLAG}_0_0": (None, False),
+        f"leaf_2_1a2b_{FLAG}_0_0": (None, False),
+    }
+
+
+def test_each_module_tree_is_built_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    built: list[int] = []
+
+    def counted(
+        user_mac: int, supported: Sequence[SupportedFunction], catalogue: Catalogue
+    ) -> frozenset[str]:
+        built.append(user_mac)
+        return leaf_tree(user_mac, supported, catalogue)
+
+    monkeypatch.setattr(_graph_modules, "leaf_tree", counted)
+    graph(tree_snapshot())
+    assert built == [SOURCE]
+
+
 # --- the whole graph: records ---------------------------------------------------
 
 SHORT = bytes([2, 1])
@@ -1858,6 +2001,26 @@ def test_a_malformed_link_table_resolves_its_whole_entries() -> None:
     assert members[0]["leaf"] == flag(1)
     assert members[1] == {"index": 1, "dangling": True}
     assert flag(1) in found["leaves"]
+
+
+def test_a_malformed_link_table_keys_its_row_without_a_link_suffix() -> None:
+    linked = switches(0x01, links=bytes([0, 1]))
+    whole = entry(SOURCE, 128, 2, 1)
+    # The trigger and action parts alone, as a key without link entries.
+    stored = key_of(linked)
+    assert stored.count("|") == 2
+    assert key_of(linked, whole).startswith(stored + "|")
+    found = graph(
+        logic_snapshot(
+            [device(HOLDER_FACTORY, HOLDER, linked, links=whole + b"\x00")],
+            [data_row(1, stored, {"description": "Stored"})],
+        ),
+        reveal=True,
+    )
+    (condition,) = found["conditions"]
+    assert condition["key"] == stored
+    assert condition["description"] == "Stored"
+    assert found["orphan_descriptions"] == []
 
 
 def test_a_shared_user_mac_reads_three_entries_three_ways() -> None:
@@ -2101,6 +2264,7 @@ def test_leaves_gather_every_named_leaf_and_every_object_leaf() -> None:
         "channel": 0,
         "objects": ["9", "10"],
         "can_name": "Holder lamp",
+        "in_tree": True,
     }
     assert leaves[holder_flag(2)]["can_name"] is None
     assert leaves[PIN_LEAF] == {
@@ -2110,6 +2274,7 @@ def test_leaves_gather_every_named_leaf_and_every_object_leaf() -> None:
         "channel": 0,
         "objects": [],
         "can_name": None,
+        "in_tree": False,
     }
     assert leaves[KNX_LEAF] == {
         "module": None,
@@ -2118,6 +2283,7 @@ def test_leaves_gather_every_named_leaf_and_every_object_leaf() -> None:
         "channel": 2,
         "objects": [],
         "can_name": None,
+        "in_tree": False,
     }
     assert leaves["leaf_0_1a2b_99_0_0"]["function"] is None
     assert leaves["leaf_0_1a2b_99_0_0"]["sub_function"] is None
@@ -2163,6 +2329,34 @@ def test_each_state_and_member_form_reaches_the_graph() -> None:
     assert members[1]["unresolved"] is True
     assert members[2] == {"index": 2, "dangling": True}
     assert masked["0xD00D#9"]["trigger"]["event"] is None
+
+
+def test_the_rewrite_flags_follow_unverified_and_a_secret_masks_them() -> None:
+    kinds = GRAPH_CATALOGUE.enums["action_type"]
+    bin_type, pin_type = kinds["bin"], kinds["SatelPin"]
+    switching = ("SET", "RESET", "TOGGLE", "REWRITE")
+    catalogue = replace(
+        GRAPH_CATALOGUE,
+        functions={
+            f"{bin_type}_0": FunctionEntry(bin_type, 0, (), "Switch", switching),
+            f"{pin_type}_4": FunctionEntry(pin_type, 4, (), "Four", ("0",) * 5),
+        },
+    )
+    # Sub-functions 3 and 0 of the switch, then PIN digits 4 and 7.
+    records = (record(SWITCH, (3, 0x01)), switches(0x01), enters(4), enters(7))
+    snapshot = logic_snapshot([device(HOLDER_FACTORY, HOLDER, *records)])
+    for reveal, pins in ((False, ["***"] * 4), (True, [True, False, False, False])):
+        found = decode(snapshot, catalogue, library="0.81.0", reveal=reveal)
+        actions = [condition["action"] for condition in found.document["conditions"]]
+        tails = [list(action)[-3:] for action in actions]
+        assert tails == [["unverified", "rewrite_gate", "rewrite"]] * len(records)
+        flags = [value for a in actions for value in (a["rewrite_gate"], a["rewrite"])]
+        assert flags == [True, True, True, False, *pins]
+
+
+def test_an_undecoded_action_in_the_graph_has_no_rewrite_flags() -> None:
+    action = conditions_by_ref(REVEALED_RICH)["0xE0#0"]["action"]
+    assert list(action) == ["dispatch_type", "unresolved", "reason", "data"]
 
 
 def test_the_masked_graph_holds_no_key_record_bytes_or_time() -> None:
@@ -2588,9 +2782,11 @@ def test_a_real_capture_decodes_whole_and_masks_what_it_must() -> None:
         assert set(hidden_action["arrays"]) == set(shown_action["arrays"])
         for name in action.opaque & set(shown_action["params"]):
             assert hidden_action["params"][name] == "***"
+        flags = ("rewrite_gate", "rewrite")
+        assert all(isinstance(shown_action[name], bool) for name in flags)
         if action.secret:
             secrets += 1
-            for name in ("function_id", "function", "sub_function"):
+            for name in ("function_id", "function", "sub_function", *flags):
                 assert hidden_action[name] == "***"
             sub_id = None if shown_action["sub_function_id"] is None else "***"
             assert hidden_action["sub_function_id"] == sub_id

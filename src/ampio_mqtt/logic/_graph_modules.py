@@ -2,8 +2,9 @@
 
 An entry that is an object with a non-negative integer factory mac no earlier
 entry has gives one module item. Every other entry gives one unsupported entry. A leaf
-takes its module from its user mac, its names from the catalogue and its CAN
-name from that module's descriptions field.
+takes its module from its user mac, its names from the catalogue, its CAN
+name from that module's descriptions field, and ``in_tree`` from that module's
+leaf tree.
 """
 
 from __future__ import annotations
@@ -16,7 +17,7 @@ from typing import Any
 from ._catalogue import Catalogue, is_kind
 from ._codec import LinkTable
 from ._graph_conditions import JsonObject, written_mac
-from ._leaves import CAN_GROUP, parse_leaf_key
+from ._leaves import CAN_GROUP, leaf_tree, parse_leaf_key
 from ._modulemap import ModuleMap, build_module_maps
 from ._names import can_name, module_names
 
@@ -85,6 +86,7 @@ class DeviceEntries:
             value: name for name, value in catalogue.enums["special_function"].items()
         }
         self._names: dict[int, Mapping[tuple[int, int], str | None]] = {}
+        self._trees: dict[int, frozenset[str]] = {}
 
     def entry(self, module: ModuleMap) -> ModuleEntry | None:
         """Report what one device entry cannot give, and return its module
@@ -151,9 +153,12 @@ class DeviceEntries:
         }
 
     def _leaf(self, key: str, objects: Sequence[str]) -> JsonObject:
+        """One leaf. ``in_tree`` is null when its module's map was refused, and
+        false without a module."""
         address = parse_leaf_key(key)
         source = self.maps.source(address.mac) if address.group == CAN_GROUP else None
         module = name = None
+        in_tree: bool | None = False
         # Only the entry that gives a module item names it. An entry that
         # repeats a factory mac gives no item, so its leaves name no module.
         if (
@@ -164,6 +169,10 @@ class DeviceEntries:
             module = written_mac(factory)
             names = self._module_names(source.index)
             name = can_name(names, self._catalogue, address)
+            if source.refusal is None:
+                in_tree = key in self._tree(source, address.mac)
+            else:
+                in_tree = None
         member = self._members.get(address.sf_id)
         function = self._catalogue.special_functions.get(address.sf_id)
         sub = None
@@ -176,7 +185,17 @@ class DeviceEntries:
             "channel": address.io,
             "objects": list(objects),
             "can_name": name,
+            "in_tree": in_tree,
         }
+
+    def _tree(self, module: ModuleMap, user_mac: int) -> frozenset[str]:
+        """The leaf tree of ``module``, whose user mac is ``user_mac``, built
+        once."""
+        tree = self._trees.get(module.index)
+        if tree is None:
+            tree = leaf_tree(user_mac, module.supported, self._catalogue)
+            self._trees[module.index] = tree
+        return tree
 
     def _module_names(self, index: int) -> Mapping[tuple[int, int], str | None]:
         """The CAN names in one entry's descriptions field. A field that is
