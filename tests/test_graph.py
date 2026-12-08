@@ -1297,6 +1297,7 @@ def logic_snapshot(
     rows: Sequence[dict[str, object]] = (),
     objects: Sequence[SnapshotObject] = (),
     integrations: Sequence[dict[str, object]] = (),
+    scenes: Sequence[dict[str, object]] = (),
 ) -> LogicSnapshot:
     return LogicSnapshot(
         captured_at=datetime(2026, 12, 8, 9, 30, tzinfo=UTC),
@@ -1306,7 +1307,7 @@ def logic_snapshot(
         device_list={"devices": list(devices)},
         data={"List": list(rows), "Status": "OK", "Time": 1},
         flag_conditions={"List": list(integrations), "Status": "OK", "Time": 1},
-        scenes={"List": []},
+        scenes={"List": list(scenes)},
         objects=tuple(objects),
     )
 
@@ -2204,6 +2205,31 @@ def integration_row(
     }
 
 
+def scene_row(
+    scene_id: int,
+    name: str,
+    actions: Sequence[str],
+    *,
+    ident: str = "",
+    room: int = -1,
+    position: object = 1,
+    schedules: Sequence[dict[str, object]] = (),
+) -> dict[str, object]:
+    """A row of the scene table, with a zero delay on each action."""
+    return {
+        "id": scene_id,
+        "parentId": room,
+        "sceneName": name,
+        "sceneIdent": ident,
+        "userName": "owner",
+        "active": 1,
+        "lp": position,
+        "Actions": [{"action": text, "delay": 0} for text in actions],
+        "Infos": [],
+        "Schedules": list(schedules),
+    }
+
+
 LINKED = logic_snapshot(
     [
         device(SOURCE_FACTORY, SOURCE),
@@ -2230,6 +2256,18 @@ LINKED = logic_snapshot(
         integration_row(6, 300, "zdarzenie", "tts", "12,15", 60, "Door open"),
         integration_row(3, 60003, "", "url_execute", "http://cam.example.com/y"),
         integration_row(7, 61000, "zdarzenie", "call", text='{"body":"Hi"}'),
+    ],
+    [
+        scene_row(5, "Evening", ["set/193/setRollerPos/30/0", "set/83/arm/8642"]),
+        scene_row(6, "Broken", ["set/12/turnOn"], position=None),
+        scene_row(
+            7,
+            "Movie",
+            ["set/12/setText/Pin 9753", "garage/open"],
+            ident="movie",
+            room=3,
+            schedules=[{"day": 1, "hour": 20, "minute": 0, "action": 0}],
+        ),
     ],
 )
 FIRING = ["0xD00D#0", "0xD00D#2", "0xD00D#4"]  # every condition that fires 60002
@@ -2296,18 +2334,93 @@ def test_an_event_links_the_first_event_row_with_its_number() -> None:
         same_form(graph(LINKED, reveal=reveal)["events"], expected)
 
 
-def test_an_integration_row_is_reported_after_the_data_rows() -> None:
+def test_integration_rows_and_then_scene_rows_are_reported_last() -> None:
     assert graph(LINKED)["unsupported"] == [
         gap("0xE1", None, None, "protocol 25 condition container"),
         gap(None, None, None, "object 70 has a leaf that is not a leaf key"),
         gap(None, None, None, "data row 0: the id is not an integer"),
         gap(None, None, None, "integration row 1: the ipAddr field is not a string"),
+        gap(None, None, None, "scene row 1: the lp field is not an integer"),
     ]
 
 
 def test_the_masked_graph_holds_no_integration_secret() -> None:
     text = dump_graph(decode(LINKED, GRAPH_CATALOGUE, library="0.81.0"))
     secrets = ("/opt/gate open", "u:p@", "/x", "/y", "Door open", "body")
+    assert all(secret not in text for secret in secrets)
+
+
+# --- the whole graph: scenes --------------------------------------------------
+
+
+def linked_scenes(
+    pin: str, text: str, unparsed: str, schedules: tuple[object, object]
+) -> list[dict[str, object]]:
+    """The scenes of LINKED, with the arm arg, the setText arg, the unparsed
+    action and each scene's schedules as given."""
+    return [
+        {
+            "id": 5,
+            "name": "Evening",
+            "ident": None,
+            "active": True,
+            "room": None,
+            "position": 1,
+            "actions": [
+                {
+                    "object": "193",
+                    "verb": "setRollerPos",
+                    "args": [30, 0],
+                    "delay": 0,
+                },
+                {"object": "83", "verb": "arm", "args": [pin], "delay": 0},
+            ],
+            "schedules": schedules[0],
+        },
+        {
+            "id": 7,
+            "name": "Movie",
+            "ident": "movie",
+            "active": True,
+            "room": 3,
+            "position": 1,
+            "actions": [
+                {"object": "12", "verb": "setText", "args": [text], "delay": 0},
+                {
+                    "unresolved": True,
+                    "reason": "the action does not start with set/",
+                    "action": unparsed,
+                },
+            ],
+            "schedules": schedules[1],
+        },
+    ]
+
+
+def test_scenes_list_each_row_masked() -> None:
+    same_form(
+        graph(LINKED)["scenes"],
+        linked_scenes(
+            "***", "*** (8 chars)", "*** (11 chars)", ("*** (0 items)", "*** (1 items)")
+        ),
+    )
+
+
+def test_revealed_scenes_write_every_arg_verbatim() -> None:
+    same_form(
+        graph(LINKED, reveal=True)["scenes"],
+        linked_scenes(
+            "8642",
+            "Pin 9753",
+            "garage/open",
+            ([], [{"day": 1, "hour": 20, "minute": 0, "action": 0}]),
+        ),
+    )
+
+
+def test_the_masked_graph_holds_no_scene_secret() -> None:
+    text = dump_graph(decode(LINKED, GRAPH_CATALOGUE, library="0.81.0"))
+    secrets = ("8642", "9753", "garage", "owner", "set/1", "set/8", '"hour"')
     assert all(secret not in text for secret in secrets)
 
 
@@ -2472,6 +2585,13 @@ def test_a_real_capture_decodes_whole_and_masks_what_it_must() -> None:
             sub_id = None if shown_action["sub_function_id"] is None else "***"
             assert hidden_action["sub_function_id"] == sub_id
     assert secrets >= 1
+    assert len(hidden["scenes"]) == len(snapshot.scenes["List"])
+    for scene in hidden["scenes"]:
+        assert scene["schedules"].startswith("*** (")
+        for step in scene["actions"]:
+            assert step.get("unresolved") is not True
+            for arg in step["args"]:
+                assert isinstance(arg, int) or arg == "***" or _is_masked_text(arg)
     assert "0|" not in json.dumps(hidden)
     for graph in (masked, revealed):
         assert load_graph(dump_graph(graph)).document == graph.document

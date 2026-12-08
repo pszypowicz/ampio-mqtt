@@ -36,6 +36,7 @@ from ._graph_conditions import (
 )
 from ._graph_integrations import read_integrations
 from ._graph_modules import DeviceEntries, ModuleEntry
+from ._graph_scenes import read_scenes
 from ._leaves import LeafKeyError, parse_leaf_key
 from ._mask import MASKED, masked_text
 from ._snapshot import LogicSnapshot, captured_text
@@ -119,7 +120,8 @@ def decode(
     ``library`` is the decoding library's version. Unless ``reveal``, every
     description key reads ``***``, and the capture time, the record bytes, the
     created times, the action payloads, each object leaf that is not a leaf
-    key and each sensitive integration field are masked. Raises
+    key, each sensitive integration field, scene arg and unparsed scene
+    action, and the scene schedules are masked. Raises
     :class:`CatalogueError` when the catalogue lacks a member name the
     decoders use.
     """
@@ -173,6 +175,7 @@ class _Decoder:
             self._report,
             reveal=self._reveal,
         )
+        scenes = read_scenes(snapshot.scenes["List"], self._report, reveal=self._reveal)
         return {
             "schema": GRAPH_SCHEMA,
             "library": library,
@@ -200,7 +203,7 @@ class _Decoder:
             },
             "orphan_descriptions": self._orphans(),
             "integrations": integrations.entries,
-            "scenes": [],
+            "scenes": scenes,
             "unsupported": self._unsupported,
         }
 
