@@ -65,7 +65,7 @@ def test_empty_field() -> None:
 
 
 def test_invalid_utf8_is_replaced() -> None:
-    assert module_names(_record(12, 0, b"a\xffb")) == {(12, 0): "a�b"}
+    assert module_names(_record(12, 0, b"a\xffb")) == {(12, 0): "a\ufffdb"}
 
 
 def _catalogue() -> Catalogue:
