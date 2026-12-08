@@ -298,6 +298,13 @@ def test_a_snapshot_object_refuses_a_bool_id() -> None:
         SnapshotObject(id=True, name=None, kind="flaga", leaf="leaf_x")
 
 
+def test_a_snapshot_refuses_a_repeated_object_id() -> None:
+    first = SnapshotObject(id=64, name="A", kind="flaga", leaf="leaf_x")
+    second = SnapshotObject(id=64, name="B", kind="flaga", leaf="leaf_y")
+    with pytest.raises(SnapshotError, match="two snapshot objects have one id"):
+        _snapshot(objects=(first, second))
+
+
 _MISSING = object()
 
 

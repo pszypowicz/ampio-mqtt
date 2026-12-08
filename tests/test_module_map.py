@@ -1251,9 +1251,11 @@ def refused(**changes: object) -> dict[str, object]:
 @pytest.mark.parametrize(
     ("entry", "reason"),
     [
-        (refused(macProd=...), "the device field 'macProd' is missing or not an integer"),
-        (refused(macProd=True), "the device field 'macProd' is missing or not an integer"),
-        (refused(macUser="1000"), "the device field 'macUser' is missing or not an integer"),
+        (refused(macProd=...), "the device field 'macProd' is missing or not a non-negative integer"),
+        (refused(macProd=True), "the device field 'macProd' is missing or not a non-negative integer"),
+        (refused(macProd=-1), "the device field 'macProd' is missing or not a non-negative integer"),
+        (refused(macUser="1000"), "the device field 'macUser' is missing or not a non-negative integer"),
+        (refused(macUser=-1), "the device field 'macUser' is missing or not a non-negative integer"),
         (refused(protocol=...), "the device field 'protocol' is missing or not an integer"),
         (refused(protocol=25), "the module map of protocol 25 and above is not supported"),
         (refused(typ=None), "the device field 'typ' is missing or not an integer"),

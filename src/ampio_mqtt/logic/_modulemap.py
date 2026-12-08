@@ -137,8 +137,8 @@ def action_map(
 class ModuleMap:
     """One device entry's maps, or the reason it has none."""
 
-    factory_mac: int | None  # `macProd`; None when the entry lacks an integer
-    user_mac: int | None  # `macUser`; None when the entry lacks an integer
+    factory_mac: int | None  # `macProd`; None unless a non-negative integer
+    user_mac: int | None  # `macUser`; None unless a non-negative integer
     refusal: str | None  # why the entry has no maps; None when they built
     supported: tuple[SupportedFunction, ...] = ()
     broadcast_tables: tuple[int, ...] = ()
@@ -195,16 +195,16 @@ def _module(
 ) -> ModuleMap:
     if not isinstance(row, dict):
         return ModuleMap(None, None, "the device entry is not an object", index=index)
-    factory = _integer_or_none(row, "macProd")
-    user = _integer_or_none(row, "macUser")
+    factory = _mac_or_none(row, "macProd")
+    user = _mac_or_none(row, "macUser")
     try:
         if factory is None:
-            raise MapError(_not_integer("macProd"))
+            raise MapError(_not_mac("macProd"))
         if factory in claimed:
             raise MapError("the factory mac repeats an earlier device entry")
         claimed.add(factory)
         if user is None:
-            raise MapError(_not_integer("macUser"))
+            raise MapError(_not_mac("macUser"))
         protocol = _integer(row, "protocol")
         if protocol >= 25:
             raise MapError("the module map of protocol 25 and above is not supported")
@@ -237,9 +237,18 @@ def _not_integer(key: str) -> str:
     return f"the device field {key!r} is missing or not an integer"
 
 
+def _not_mac(key: str) -> str:
+    return f"the device field {key!r} is missing or not a non-negative integer"
+
+
 def _integer_or_none(row: Mapping[str, object], key: str) -> int | None:
     value = row.get(key)
     return value if is_kind(value, int) else None
+
+
+def _mac_or_none(row: Mapping[str, object], key: str) -> int | None:
+    value = _integer_or_none(row, key)
+    return value if value is not None and value >= 0 else None
 
 
 def _integer(row: Mapping[str, object], key: str) -> int:

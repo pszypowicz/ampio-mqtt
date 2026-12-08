@@ -101,7 +101,6 @@ def test_other_keys_are_skipped_unread() -> None:
 @pytest.mark.parametrize(
     ("row", "reason"),
     [
-        ("text", "not an object"),
         ({"key": "0|a"}, "the id is not an integer"),
         ({"id": True, "key": "0|a"}, "the id is not an integer"),
         ({"id": 1.5, "key": "0|a"}, "the id is not an integer"),
@@ -141,6 +140,13 @@ def test_value_refusals(value: Any, reason: str) -> None:
         assert table.refused == ((0, reason),)
         assert table.descriptions == {}
         assert table.groups == {}
+
+
+def test_a_value_nested_too_deep_is_refused() -> None:
+    depth = 100_000
+    nested = base64.b64encode(b"[" * depth + b"]" * depth).decode()
+    table = _read(_row("0|a", nested))
+    assert table.refused == ((0, "the value is not a JSON object"),)
 
 
 def test_an_escaped_surrogate_pair_reads_as_its_character() -> None:

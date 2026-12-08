@@ -81,7 +81,7 @@ def _read_value(value: object) -> tuple[int | None, str | None, str | None]:
         return None, None, "the value is not base64 of UTF-8 text"
     try:
         body: Any = json.loads(text)
-    except ValueError:
+    except (ValueError, RecursionError):
         return None, None, "the value is not a JSON object"
     if not isinstance(body, dict):
         return None, None, "the value is not a JSON object"
@@ -102,7 +102,8 @@ def _read_value(value: object) -> tuple[int | None, str | None, str | None]:
 
 
 def read_data(reply: Mapping[str, Any]) -> DataTable:
-    """Read the data reply's rows into a :class:`DataTable`.
+    """Read the rows of the data reply, a ``List`` of objects, into a
+    :class:`DataTable`.
 
     A row that breaks the schema, or whose value cannot be read, is refused
     alone. A row that is not condition data is skipped unread.
@@ -112,9 +113,6 @@ def read_data(reply: Mapping[str, Any]) -> DataTable:
     groups: dict[int, str | None] = {}
     refused: list[tuple[int, str]] = []
     for position, row in enumerate(reply["List"]):
-        if not isinstance(row, dict):
-            refused.append((position, "not an object"))
-            continue
         row_id = row.get("id")
         if not isinstance(row_id, int) or isinstance(row_id, bool):
             refused.append((position, "the id is not an integer"))

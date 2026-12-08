@@ -95,7 +95,7 @@ class LogicSnapshot:
     and each holds secrets verbatim. The device list must carry a ``devices``
     list and each table a ``List`` of objects, else :class:`SnapshotError`.
     A lone surrogate in a reply, ``library`` or ``server_version`` raises
-    :class:`SnapshotError` too.
+    :class:`SnapshotError` too, and so do two objects with one id.
     ``bundle`` is None when the capture did not fetch the web bundle.
 
     ``captured_at`` is a timezone-aware time that falls on a whole second in
@@ -129,6 +129,8 @@ class LogicSnapshot:
         )
         _check_reply("scenes", self.scenes, "List", rows_are_objects=True)
         _check_utf8([self.library, self.server_version], "the snapshot")
+        if len({obj.id for obj in self.objects}) < len(self.objects):
+            raise SnapshotError("two snapshot objects have one id")
 
 
 def captured_text(captured_at: datetime) -> str:

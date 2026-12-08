@@ -1,7 +1,7 @@
 """The graph's sections that the device entries give: the modules and the leaves.
 
-An entry that is an object with an integer factory mac no earlier entry has
-gives one module item. Every other entry gives one unsupported entry. A leaf
+An entry that is an object with a non-negative integer factory mac no earlier
+entry has gives one module item. Every other entry gives one unsupported entry. A leaf
 takes its module from its user mac, its names from the catalogue and its CAN
 name from that module's descriptions field.
 """

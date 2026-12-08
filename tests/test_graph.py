@@ -1694,6 +1694,22 @@ def test_only_an_object_with_a_fresh_integer_factory_mac_gives_a_module() -> Non
         assert found["leaves"][leaf]["can_name"] is None
 
 
+def test_a_negative_mac_is_no_mac() -> None:
+    found = graph(
+        logic_snapshot([device(-1, SOURCE), device(HOLDER_FACTORY, -2, fires(1))])
+    )
+    assert found["unsupported"] == [
+        gap(None, None, None, "device entry 0 has no factory mac")
+    ]
+    (module,) = found["modules"]
+    assert (module["mac"], module["user_mac"], module["map_refusal"]) == (
+        "0xD00D",
+        None,
+        "the device field 'macUser' is missing or not a non-negative integer",
+    )
+    assert module["conditions"] == 1
+
+
 def test_a_module_reports_each_field_it_cannot_read() -> None:
     p25 = bytes([5, 1, 0, 0, 0])
     found = graph(
@@ -1742,7 +1758,7 @@ def test_a_module_reports_each_field_it_cannot_read() -> None:
     rows = [[module[field] for field in fields] for module in found["modules"]]
     no_map = "the module map of protocol 25 and above is not supported"
     no_protocol = "the device field 'protocol' is missing or not an integer"
-    no_user = "the device field 'macUser' is missing or not an integer"
+    no_user = "the device field 'macUser' is missing or not a non-negative integer"
     length = fires(1).length
     assert rows == [
         ["0xA1", "0xB1", "Module", 7, 25, False, no_map, 5, 1024, 0, 0, {}],
