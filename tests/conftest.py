@@ -12,6 +12,7 @@ The suite talks to the library through two sanctioned doors only:
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 from collections.abc import AsyncIterator
 from typing import Self, cast
@@ -23,8 +24,12 @@ from paho.mqtt.packettypes import PacketTypes
 from paho.mqtt.reasoncodes import ReasonCode
 
 from ampio_mqtt import AmpioAdminClient, AmpioClient
+from ampio_mqtt.logic import Catalogue
 from ampio_mqtt.logic._actions import Action
+from ampio_mqtt.logic._actions._decode import REGISTRY
 from ampio_mqtt.logic._actions._layout import Mask, Registry
+from ampio_mqtt.logic._legacy import module_members
+from ampio_mqtt.logic._triggers import trigger_members
 
 USER = "u"
 ADMIN_USER = "admin"
@@ -356,6 +361,15 @@ def info(**fields: object) -> str:
     pseudo-id; a standard-account test passes its own.
     """
     return json.dumps({"Results": {"mac": 1, "userId": -1, **fields}})
+
+
+def decodable(catalogue: Catalogue) -> Catalogue:
+    """``catalogue`` with every member the decoders check, at invented values."""
+    enums = {name: dict(members) for name, members in catalogue.enums.items()}
+    members = (*module_members(), *trigger_members(), *REGISTRY.catalogue_members())
+    for number, (enum, member) in enumerate(members, start=5000):
+        enums[enum].setdefault(member, number)
+    return dataclasses.replace(catalogue, enums=enums)
 
 
 def check_layout(action: Action, registry: Registry) -> None:

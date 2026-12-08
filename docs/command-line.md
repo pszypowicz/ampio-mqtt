@@ -21,10 +21,11 @@ A consumer that only runs the command line can pin a floor, for example
 ## Credentials
 
 A command that connects to the broker reads these settings. Its own table lists
-the flags it takes. `logic snapshot` connects as the administrator account, so
-it takes no account setting. `logic catalogue` does not connect to the broker.
-It reads only the host. `logic decode` and `logic check` read only files, so
-they take no setting. A flag wins over its environment variable.
+the flags it takes. `logic snapshot` and `logic analyze` connect as the
+administrator account, so they take no account setting. `logic catalogue` does
+not connect to the broker. It reads only the host. `logic decode` and
+`logic check` read only files, so they take no setting. A flag wins over its
+environment variable.
 
 | Setting  | Flag               | Environment                    |
 | -------- | ------------------ | ------------------------------ |
@@ -91,17 +92,21 @@ The `logic` commands read the logic that an installer builds in Ampio Designer.
 `logic catalogue` writes the function catalogue of the Designer web bundle.
 `logic snapshot` captures the logic from the M-SERV. `logic decode` decodes a
 snapshot into the logic graph. `logic check` checks a graph and writes its
-findings.
+findings. `logic analyze` does the capture, the decode and the check in one run.
 
-Each command writes JSON to standard output as UTF-8. To write the JSON to a
-file, give `--out`. Before the command reads an input file, downloads a bundle
-or connects to the broker, it creates a temporary file in the directory of that
-path. If the path is empty or names a directory, or the command cannot create
-the file, it stops with exit code `2`. If it cannot write the file or move it to
-the path, it also stops with exit code `2`. When the command completes, it moves
-the temporary file to the path. The new file has mode `0600`, so only its owner
-can read and write it. If the command fails or Ctrl-C stops it, the command
-removes the temporary file. The file at the path then does not change.
+`logic catalogue`, `logic snapshot`, `logic decode` and `logic check` write JSON
+to standard output as UTF-8. To write the JSON to a file, give `--out`. Before
+the command reads an input file, downloads a bundle or connects to the broker,
+it creates a temporary file in the directory of that path. If the path is empty
+or names a directory, or the command cannot create the file, it stops with exit
+code `2`. If it cannot write the file or move it to the path, it also stops with
+exit code `2`. When the command completes, it moves the temporary file to the
+path. The new file has mode `0600`, so only its owner can read and write it. If
+the command fails or Ctrl-C stops it, the command removes the temporary file.
+The file at the path then does not change.
+
+`logic analyze` does not write to standard output and does not take `--out`. It
+writes three files into the `--out-dir` directory.
 
 ## `ampio-mqtt logic catalogue`
 
@@ -235,13 +240,79 @@ ampio-mqtt logic check --graph graph.json
 ampio-mqtt logic check --graph graph.json --out findings.json
 ```
 
+## `ampio-mqtt logic analyze`
+
+`logic analyze` captures the Designer logic from the live M-SERV, decodes it and
+checks it in one run. It connects to the broker as the administrator account.
+The command does these steps in this order:
+
+1. It downloads the web bundle from the host and keeps a copy in the cache.
+2. It captures the snapshot.
+3. It finds the catalogue of the bundle in the cache. If the cache does not have
+   the catalogue, the command extracts it from the downloaded bundle. It then
+   keeps the catalogue in the cache.
+4. It decodes the snapshot into the logic graph and checks the graph.
+5. It writes `snapshot.json`, `graph.json` and `findings.json` into the
+   `--out-dir` directory.
+
+`snapshot.json` has the format of the `logic snapshot` output. `graph.json` and
+`findings.json` hold what `logic decode` and `logic check` write for that
+snapshot, with the same `--reveal`.
+
+Before the command downloads the bundle or connects to the broker, it prepares
+the directory. If the directory or its parents do not exist, the command creates
+them. It also creates a temporary file in the directory for each of the three
+files. If the `--out-dir` path is empty or names a file, the command stops with
+exit code `2`. If the command cannot create the directory or a temporary file,
+it also stops with exit code `2`.
+
+The command writes the three files only after steps 1 to 4 complete. It moves
+each temporary file to its path. Each new file has mode `0600`, so only its
+owner can read and write it. If one of steps 1 to 4 fails, or Ctrl-C stops the
+command before step 5, the command removes the temporary files. The files in the
+directory then do not change. If the command created the directory, the
+directory stays. If the command cannot write a file or move it to its path, it
+stops with exit code `2`. The files that it moved before then stay.
+
+If the command cannot write the cache, it prints a warning on standard error.
+The command then continues.
+
+If the download, the connection or a reply fails, the command stops with exit
+code `1`. If the initial discovery does not complete, it also stops with exit
+code `1`. If this release cannot extract the catalogue from the bundle, the
+command stops with exit code `3`. If the catalogue does not have a name that the
+decoder uses, it also stops with exit code `3`. If the command cannot use the
+cache entry, it stops with exit code `4`. A finding does not change the exit
+code.
+
+By default, the graph masks the values that can hold secrets or show when an
+installer edited the logic, as `logic decode` does. To write the masked values
+verbatim, give `--reveal`. The snapshot always holds the integration secrets
+verbatim, so keep the directory private.
+
+| Flag               | Default                                                                      | Meaning                                                            |
+| ------------------ | ---------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| `--host`           | `AMPIO_HOST`                                                                 | Broker host. The command also downloads the bundle from this host. |
+| `--port`           | `AMPIO_PORT`, else port `1883`                                               | Broker port.                                                       |
+| `--password-stdin` | off                                                                          | Read the password from standard input.                             |
+| `--out-dir`        | required                                                                     | Write the three files into this directory.                         |
+| `--reveal`         | off                                                                          | Write the masked values of the graph verbatim.                     |
+| `--cache-dir`      | `$XDG_CACHE_HOME/ampio-mqtt/catalogue`, else `~/.cache/ampio-mqtt/catalogue` | Directory of the catalogue cache.                                  |
+
+For example:
+
+```sh
+ampio-mqtt logic analyze --host 192.0.2.10 --out-dir analysis
+printf '%s\n' "$ADMIN_PASSWORD" | ampio-mqtt logic analyze --password-stdin --out-dir analysis
+```
+
 ## Exit codes
 
-| Code  | Meaning                                                                                                                                  |
-| ----- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `0`   | The command completed.                                                                                                                   |
-| `1`   | The broker or the M-SERV refused, dropped or did not answer a connection, a request or a download, or another error stopped the command. |
-| `2`   | A flag, a setting or a topic is missing or wrong, or an output file cannot be opened or written.                                         |
-| `3`   | The Designer bundle changed shape, so this release cannot read its catalogue. A later release can read it.                               |
-| `4`   | An input file cannot be used. It is unreadable, its format is unknown, or no catalogue matches it.                                       |
-| `130` | Ctrl-C or another interrupt stopped the command.                                                                                         |
+| Code  | Meaning                                                                                                                                                              |
+| ----- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0`   | The command completed.                                                                                                                                               |
+| `1`   | The broker or the M-SERV refused, dropped or did not answer a connection, a request or a download, or another error stopped the command.                             |
+| `2`   | A flag, a setting or a topic is missing or wrong, or an output file or directory cannot be created, opened or written.                                               |
+| `3`   | The Designer bundle changed shape. This release cannot read its catalogue, or the catalogue does not have a name that the decoder uses. A later release can read it. |
+| `4`   | An input file or a cache entry cannot be used. It is unreadable, its format is unknown, its content is not a valid snapshot or graph, or no catalogue matches it.    |
+| `130` | Ctrl-C or another interrupt stopped the command.                                                                                                                     |

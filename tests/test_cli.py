@@ -24,7 +24,7 @@ from typing import Any, NoReturn, cast
 
 import aiomqtt
 import pytest
-from conftest import FakeBroker, Message
+from conftest import FakeBroker, Message, decodable
 
 from ampio_mqtt import (
     AmpioAdminClient,
@@ -66,9 +66,6 @@ from ampio_mqtt.logic import (
     store_bundle,
     store_catalogue,
 )
-from ampio_mqtt.logic._actions._decode import REGISTRY
-from ampio_mqtt.logic._legacy import module_members
-from ampio_mqtt.logic._triggers import trigger_members
 
 _ENV = {
     "AMPIO_HOST": "env-host",
@@ -647,6 +644,7 @@ def test_logic_needs_a_subcommand() -> None:
         ("snapshot",),
         ("decode", "--snapshot", "s.json"),
         ("check", "--graph", "g.json"),
+        ("analyze", "--out-dir", "d"),
     ],
 )
 def test_every_logic_parser_shows_examples(path: tuple[str, ...]) -> None:
@@ -654,11 +652,14 @@ def test_every_logic_parser_shows_examples(path: tuple[str, ...]) -> None:
     assert "examples:" in parser.format_help()
 
 
-def test_logic_snapshot_takes_no_username() -> None:
-    parser = _snapshot_args().command_parser
+@pytest.mark.parametrize(
+    "argv", [("snapshot",), ("analyze", "--out-dir", "d")], ids=["snapshot", "analyze"]
+)
+def test_the_admin_commands_take_no_username(argv: tuple[str, ...]) -> None:
+    parser = _logic_args(*argv).command_parser
     assert "--username" not in {s for a in parser._actions for s in a.option_strings}
     with pytest.raises(SystemExit) as exc:
-        main(["logic", "snapshot", "--username", "x"])
+        main(["logic", *argv, "--username", "x"])
     assert exc.value.code == 2
 
 
@@ -989,10 +990,12 @@ class _FakeAdmin:
         complete: bool = True,
         connect_error: AmpioError | None = None,
         capture_error: AmpioError | None = None,
+        captured: LogicSnapshot = _CAPTURED,
     ) -> None:
         self.complete = complete
         self.connect_error = connect_error
         self.capture_error = capture_error
+        self.captured = captured
         self.calls: list[str] = []
         self.connections: list[Connection] = []
 
@@ -1010,7 +1013,7 @@ class _FakeAdmin:
         self.calls.append("capture_logic")
         if self.capture_error is not None:
             raise self.capture_error
-        return _CAPTURED
+        return self.captured
 
     async def disconnect(self) -> None:
         self.calls.append("disconnect")
@@ -1516,17 +1519,8 @@ def test_a_cache_entry_that_cannot_be_read_exits_4(
 # --- logic decode ----------------------------------------------------------
 
 
-def _decodable(catalogue: Catalogue) -> Catalogue:
-    """``catalogue`` with every member the decoders check, at invented values."""
-    enums = {name: dict(members) for name, members in catalogue.enums.items()}
-    members = (*module_members(), *trigger_members(), *REGISTRY.catalogue_members())
-    for number, (enum, member) in enumerate(members, start=5000):
-        enums[enum].setdefault(member, number)
-    return dataclasses.replace(catalogue, enums=enums)
-
-
 _LACKING = extract_catalogue(_MINI)  # lacks members the decoders check
-_DECODABLE = _decodable(_LACKING)
+_DECODABLE = decodable(_LACKING)
 _DESCRIPTION = {"created": 1765000000000, "description": "Hall"}
 _LOGIC = dataclasses.replace(
     _CAPTURED,
@@ -2027,3 +2021,463 @@ def test_logic_check_exits_4_for_a_graph_it_cannot_use(
         f"logic check: {message.format(path=str(path))}\n"
     )
     assert _unchanged(old_out)
+
+
+# --- logic analyze ---------------------------------------------------------
+
+_ANALYZE = "logic analyze"
+# The order in which the command writes its files.
+_WRITTEN = ("snapshot.json", "graph.json", "findings.json")
+_FILES = sorted(_WRITTEN)
+# The capture as the client returns it, before the command adds the bundle.
+_LIVE = dataclasses.replace(_LOGIC, bundle=None)
+
+
+def _analyze_args(*argv: str) -> argparse.Namespace:
+    return _logic_args("analyze", *argv)
+
+
+def _analyze(
+    out_dir: Path,
+    cache: Path,
+    *argv: str,
+    fake: _FakeAdmin | None = None,
+    fetch: Callable[[str], FetchedBundle] | None = None,
+) -> int:
+    """Run ``logic analyze`` into ``out_dir``, with ``cache`` as its cache."""
+    args = _analyze_args("--out-dir", str(out_dir), "--cache-dir", str(cache), *argv)
+    return _logic.run_analyze(
+        args,
+        _ADMIN_CONN,
+        {},
+        fetch=_fetching(_FETCHED, []) if fetch is None else fetch,
+        client_factory=(_FakeAdmin(captured=_LIVE) if fake is None else fake).factory,
+    )
+
+
+def _written(out_dir: Path) -> tuple[str, ...]:
+    return tuple((out_dir / name).read_text(encoding="utf-8") for name in _WRITTEN)
+
+
+def _expected(*, reveal: bool = False) -> tuple[str, ...]:
+    """What ``logic snapshot``, ``logic decode`` and ``logic check`` write for
+    the capture, one command after the other."""
+    snapshot = dump_snapshot(_LOGIC)
+    graph = _graph_text(load_snapshot(snapshot), reveal=reveal)
+    return snapshot, graph, _findings_text(graph, revealed=reveal)
+
+
+@pytest.fixture
+def old_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """An ``--out-dir`` that holds the three files of an earlier run."""
+    directory = tmp_path_factory.mktemp("analysis")
+    for name in _FILES:
+        (directory / name).write_text("old\n", encoding="utf-8")
+    return directory
+
+
+def _kept(directory: Path) -> bool:
+    """Whether ``directory`` holds only its old files, with their old text."""
+    return _names(directory) == _FILES and all(
+        (directory / name).read_text(encoding="utf-8") == "old\n" for name in _FILES
+    )
+
+
+def test_logic_analyze_defaults() -> None:
+    a = _analyze_args("--out-dir", "d")
+    assert (a.host, a.port, a.password_stdin, a.out_dir, a.reveal, a.cache_dir) == (
+        None,
+        None,
+        False,
+        "d",
+        False,
+        None,
+    )
+
+
+def test_logic_analyze_needs_out_dir(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(["logic", "analyze", "--host", "h"])
+    assert exc.value.code == 2
+    assert "--out-dir" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("reveal", [False, True], ids=["masked", "revealed"])
+def test_logic_analyze_writes_what_the_three_commands_write(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    reveal: bool,
+) -> None:
+    cache = tmp_path / "cache"
+    store_catalogue(cache, _DECODABLE)
+    monkeypatch.setattr(_logic, "extract_catalogue", _forbidden)
+    out_dir = tmp_path / "analysis"
+    fake = _FakeAdmin(captured=_LIVE)
+    argv = ("--reveal",) if reveal else ()
+    assert _analyze(out_dir, cache, *argv, fake=fake) == 0
+    assert capsys.readouterr() == ("", "")
+    assert fake.connections == [_ADMIN_CONN]
+    assert fake.calls == ["connect", "capture_logic", "disconnect"]
+    assert cached_bundle(cache, _MINI_SHA256) == _MINI
+    assert _written(out_dir) == _expected(reveal=reveal)
+    assert _names(out_dir) == _FILES
+    for name in _FILES:
+        assert stat.S_IMODE((out_dir / name).stat().st_mode) == 0o600
+    findings = json.loads((out_dir / "findings.json").read_text(encoding="utf-8"))
+    assert findings["graph"] == {"revealed": reveal}
+    # An error finding does not fail the run.
+    assert "error" in {finding["severity"] for finding in findings["findings"]}
+
+
+def test_logic_analyze_runs_its_steps_in_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache = tmp_path / "cache"
+    out_dir = tmp_path / "new" / "analysis"
+    log: list[str] = []
+
+    def note(step: str) -> None:
+        names = _names(out_dir)
+        temporary = [name for name in names if name.endswith(".tmp")]
+        log.append(f"{step}: {len(names) - len(temporary)} files")
+        assert sorted(name.split(".")[1] for name in temporary) == [
+            "findings",
+            "graph",
+            "snapshot",
+        ]
+
+    def fetch(host: str) -> FetchedBundle:
+        assert host == "h"
+        note("fetch")
+        return _FETCHED
+
+    class Capturing(_FakeAdmin):
+        async def capture_logic(self) -> LogicSnapshot:
+            note("capture")
+            assert cached_bundle(cache, _MINI_SHA256) == _MINI
+            return await super().capture_logic()
+
+    def extract(data: bytes) -> Catalogue:
+        note("extract")
+        assert data == _MINI
+        return _DECODABLE
+
+    def decoding(
+        snapshot: LogicSnapshot, catalogue: Catalogue, *, library: str, reveal: bool
+    ) -> object:
+        note("decode")
+        assert snapshot.bundle == _REF
+        return decode(snapshot, catalogue, library=library, reveal=reveal)
+
+    def checking(graph: Any) -> object:
+        note("check")
+        return check(graph)
+
+    monkeypatch.setattr(_logic, "extract_catalogue", extract)
+    monkeypatch.setattr(_logic, "decode", decoding)
+    monkeypatch.setattr(_logic, "check", checking)
+    fake = Capturing(captured=_LIVE)
+    assert _analyze(out_dir, cache, fake=fake, fetch=fetch) == 0
+    assert log == [
+        "fetch: 0 files",
+        "capture: 0 files",
+        "extract: 0 files",
+        "decode: 0 files",
+        "check: 0 files",
+    ]
+    assert cached_catalogue(cache, _MINI_SHA256) == _DECODABLE
+    assert _names(out_dir) == _FILES
+    assert _written(out_dir) == _expected()
+
+
+def test_logic_analyze_replaces_earlier_files_whole_with_owner_only_ones(
+    tmp_path: Path,
+) -> None:
+    cache = tmp_path / "cache"
+    store_catalogue(cache, _DECODABLE)
+    out_dir = tmp_path / "analysis"
+    out_dir.mkdir()
+    for name in _FILES:
+        (out_dir / name).write_text("old\n" * 100_000, encoding="utf-8")
+        (out_dir / name).chmod(0o644)
+    (out_dir / "notes.txt").write_text("kept\n", encoding="utf-8")
+    assert _analyze(out_dir, cache) == 0
+    assert _written(out_dir) == _expected()
+    for name in _FILES:
+        assert stat.S_IMODE((out_dir / name).stat().st_mode) == 0o600
+    assert _names(out_dir) == sorted([*_FILES, "notes.txt"])
+    assert (out_dir / "notes.txt").read_text(encoding="utf-8") == "kept\n"
+
+
+@pytest.mark.parametrize(
+    ("fetched", "fake", "calls", "message"),
+    [
+        (
+            BundleFetchError("cannot read http://h/: refused"),
+            lambda: _FakeAdmin(),
+            [],
+            "cannot read http://h/: refused",
+        ),
+        (
+            _FETCHED,
+            lambda: _FakeAdmin(connect_error=AmpioAuthError("the broker refused it")),
+            ["connect", "disconnect"],
+            "the broker refused it",
+        ),
+        (
+            _FETCHED,
+            lambda: _FakeAdmin(capture_error=AmpioTimeoutError("no reply came")),
+            ["connect", "capture_logic", "disconnect"],
+            "no reply came",
+        ),
+        (
+            _FETCHED,
+            lambda: _FakeAdmin(complete=False),
+            ["connect", "disconnect"],
+            "discovery did not complete, so the list of objects is incomplete",
+        ),
+    ],
+    ids=["download", "connection", "reply", "discovery"],
+)
+def test_logic_analyze_exits_1_and_writes_no_file(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    old_dir: Path,
+    fetched: FetchedBundle | BundleFetchError,
+    fake: Callable[[], _FakeAdmin],
+    calls: list[str],
+    message: str,
+) -> None:
+    monkeypatch.setattr(_logic, "select_catalogue", _forbidden)
+    admin = fake()
+    code = _analyze(old_dir, tmp_path, fake=admin, fetch=_fetching(fetched, []))
+    assert code == 1
+    assert capsys.readouterr().err == f"logic analyze: {message}\n"
+    assert admin.calls == calls
+    assert _kept(old_dir)
+
+
+def test_logic_analyze_exits_3_when_the_bundle_changed_shape(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], old_dir: Path
+) -> None:
+    changed = FetchedBundle(
+        asset="index-Changed.js", data=_CHANGED, sha256=_CHANGED_SHA256
+    )
+    fake = _FakeAdmin(captured=_LIVE)
+    code = _analyze(old_dir, tmp_path, fake=fake, fetch=_fetching(changed, []))
+    assert code == EXIT_CATALOGUE
+    err = capsys.readouterr().err
+    assert err.startswith("logic analyze: ")
+    assert err.count("\n") == 1
+    assert fake.calls == ["connect", "capture_logic", "disconnect"]
+    assert _names(tmp_path) == [f"{_CHANGED_SHA256}.js"]
+    assert _kept(old_dir)
+
+
+def test_logic_analyze_exits_3_for_a_catalogue_that_lacks_a_member(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], old_dir: Path
+) -> None:
+    assert _analyze(old_dir, tmp_path) == EXIT_CATALOGUE
+    err = capsys.readouterr().err
+    assert err.startswith("logic analyze: the catalogue lacks the members ")
+    assert err.count("\n") == 1
+    assert cached_catalogue(tmp_path, _MINI_SHA256) == _LACKING
+    assert _kept(old_dir)
+
+
+def test_logic_analyze_exits_4_for_a_cache_entry_it_cannot_read(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], old_dir: Path
+) -> None:
+    (tmp_path / f"{_MINI_SHA256}.json").mkdir()
+    assert _analyze(old_dir, tmp_path) == EXIT_INPUT
+    err = capsys.readouterr().err
+    assert err.startswith(
+        f"logic analyze: cannot use the cache entry for this bundle in {tmp_path}: "
+    )
+    assert err.count("\n") == 1
+    assert _kept(old_dir)
+
+
+def test_logic_analyze_extracts_the_bundle_it_holds_when_the_cache_refuses_it(
+    read_only_cache: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    extracted: list[bytes] = []
+
+    def extract(data: bytes) -> Catalogue:
+        extracted.append(data)
+        return _DECODABLE
+
+    monkeypatch.setattr(_logic, "cached_bundle", _forbidden)
+    monkeypatch.setattr(_logic, "extract_catalogue", extract)
+    out_dir = tmp_path / "analysis"
+    assert _analyze(out_dir, read_only_cache) == 0
+    assert extracted == [_MINI]
+    assert _written(out_dir) == _expected()
+    warnings = capsys.readouterr().err.splitlines()
+    assert [line.split(": ", 2)[:2] for line in warnings] == [
+        ["logic analyze", "cannot cache the bundle"],
+        ["logic analyze", "cannot cache the catalogue"],
+    ]
+    assert _names(read_only_cache) == []
+
+
+def _a_file(tmp: Path) -> tuple[str, str]:
+    path = tmp / "analysis"
+    path.write_text("old\n", encoding="utf-8")
+    return str(path), f"cannot create --out-dir {str(path)!r}: File exists"
+
+
+def _under_a_file(tmp: Path) -> tuple[str, str]:
+    (tmp / "file").write_text("old\n", encoding="utf-8")
+    path = str(tmp / "file" / "analysis")
+    return path, f"cannot create --out-dir {path!r}: Not a directory"
+
+
+def _read_only(tmp: Path) -> tuple[str, str]:
+    path = tmp / "analysis"
+    path.mkdir(mode=0o500)
+    return str(path), (
+        f"cannot open snapshot.json in --out-dir {str(path)!r}: Permission denied"
+    )
+
+
+def _empty(_tmp: Path) -> tuple[str, str]:
+    return "", "--out-dir must name a directory, got ''"
+
+
+def _tree(root: Path) -> dict[str, str | None]:
+    """Every path under ``root`` by its relative name, with the text of a file."""
+    return {
+        str(path.relative_to(root)): (
+            path.read_text(encoding="utf-8") if path.is_file() else None
+        )
+        for path in root.rglob("*")
+    }
+
+
+@pytest.mark.parametrize(
+    "setup",
+    [_a_file, _under_a_file, _read_only, _empty],
+    ids=["a-file", "under-a-file", "read-only", "empty"],
+)
+def test_logic_analyze_refuses_an_unusable_out_dir_before_any_work(
+    tmp_path: Path, setup: Callable[[Path], tuple[str, str]]
+) -> None:
+    work = tmp_path / "work"
+    work.mkdir()
+    out_dir, message = setup(work)
+    before = _tree(work)
+    args = _analyze_args("--out-dir", out_dir, "--cache-dir", str(tmp_path / "cache"))
+    try:
+        with pytest.raises(UsageError) as exc:
+            _logic.run_analyze(
+                args, _ADMIN_CONN, {}, fetch=_forbidden, client_factory=_forbidden
+            )
+        after = _tree(work)
+    finally:
+        for path in work.rglob("*"):
+            if path.is_dir():
+                path.chmod(0o700)
+    assert str(exc.value) == message
+    assert after == before
+    assert not (tmp_path / "cache").exists()
+
+
+def test_logic_analyze_exits_2_for_an_out_dir_that_is_a_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        _logic,
+        "run_analyze",
+        functools.partial(
+            _logic.run_analyze, fetch=_forbidden, client_factory=_forbidden
+        ),
+    )
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
+    out_dir = tmp_path / "analysis"
+    out_dir.write_text("old\n", encoding="utf-8")
+    with pytest.raises(SystemExit) as exc:
+        main(["logic", "analyze", "--host", "h", "--out-dir", str(out_dir)])
+    assert exc.value.code == 2
+    err = capsys.readouterr().err.splitlines()
+    assert err[-1] == (
+        f"ampio-mqtt logic analyze: error: cannot create --out-dir "
+        f"{str(out_dir)!r}: File exists"
+    )
+    assert [line for line in err if "error:" in line] == err[-1:]
+    assert _names(tmp_path) == ["analysis"]
+    assert out_dir.read_text(encoding="utf-8") == "old\n"
+
+
+def test_logic_analyze_exits_2_when_it_cannot_replace_a_file(
+    tmp_path: Path, old_dir: Path
+) -> None:
+    store_catalogue(tmp_path, _DECODABLE)
+    (old_dir / "graph.json").unlink()
+    (old_dir / "graph.json").mkdir()
+    with pytest.raises(UsageError) as exc:
+        _analyze(old_dir, tmp_path)
+    assert str(exc.value).startswith(
+        f"cannot write graph.json in --out-dir {str(old_dir)!r}: "
+    )
+    assert _names(old_dir) == _FILES
+    assert (old_dir / "graph.json").is_dir()
+    # The files move in order, so the snapshot moved and the findings did not.
+    assert (old_dir / "snapshot.json").read_text(encoding="utf-8") == _expected()[0]
+    assert (old_dir / "findings.json").read_text(encoding="utf-8") == "old\n"
+
+
+def test_logic_analyze_main_resolves_the_connection_without_an_account(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[tuple[Connection, Mapping[str, str]]] = []
+
+    def run(
+        _args: argparse.Namespace, conn: Connection, environ: Mapping[str, str]
+    ) -> int:
+        seen.append((conn, environ))
+        return 0
+
+    monkeypatch.setattr(_logic, "run_analyze", run)
+    for name, value in _ENV.items():
+        monkeypatch.setenv(name, value)
+    assert main(["logic", "analyze", "--host", "flag-host", "--out-dir", "d"]) == 0
+    assert seen == [(Connection("flag-host", 1884, None, "env-pass"), os.environ)]
+
+
+def test_an_interrupted_analyze_download_exits_130_and_writes_no_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, old_dir: Path
+) -> None:
+    def interrupted(_host: str) -> FetchedBundle:
+        signal.raise_signal(signal.SIGINT)
+        pytest.fail("the interrupt did not stop the download")
+
+    fake = _FakeAdmin()
+    monkeypatch.setattr(
+        _logic,
+        "run_analyze",
+        functools.partial(
+            _logic.run_analyze, fetch=interrupted, client_factory=fake.factory
+        ),
+    )
+    for name in _ENV:
+        monkeypatch.delenv(name, raising=False)
+    argv = ["--host", "h", "--out-dir", str(old_dir), "--cache-dir", str(tmp_path)]
+    assert main(["logic", "analyze", *argv]) == 130
+    assert fake.connections == []
+    assert _kept(old_dir)
+
+
+def test_a_cache_miss_extracts_the_bundle_in_hand(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_logic, "cached_bundle", _forbidden)
+    selected = _logic.select_catalogue(_ANALYZE, _REF, None, tmp_path, data=_MINI)
+    assert selected == _LACKING
+    assert cached_catalogue(tmp_path, _MINI_SHA256) == _LACKING
+    assert capsys.readouterr().err == ""

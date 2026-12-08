@@ -3,8 +3,10 @@
 ``logic catalogue`` writes the function catalogue of a Designer web bundle,
 and ``logic snapshot`` captures the Designer logic from the live M-SERV.
 ``logic decode`` decodes a snapshot into the logic graph, and ``logic check``
-writes the findings of a graph. Each command writes JSON to stdout as UTF-8,
-or replaces the ``--out`` file whole when it completes.
+writes the findings of a graph. Each of these four writes JSON to stdout as
+UTF-8, or replaces the ``--out`` file whole when it completes.
+``logic analyze`` captures, decodes and checks in one run, and replaces its
+three files in ``--out-dir`` whole when the check completes.
 """
 
 from __future__ import annotations
@@ -62,6 +64,9 @@ _CATALOGUE = "logic catalogue"
 _SNAPSHOT = "logic snapshot"
 _DECODE = "logic decode"
 _CHECK = "logic check"
+_ANALYZE = "logic analyze"
+# The files `logic analyze` writes into --out-dir, in the order it writes them.
+_ANALYZE_FILES = ("snapshot.json", "graph.json", "findings.json")
 
 _LOGIC_EXAMPLES = """\
 examples:
@@ -69,6 +74,7 @@ examples:
   ampio-mqtt logic snapshot --host 192.0.2.10 --out snapshot.json
   ampio-mqtt logic decode --snapshot snapshot.json --out graph.json
   ampio-mqtt logic check --graph graph.json --out findings.json
+  ampio-mqtt logic analyze --host 192.0.2.10 --out-dir analysis
 """
 
 _CATALOGUE_EXAMPLES = """\
@@ -99,6 +105,14 @@ examples:
   ampio-mqtt logic check --graph graph.json --out findings.json
 """
 
+_ANALYZE_EXAMPLES = """\
+examples:
+  ampio-mqtt logic analyze --host 192.0.2.10 --out-dir analysis
+  printf '%s\\n' "$ADMIN_PASSWORD" | \\
+      ampio-mqtt logic analyze --password-stdin --out-dir analysis
+  ampio-mqtt logic analyze --host 192.0.2.10 --out-dir analysis --reveal
+"""
+
 
 def add_parser(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     """Attach the logic group and its commands."""
@@ -117,6 +131,7 @@ def add_parser(commands: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     _add_snapshot(logic)
     _add_decode(logic)
     _add_check(logic)
+    _add_analyze(logic)
 
 
 def _add_catalogue(
@@ -245,6 +260,39 @@ def _add_check(
     parser.set_defaults(handler=check_main, command_parser=parser)
 
 
+def _add_analyze(
+    commands: argparse._SubParsersAction[argparse.ArgumentParser],
+) -> None:
+    parser = commands.add_parser(
+        "analyze",
+        help="Capture, decode and check the Designer logic in one run",
+        description="Capture the Designer logic from the live M-SERV as the "
+        "administrator account,\ndecode it and check it. Write snapshot.json, "
+        "graph.json and findings.json into\none directory. The graph masks "
+        "secrets and edit times unless --reveal is given.\nThe snapshot holds "
+        "integration secrets verbatim.",
+        epilog=_ANALYZE_EXAMPLES,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        allow_abbrev=False,
+    )
+    add_connection_arguments(parser, username=False)
+    parser.add_argument(
+        "--out-dir",
+        metavar="DIR",
+        required=True,
+        help="Write the three files, readable by their owner only, into this "
+        "directory, and create it when it does not exist",
+    )
+    parser.add_argument(
+        "--reveal",
+        action="store_true",
+        help="Write the masked values of the graph verbatim, integration "
+        "secrets included",
+    )
+    _add_cache_dir(parser)
+    parser.set_defaults(handler=analyze_main, command_parser=parser)
+
+
 def _add_cache_dir(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--cache-dir",
@@ -273,6 +321,12 @@ def decode_main(args: argparse.Namespace) -> int:
 def check_main(args: argparse.Namespace) -> int:
     """Run ``logic check``."""
     return run_check(args)
+
+
+def analyze_main(args: argparse.Namespace) -> int:
+    """Resolve the connection and run ``logic analyze``."""
+    conn = connection(args, sys.stdin, os.environ, username=False)
+    return run_analyze(args, conn, os.environ)
 
 
 def _warn(command: str, message: str) -> None:
@@ -328,25 +382,59 @@ def _to_stdout(text: str) -> None:
 def _output(path: str | None) -> Iterator[Callable[[str], None]]:
     """A writer for the command's text: stdout, or ``path`` replaced whole.
 
-    For a path, an owner-only temporary file is created next to it on entry,
-    so a path that cannot be written fails before any other work. An empty
-    path, or one that names a directory, fails on entry too. The writer fills
-    the file as UTF-8 and moves it over ``path``. When the writer does not
-    complete, the temporary file is removed and ``path`` stays as it was.
-    Each failure to open or write the file raises :class:`UsageError`.
+    For a path, :func:`_replacing` gives the writer. An empty path, or one that
+    names a directory, raises :class:`UsageError` on entry.
     """
     if path is None:
         yield _to_stdout
         return
-    target = Path(path)
-    if not path or target.is_dir():
+    if not path or Path(path).is_dir():
         raise UsageError(f"--out must name a file, got {path!r}")
+    with _replacing(Path(path), f"--out {path!r}") as write:
+        yield write
+
+
+@contextlib.contextmanager
+def _out_dir(path: str) -> Iterator[tuple[Callable[[str], None], ...]]:
+    """One writer per ``logic analyze`` file, in the directory ``path``.
+
+    The directory and its parents are created on entry, and so are the
+    temporary files of :func:`_replacing`. An empty path, and a directory
+    that cannot be created, raise :class:`UsageError` on entry.
+    """
+    if not path:
+        raise UsageError(f"--out-dir must name a directory, got {path!r}")
+    directory = Path(path)
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+    except OSError as err:
+        raise UsageError(f"cannot create --out-dir {path!r}: {err.strerror}") from None
+    with contextlib.ExitStack() as stack:
+        yield tuple(
+            stack.enter_context(
+                _replacing(directory / name, f"{name} in --out-dir {path!r}")
+            )
+            for name in _ANALYZE_FILES
+        )
+
+
+@contextlib.contextmanager
+def _replacing(target: Path, label: str) -> Iterator[Callable[[str], None]]:
+    """A writer that replaces ``target`` whole with an owner-only file.
+
+    The temporary file is created next to ``target`` on entry, so a target
+    that cannot be written fails before any other work. The writer fills the
+    file as UTF-8 and moves it over ``target``. When the writer does not
+    complete, the temporary file is removed and ``target`` stays as it was.
+    Each failure to open or write the file raises :class:`UsageError`, which
+    names ``label``.
+    """
     try:
         fd, temp = tempfile.mkstemp(
             dir=target.parent, prefix=f".{target.name}.", suffix=".tmp"
         )
     except OSError as err:
-        raise UsageError(f"cannot open --out {path!r}: {err.strerror}") from None
+        raise UsageError(f"cannot open {label}: {err.strerror}") from None
     replaced = False
     with os.fdopen(fd, "w", encoding="utf-8") as handle:
 
@@ -357,9 +445,7 @@ def _output(path: str | None) -> Iterator[Callable[[str], None]]:
                 handle.close()
                 os.replace(temp, target)
             except OSError as err:
-                raise UsageError(
-                    f"cannot write --out {path!r}: {err.strerror}"
-                ) from None
+                raise UsageError(f"cannot write {label}: {err.strerror}") from None
             replaced = True
 
         try:
@@ -428,12 +514,15 @@ def select_catalogue(
     bundle: BundleRef | None,
     catalogue_file: str | None,
     cache_dir: Path,
+    *,
+    data: bytes | None = None,
 ) -> Catalogue | int:
     """The catalogue for a snapshot's ``bundle``, or the exit code of a failure.
 
     The ``--catalogue`` file wins. Its bundle sha256 must match ``bundle`` when
     the snapshot names one. Otherwise the cached catalogue for the bundle is
-    used, or the cached bundle is extracted and its catalogue cached. A failure
+    used, or the bundle is extracted and its catalogue cached. The bundle is
+    ``data`` when the caller holds its bytes, else the cached bundle. A failure
     prints its one stderr line.
     """
     if catalogue_file is not None:
@@ -446,7 +535,8 @@ def select_catalogue(
         found = cached_catalogue(cache_dir, bundle.sha256)
         if found is not None:
             return found
-        data = cached_bundle(cache_dir, bundle.sha256)
+        if data is None:
+            data = cached_bundle(cache_dir, bundle.sha256)
     except CatalogueError as err:
         return _failed(
             command,
@@ -563,6 +653,39 @@ async def _capture(
         await client.disconnect()
 
 
+def _captured(
+    command: str,
+    conn: Connection,
+    cache_dir: Path,
+    fetch: Callable[[str], FetchedBundle],
+    client_factory: Callable[[Connection], AmpioAdminClient],
+) -> tuple[LogicSnapshot, bytes] | int:
+    """The snapshot with its bundle reference, and the bundle bytes, or the
+    exit code of a failure.
+
+    The download runs in the calling thread outside the event loop, so a
+    Ctrl-C stops it at once. The downloaded bundle is cached before the
+    capture. A failure prints its one stderr line.
+    """
+    try:
+        fetched = fetch(conn.host)
+    except BundleFetchError as err:
+        return _failed(command, str(err), EXIT_CONNECTION)
+    _cache_bundle(command, cache_dir, fetched.data)
+    try:
+        snapshot = asyncio.run(_capture(conn, client_factory))
+    except AmpioError as err:
+        return _failed(command, str(err), EXIT_CONNECTION)
+    if snapshot is None:
+        return _failed(
+            command,
+            "discovery did not complete, so the list of objects is incomplete",
+            EXIT_CONNECTION,
+        )
+    bundle = BundleRef(asset=fetched.asset, sha256=fetched.sha256)
+    return dataclasses.replace(snapshot, bundle=bundle), fetched.data
+
+
 def run_snapshot(
     args: argparse.Namespace,
     conn: Connection,
@@ -571,29 +694,53 @@ def run_snapshot(
     fetch: Callable[[str], FetchedBundle] = fetch_bundle,
     client_factory: Callable[[Connection], AmpioAdminClient] = _admin_client,
 ) -> int:
-    """Capture one snapshot. ``fetch`` and ``client_factory`` are the test seams.
-
-    The download runs in the calling thread outside the event loop, so a
-    Ctrl-C stops it at once. The downloaded bundle is cached before the
-    capture.
-    """
+    """Capture one snapshot. ``fetch`` and ``client_factory`` are the test seams."""
     cache_dir = _cache_dir(args, environ)
     with _output(args.out) as write:
+        captured = _captured(_SNAPSHOT, conn, cache_dir, fetch, client_factory)
+        if isinstance(captured, int):
+            return captured
+        snapshot, _ = captured
+        write(dump_snapshot(snapshot))
+    return EXIT_OK
+
+
+def run_analyze(
+    args: argparse.Namespace,
+    conn: Connection,
+    environ: Mapping[str, str],
+    *,
+    fetch: Callable[[str], FetchedBundle] = fetch_bundle,
+    client_factory: Callable[[Connection], AmpioAdminClient] = _admin_client,
+) -> int:
+    """Capture, decode and check one snapshot, and write the snapshot, the
+    graph and the findings into ``--out-dir``. ``fetch`` and ``client_factory``
+    are the test seams.
+
+    The files are written only after the capture, the decode and the check
+    complete. A finding does not change the exit code.
+    """
+    cache_dir = _cache_dir(args, environ)
+    with _out_dir(args.out_dir) as writers:
+        captured = _captured(_ANALYZE, conn, cache_dir, fetch, client_factory)
+        if isinstance(captured, int):
+            return captured
+        snapshot, data = captured
+        catalogue = select_catalogue(
+            _ANALYZE, snapshot.bundle, None, cache_dir, data=data
+        )
+        if isinstance(catalogue, int):
+            return catalogue
         try:
-            fetched = fetch(conn.host)
-        except BundleFetchError as err:
-            return _failed(_SNAPSHOT, str(err), EXIT_CONNECTION)
-        _cache_bundle(_SNAPSHOT, cache_dir, fetched.data)
-        try:
-            snapshot = asyncio.run(_capture(conn, client_factory))
-        except AmpioError as err:
-            return _failed(_SNAPSHOT, str(err), EXIT_CONNECTION)
-        if snapshot is None:
-            return _failed(
-                _SNAPSHOT,
-                "discovery did not complete, so the list of objects is incomplete",
-                EXIT_CONNECTION,
-            )
-        bundle = BundleRef(asset=fetched.asset, sha256=fetched.sha256)
-        write(dump_snapshot(dataclasses.replace(snapshot, bundle=bundle)))
+            graph = decode(snapshot, catalogue, library=__version__, reveal=args.reveal)
+        except CatalogueError as err:
+            return _failed(_ANALYZE, str(err), EXIT_CATALOGUE)
+        findings = check(graph)
+        texts = (
+            dump_snapshot(snapshot),
+            dump_graph(graph),
+            dump_findings(findings, library=__version__, revealed=args.reveal),
+        )
+        for write, text in zip(writers, texts, strict=True):
+            write(text)
     return EXIT_OK

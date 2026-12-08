@@ -192,6 +192,18 @@ _GOLDEN: dict[tuple[tuple[str, ...], tuple[str, ...]], Shape] = {
     (("logic", "decode"), ("--cache-dir",)): (_STORE, None, None, None, False),
     (("logic", "check"), ("--graph",)): (_STORE, None, None, None, True),
     (("logic", "check"), ("--out",)): (_STORE, None, None, None, False),
+    (("logic", "analyze"), ("--host",)): (_STORE, None, None, None, False),
+    (("logic", "analyze"), ("--port",)): (_STORE, "int", None, None, False),
+    (("logic", "analyze"), ("--password-stdin",)): (
+        "_StoreTrueAction",
+        None,
+        0,
+        None,
+        False,
+    ),
+    (("logic", "analyze"), ("--out-dir",)): (_STORE, None, None, None, True),
+    (("logic", "analyze"), ("--reveal",)): ("_StoreTrueAction", None, 0, None, False),
+    (("logic", "analyze"), ("--cache-dir",)): (_STORE, None, None, None, False),
 }
 
 
