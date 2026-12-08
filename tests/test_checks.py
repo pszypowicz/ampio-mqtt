@@ -1376,6 +1376,7 @@ _SNAPSHOT = os.environ.get("AMPIO_TEST_SNAPSHOT")
 _BUNDLE = os.environ.get("AMPIO_TEST_BUNDLE")
 
 _OUTPUT_IDS = re.compile(r"[0-9]+(?:,[0-9]+)*")
+_OBJECT_ID = re.compile(r"[0-9]+")
 _SONOS_PLAY = {
     "sonos_partymode",
     "sonos_stop",
@@ -1388,7 +1389,7 @@ _SONOS_PLAY = {
     "sonos_prevRadio_no_stop",
     "sonos_nextRadio_no_stop",
 }
-_KEPT_RADIO = {
+_RADIO_ONLY = {
     "ipradio_prev",
     "ipradio_pause",
     "ipradio_mute",
@@ -1398,7 +1399,7 @@ _KEPT_RADIO = {
 }
 _TEDEE = {"tedee_lock", "tedee_unlock", "tedee_pull"}
 # A field's rule is "kept", "text" (masked_text), "hidden" (the bare mask),
-# "url" or "outputs".
+# "url", "outputs" or "object_id".
 _RULES: dict[str, dict[str, str]] = {
     "url_execute": {"url": "url"},
     "bash_function": {"command": "text"},
@@ -1416,11 +1417,11 @@ _RULES: dict[str, dict[str, str]] = {
         for kind in ("sonos_setVolume", "sonos_volumeUp", "sonos_volumeDown")
     },
     "sonos_playFavorite": {"speaker_ip": "text", "favorite": "text"},
-    **{kind: {"radio": "kept"} for kind in _KEPT_RADIO},
-    "ipradio_preset": {"radio": "kept", "preset": "kept"},
-    "ipradio_volumeUp": {"radio": "kept", "step": "kept"},
-    "ipradio_volumeDown": {"radio": "kept", "step": "kept"},
-    "ipradio_volume": {"radio": "kept", "volume": "kept"},
+    **{kind: {"radio": "object_id"} for kind in _RADIO_ONLY},
+    "ipradio_preset": {"radio": "object_id", "preset": "kept"},
+    "ipradio_volumeUp": {"radio": "object_id", "step": "kept"},
+    "ipradio_volumeDown": {"radio": "object_id", "step": "kept"},
+    "ipradio_volume": {"radio": "object_id", "volume": "kept"},
     "tts": {"outputs": "outputs", "volume": "kept", "text": "text"},
     **{
         kind: {"payload": "text", "legacy": "text"}
@@ -1441,6 +1442,8 @@ def _expected_mask(rule: str, revealed: object) -> object:
         return masked_url(revealed)
     if rule == "outputs" and _OUTPUT_IDS.fullmatch(revealed):
         return revealed
+    if rule == "object_id" and _OBJECT_ID.fullmatch(revealed):
+        return revealed
     return masked_text(revealed)
 
 
@@ -1457,9 +1460,9 @@ def _masking_violations(masked: LogicGraph, revealed: LogicGraph) -> int:
     """The integration fields that do not read as their rule gives, counted.
 
     A revealed value that is already equal to its masked form (a bare URL
-    with no path, a kept output list) is a legitimate equality, so a url or
-    outputs field is compared with the rule's form and not required to
-    differ. A text or hidden field always differs, even when empty, because
+    with no path, a kept output list or object id) is a legitimate equality,
+    so a url, outputs or object_id field is compared with the rule's form and
+    not required to differ. A text or hidden field always differs, even when empty, because
     its masked form carries a mask.
     """
     shown = {row["id"]: row for row in revealed.document["integrations"]}

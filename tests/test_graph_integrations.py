@@ -302,6 +302,31 @@ def test_tts_outputs_are_kept_only_as_a_list_of_ids(outputs: str, masked: str) -
     assert fields_of(found, reveal=True)["outputs"] == outputs
 
 
+@pytest.mark.parametrize(
+    ("radio", "masked"),
+    [
+        ("73", "73"),
+        ("0073", "0073"),
+        ("", "*** (0 chars)"),
+        ("73,74", "*** (5 chars)"),
+        ("-73", "*** (3 chars)"),
+        (" 73", "*** (3 chars)"),
+        ("73\n", "*** (3 chars)"),
+        ("Kitchen", "*** (7 chars)"),
+        ("\u0661\u0662", "*** (2 chars)"),
+    ],
+)
+@pytest.mark.parametrize(
+    "kind", ["ipradio_next", "ipradio_preset", "ipradio_volumeUp", "ipradio_volume"]
+)
+def test_a_radio_is_kept_only_as_an_object_id(
+    kind: str, radio: str, masked: str
+) -> None:
+    found = row(kind, radio, 3, "spare")
+    assert fields_of(found)["radio"] == masked
+    assert fields_of(found, reveal=True)["radio"] == radio
+
+
 # --- the URL rule -------------------------------------------------------------
 
 
@@ -374,6 +399,45 @@ def test_a_url_keeps_its_scheme_host_and_port(url: str, masked: str) -> None:
 )
 def test_a_url_the_rule_cannot_read_is_masked_whole(url: str, masked: str) -> None:
     assert masked_url(url) == masked
+    same_form(fields_of(row("url_execute", url)), {"url": masked})
+    same_form(fields_of(row("url_execute", url), reveal=True), {"url": url})
+
+
+@pytest.mark.parametrize(
+    ("url", "character"),
+    [
+        ("http://h\tunter2.example/x", "\t"),
+        ("http://cam.example.com\r\nsecret.example/x", "\r\n"),
+        ("http://pw\nsecret.example/x", "\n"),
+        ("http://cam.example.com/ secret", " "),
+        ("http://cam.example.com/\x00secret", "\x00"),
+        ("http://cam.example.com/x?\x7fsecret", "\x7f"),
+        ("http://cam.example.com/\u00a0secret", "\u00a0"),
+        ("ht\ttp://secret.example/x", "\t"),
+        ("http://cam\x1bsecret.example/x", "\x1b"),
+        ("http://cam.example.com:80\n80/secret", "\n"),
+        ("http://cam.example.com/a\rsecret", "\r"),
+    ],
+    ids=[
+        "tab",
+        "crlf",
+        "lf",
+        "space",
+        "nul",
+        "del",
+        "no-break-space",
+        "in-the-scheme",
+        "in-the-host",
+        "in-the-port",
+        "in-the-path",
+    ],
+)
+def test_a_url_with_whitespace_or_a_control_character_is_masked_whole(
+    url: str, character: str
+) -> None:
+    masked = masked_url(url)
+    assert masked == f"*** ({len(url)} chars)"
+    assert url.partition(character)[2] not in masked
     same_form(fields_of(row("url_execute", url)), {"url": masked})
     same_form(fields_of(row("url_execute", url), reveal=True), {"url": url})
 

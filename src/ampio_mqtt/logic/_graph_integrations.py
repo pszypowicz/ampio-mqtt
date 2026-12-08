@@ -31,6 +31,7 @@ _MODES = {0: "name_contains", 1: "ident", 2: "exact_name"}
 REPEATED_ID = "the id repeats an earlier row"
 _DNS_NAME = re.compile(r"[A-Za-z0-9.-]+")
 _OUTPUT_IDS = re.compile(r"[0-9]+(?:,[0-9]+)*")
+_OBJECT_ID = re.compile(r"[0-9]+")
 
 
 def _integer(value: object) -> bool:
@@ -62,9 +63,10 @@ def masked_url(text: str) -> str:
     its port, and ``/***`` when anything follows the authority.
 
     Text the parser refuses reads as masked text. So does text that lacks a
-    scheme or a host, holds a ``%`` in its authority, an ``@`` past it or a
-    backslash anywhere, or names a host that is neither a DNS name nor a
-    bracketed IPv6 literal.
+    scheme or a host, holds a ``%`` in its authority or an ``@`` past it,
+    holds a backslash, whitespace or a character that is not printable
+    anywhere, or names a host that is neither a DNS name nor a bracketed IPv6
+    literal.
     """
     try:
         parts = urlsplit(text)
@@ -75,15 +77,19 @@ def masked_url(text: str) -> str:
     netloc = parts.netloc
     hostinfo = netloc.rpartition("@")[2]
     # Another parser can end the authority at a backslash, or at an `@` past
-    # it, and then read part of a password as the host. The parser also
+    # it, and then read part of a password as the host. This parser deletes a
+    # tab, a CR and an LF, which joins the text after one to the host. It also
     # lowercases the host, which can turn a character outside ASCII into a
-    # letter of a DNS name.
+    # letter of a DNS name. Every whitespace character but the space is not
+    # printable.
     if (
         not parts.scheme
         or host is None
         or "%" in netloc
         or "@" in parts.path + parts.query + parts.fragment
         or "\\" in text
+        or " " in text
+        or not text.isprintable()
         or not hostinfo.isascii()
     ):
         return masked_text(text)
@@ -127,6 +133,11 @@ def _outputs(value: str, reveal: bool) -> str:
     return value if reveal or _OUTPUT_IDS.fullmatch(value) else masked_text(value)
 
 
+def _object_id(value: str, reveal: bool) -> str:
+    """An object id is kept, and other text is masked."""
+    return value if reveal or _OBJECT_ID.fullmatch(value) else masked_text(value)
+
+
 def _mode(value: Any, reveal: bool) -> object:
     """A scene selection mode's name, or its number when it has none."""
     return _MODES.get(value, value)
@@ -137,7 +148,7 @@ def _mode(value: Any, reveal: bool) -> object:
 type _Field = tuple[str, str, Callable[[Any, bool], object]]
 
 _SPEAKER: _Field = ("speaker_ip", "ipAddr", _text)
-_RADIO: _Field = ("radio", "ipAddr", _kept)
+_RADIO: _Field = ("radio", "ipAddr", _object_id)
 _FAMILIES: tuple[tuple[tuple[str, ...], tuple[_Field, ...]], ...] = (
     (("url_execute",), (("url", "ipAddr", _url),)),
     (("bash_function",), (("command", "ipAddr", _text),)),
