@@ -10,7 +10,7 @@ from typing import Any, TypeGuard
 from ..errors import AmpioError
 
 CATALOGUE_SCHEMA = "ampio-logic-catalogue/1"
-EXTRACTOR = 2  # bump whenever extraction changes, so cached catalogues re-extract
+EXTRACTOR = 3  # bump whenever extraction changes, so cached catalogues re-extract
 
 # The sub-function enums that the module map and the trigger resolvers name.
 SUB_FUNCTION_ENUM_NAMES = (
@@ -168,6 +168,8 @@ class Catalogue:
     action_ids: Mapping[int, ActionId]
     action_fallback: Mapping[int, ActionFallback]
     functions: Mapping[str, FunctionEntry]
+    # Each action type's function labels by function id, in switch order.
+    function_labels: Mapping[str, Mapping[int, str]]
     # Enums by name for code that names members, in the order of
     # `ENUM_NAMES`. Each maps a member name to its value.
     enums: Mapping[str, Mapping[str, int]]
@@ -244,6 +246,7 @@ def load_document(document: Mapping[str, Any]) -> Catalogue:
             document, "action_fallback", "", _by_int(_action_fallback)
         ),
         functions=_field(document, "functions", "", _by_str(_function)),
+        function_labels=_field(document, "function_labels", "", _by_str(_by_int(_STR))),
         enums=_field(document, "enums", "", _enums),
     )
 

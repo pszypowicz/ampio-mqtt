@@ -89,6 +89,7 @@ def make_catalogue(
         action_ids=action_ids or {},
         action_fallback={},
         functions={},
+        function_labels={},
         enums={
             "special_function": special_function,
             "action_id": action_id or {},

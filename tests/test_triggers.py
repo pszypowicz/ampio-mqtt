@@ -207,6 +207,7 @@ def make_catalogue(
         action_ids={},
         action_fallback={},
         functions={},
+        function_labels={},
         enums={
             "special_function": {
                 **UNIT_FUNCTIONS,

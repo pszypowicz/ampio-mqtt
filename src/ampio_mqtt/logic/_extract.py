@@ -68,6 +68,14 @@ _ACTION_IDS = _Section(
     "the action-id map", r"(?<!\d)\d+:\{action:\{\d+:\{sfId:", regex=True
 )
 _FUNCTIONS = _Section("the function table", '"0_version":{uuid:"0_version"')
+_FUNCTION_LABELS = _Section(
+    "the function-label switch", "switch(...){case <action type>.<member>:<name>="
+)
+
+# One case of the label switch ends with a break, and the cases end at the
+# default branch.
+_LABEL_BREAK = ";break;"
+_LABEL_END = "default:"
 
 # The members that find each sub-function enum: every enum that has all of
 # them, or exactly them for an exact anchor. Every enum found must hold the
@@ -118,6 +126,7 @@ def extract_catalogue(bundle: bytes) -> Catalogue:
     action_fallback = _action_fallback(special_functions)
     action_ids = extraction.action_ids()
     functions = extraction.functions()
+    function_labels = extraction.function_labels()
     variables = {
         "special_function": extraction.special_function.variable,
         "action_id": extraction.action_id.variable,
@@ -140,6 +149,7 @@ def extract_catalogue(bundle: bytes) -> Catalogue:
         action_ids=action_ids,
         action_fallback=action_fallback,
         functions=functions,
+        function_labels=function_labels,
         enums=enums,
     )
 
@@ -483,6 +493,58 @@ class _Extraction:
                 sub_names=fields.items("subName", str),
             )
         return result
+
+    def function_labels(self) -> dict[str, dict[int, str]]:
+        """Each action type's function labels by function id, in switch order."""
+        section = _FUNCTION_LABELS
+        enum = re.escape(self.action_type.variable)
+        opening = re.compile(
+            rf"switch\([\w$]+\)\{{(?=case {enum}\.[\w$]+:[\w$]+=)", re.ASCII
+        )
+        found = [match.end() for match in opening.finditer(self._text)]
+        if len(found) != 1:
+            raise section.error(f"the anchor is found {len(found)} times")
+        case = re.compile(rf"case {enum}\.([\w$]+):([\w$]+)=", re.ASCII)
+        members = self.int_members(self.action_type.variable)
+        labels: dict[str, dict[int, str]] = {}
+        assigned: str | None = None
+        position = found[0]
+        while not self._text.startswith(_LABEL_END, position):
+            match = case.match(self._text, position)
+            if match is None:
+                raise section.error(f"unexpected text at character {position}")
+            member, name = match.groups()
+            if member not in members:
+                raise section.error(f"names {_shown(member)}, no action type")
+            if member in labels:
+                raise section.error(f"names {_shown(member)} twice")
+            if assigned not in (None, name):
+                raise section.error(f"assigns {_shown(name)} after {_shown(assigned)}")
+            assigned = name
+            try:
+                value, end = self._source.read_literal(match.end())
+            except ReaderError as err:
+                raise section.error(
+                    f"the labels of {_shown(member)} are not readable: {err}"
+                ) from err
+            if not self._text.startswith(_LABEL_BREAK, end):
+                raise section.error(f"the case {_shown(member)} has no break")
+            labels[member] = _labels(section, member, value)
+            position = end + len(_LABEL_BREAK)
+        return labels
+
+
+def _labels(section: _Section, member: str, value: object) -> dict[int, str]:
+    """One action type's labels by function id, ascending."""
+    entries = _typed(section, value, list, f"the labels of {_shown(member)}")
+    labels: dict[int, str] = {}
+    for entry in entries:
+        fields = _Fields(section, entry, f"a label of {_shown(member)}")
+        key = fields.required("key", int)
+        if key in labels:
+            raise fields.error(f"repeats the function id {key}")
+        labels[key] = fields.required("desc", str)
+    return dict(sorted(labels.items()))
 
 
 def _broadcasts(fields: _Fields, used: _Used) -> dict[int, BroadcastLayout]:

@@ -147,6 +147,12 @@ _EXPECTED = Catalogue(
         "2_12": FunctionEntry(2, 0, (1000,), "EVENT", ("RUN",)),
         "5_0": FunctionEntry(5, 0, (0, 1), "ROLLER", ("UP", "DOWN", "STOP")),
     },
+    function_labels={
+        "bin": {0: "PLAIN", 1: "TIMED"},
+        "BinSimple": {0: "PLAIN", 1: "TIMED"},
+        "event": {0: "EMIT"},
+        "U8EnumP25": {0: "ONE", 1: "TWO"},
+    },
     enums={
         "special_function": {
             "IO_TYPE_NONE": 0,
@@ -285,6 +291,49 @@ def test_a_broken_section_names_itself_and_its_anchor(
         extract_catalogue(_broken(old, new))
     assert words in str(caught.value)
     assert anchor in str(caught.value)
+
+
+_LABEL_LINE = (
+    "var Lk=e=>{let t=[];switch(e){case At.bin:t=Lb;break;case At.BinSimple:t=Lb;"
+    'break;case At.event:t=Le;break;case At.U8EnumP25:t=[{key:1,desc:"TWO"},'
+    '{key:0,desc:"ONE",icon:"x"}];break;default:break}return t};'
+)
+_LE = 'Le=[{key:0,desc:"EMIT"}]'
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("case At.bin:t=Lb", "case At.bin:t+=Lb"),
+        (_LABEL_LINE, _LABEL_LINE + _LABEL_LINE),
+        ("case At.event:t=Le", "case At.nope:t=Le"),
+        ("case At.BinSimple:t=Lb", "case At.bin:t=Lb"),
+        ("case At.event:t=Le", "case At.event:u=Le"),
+        ("t=Le;break;case", "t=Le;case"),
+        ("t=Le;break;", "t=f(Le);break;"),
+        (_LE, "Le={key:0}"),
+        (_LE, "Le=[{key:0}]"),
+        (_LE, 'Le=[{key:0,desc:"A"},{key:0,desc:"B"}]'),
+        ("case At.U8EnumP25", "x;case At.U8EnumP25"),
+    ],
+    ids=[
+        "no anchor",
+        "two anchors",
+        "no action type",
+        "member twice",
+        "other name",
+        "no break",
+        "unreadable",
+        "not a list",
+        "no label",
+        "repeated id",
+        "unexpected text",
+    ],
+)
+def test_a_broken_label_switch_names_itself(old: str, new: str) -> None:
+    with pytest.raises(CatalogueError) as caught:
+        extract_catalogue(_broken(old, new))
+    assert "function-label switch" in str(caught.value)
 
 
 @pytest.mark.parametrize(
@@ -666,6 +715,9 @@ def test_load_refuses_a_malformed_catalogue(edit: Any) -> None:
         ),
         lambda d: d["special_functions"]["1"].update(fixed=0),
         lambda d: d["functions"]["0_0"].update(f_no=[0, "1"]),
+        lambda d: d["function_labels"]["bin"].update({"x": "A"}),
+        lambda d: d["function_labels"]["bin"].update({"0": 5}),
+        lambda d: d.pop("function_labels"),
         lambda d: d["enums"].pop("trigger_type"),
         lambda d: d["enums"].pop("sub_function_tuner"),
         lambda d: d["special_functions"]["5"].update(minimum="-99"),
@@ -747,6 +799,8 @@ def test_a_real_bundle_extracts_the_surveyed_counts() -> None:
     assert len(catalogue.enums["action_type"]) == 57
     assert len(catalogue.enums["special_function"]) == 154
     assert len(catalogue.functions) == 90
+    assert len(catalogue.function_labels) == 45
+    assert sum(len(labels) for labels in catalogue.function_labels.values()) == 124
     assert catalogue.designer_version is not None
     functions = catalogue.special_functions.values()
     subs = [sub for sf in functions for sub in sf.sub_functions.values()]
