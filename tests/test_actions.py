@@ -828,6 +828,25 @@ _PREFIXES = {
         b"\x01",
         *(bytes([0, code]) for code in (0, 1, 2, 10, 11, 12)),
     ),
+    "modbusCmd": (b"\x00\x00", b"\x00\x01", b"\x01\x00", b"\x01\x01"),
+    # Short length bytes, so the frame or payload fits the data.
+    **{kind: (b"\x00", b"\x01", b"\x02", b"\x05") for kind in ("Rs232IntSys", "ZWave")},
+    # The sweep reads eight prefixes at most, so Satel gets one layout of each
+    # shape: a PIN digit, two func 0 zones, and each func 1 pair group.
+    "Satel": (
+        b"\x05",
+        b"\x0b",
+        b"\x11",
+        b"\x01\x80",
+        b"\x00\xa3",
+        b"\x01\xa0",
+        b"\x01\x88",
+        b"\x01\x91",
+    ),
+    "Jablotron": tuple(bytes([code]) for code in (7, 11, 12, 13, 14)),
+    "MampAmp": tuple(bytes([0, code]) for code in range(6)),
+    "MampTuner": tuple(bytes([0, code]) for code in range(5)),
+    "MP3": tuple(bytes([code]) for code in (1, 2, 3, 22)),
 }
 
 
@@ -859,4 +878,15 @@ def test_the_registry_holds_exactly_the_registered_dispatch_types() -> None:
         "LcdSetScNoAndMultizone",
         "LcdIcons",
         "KeyLock",
+        "modbusCmd",
+        "Rs232IntSys",
+        "Satel",
+        "Jablotron",
+        "ZWave",
+        "LoRa",
+        "IR",
+        "MampAmp",
+        "MampTuner",
+        "MP3",
+        "KNX",
     }

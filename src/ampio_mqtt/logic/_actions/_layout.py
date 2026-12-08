@@ -344,15 +344,24 @@ SUB_FUNCTION_ID = Scalar("sub_function_id", param=False)
 def keyed_layout(
     key: str,
     segments: tuple[Segment, ...],
-    function: int,
-    sub_function: int | str = SUB_FUNCTION_ID.name,
+    function: int | str,
+    sub_function: int | str | None = SUB_FUNCTION_ID.name,
     *,
     proven: Collection[str],
+    secret: bool = False,
 ) -> Layout:
     """A layout whose semantic type is the first part of its key. It is proven
     when ``proven`` holds its key."""
     kind = key.split("/", 1)[0]
-    return Layout(key, kind, segments, function, sub_function, proven=key in proven)
+    return Layout(
+        key,
+        kind,
+        segments,
+        function,
+        sub_function,
+        proven=key in proven,
+        secret=secret,
+    )
 
 
 # A selector picks the layout of one dispatch type from the func nibble, the
