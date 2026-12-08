@@ -5,9 +5,11 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -29,7 +31,9 @@ from ampio_mqtt.logic import (
     TableLayout,
     decode,
     dump_graph,
+    extract_catalogue,
     load_graph,
+    load_snapshot,
 )
 from ampio_mqtt.logic._actions import Action, ActionDecoder
 from ampio_mqtt.logic._actions._decode import REGISTRY
@@ -54,6 +58,7 @@ from ampio_mqtt.logic._codec import (
     decode_record,
     description_key,
     encode_record,
+    split_container,
 )
 from ampio_mqtt.logic._graph_conditions import (
     action_json,
@@ -72,6 +77,7 @@ from ampio_mqtt.logic._legacy import (
 )
 from ampio_mqtt.logic._mask import MASKED, masked_items, masked_text
 from ampio_mqtt.logic._modulemap import ModuleMap, ModuleMaps
+from ampio_mqtt.logic._modulemap import build_module_maps as _build_maps
 from ampio_mqtt.logic._triggers import (
     NOT_IN_TREE,
     BroadcastTrigger,
@@ -2218,3 +2224,96 @@ def test_a_function_the_enum_lacks_names_no_sub_function() -> None:
     found = decode(sub_function_snapshot(), catalogue, library="0.81.0")
     leaf = found.document["leaves"][SUB_LEAF]
     assert (leaf["function"], leaf["sub_function"]) == (None, None)
+
+
+_SNAPSHOT = os.environ.get("AMPIO_TEST_SNAPSHOT")
+_BUNDLE = os.environ.get("AMPIO_TEST_BUNDLE")
+
+# The layout keys a record on the reference install decodes to.
+_PROVEN_KEYS = {
+    "bin/0",
+    "bin/1",
+    "u8/0",
+    "rgbw/0",
+    "rgbw/6",
+    "rol/0",
+    "event/any/u16le",
+    "JablotronPin/0",
+    "JablotronZone/11",
+    "JablotronZone/12",
+    "BackLightRGWB/0",
+    "lightPercentNoLcd/0",
+}
+
+
+def _is_masked_text(value: object) -> bool:
+    return isinstance(value, str) and value.startswith("*** (")
+
+
+@pytest.mark.skipif(
+    _SNAPSHOT is None or _BUNDLE is None,
+    reason="set AMPIO_TEST_SNAPSHOT to a snapshot and AMPIO_TEST_BUNDLE to its bundle",
+)
+def test_a_real_capture_decodes_whole_and_masks_what_it_must() -> None:
+    assert _SNAPSHOT is not None and _BUNDLE is not None
+    snapshot = load_snapshot(Path(_SNAPSHOT).read_text(encoding="utf-8"))
+    catalogue = extract_catalogue(Path(_BUNDLE).read_bytes())
+    masked = decode(snapshot, catalogue, library="0.0.0")
+    revealed = decode(snapshot, catalogue, library="0.0.0", reveal=True)
+    devices = snapshot.device_list["devices"]
+    holders = _build_maps(devices, catalogue).modules
+    decoder = ActionDecoder(catalogue)
+    inventory: list[str] = []
+    actions: dict[str, Action] = {}
+    for entry, holder in zip(devices, holders, strict=True):
+        if entry["protocol"] >= 25:
+            continue
+        blob = base64.b64decode(entry.get("conditions") or "")
+        for ordinal, raw in enumerate(split_container(blob).records):
+            ref = f"0x{entry['macProd']:X}#{ordinal}"
+            inventory.append(ref)
+            actions[ref] = decoder.decode(decode_record(raw), holder)
+    shown = revealed.document
+    hidden = masked.document
+    assert [c["ref"] for c in shown["conditions"]] == inventory
+    assert [c["ref"] for c in hidden["conditions"]] == inventory
+    assert shown["unsupported"] == []
+    assert hidden["unsupported"] == []
+    layouts = set()
+    for condition in shown["conditions"]:
+        assert condition["trigger"].get("unresolved") is not True
+        assert condition["action"].get("unresolved") is not True
+        layouts.add(condition["action"]["layout"])
+    assert layouts == _PROVEN_KEYS
+    for module in shown["modules"]:
+        if module["condition_capacity"] is not None:
+            assert module["condition_bytes"] <= module["condition_capacity"]
+    named = [leaf for leaf in shown["leaves"].values() if leaf["can_name"] is not None]
+    assert named
+    assert all(leaf["module"] is not None for leaf in named)
+    assert shown["orphan_descriptions"]
+    assert all(row["key"] == "***" for row in hidden["orphan_descriptions"])
+    for condition, found in zip(shown["conditions"], hidden["conditions"], strict=True):
+        ref = condition["ref"]
+        assert found["key"] == "***"
+        assert found["record"] is None
+        if found["created"] is not None:
+            assert found["created"].startswith("*** (")
+        action = actions[ref]
+        shown_action, hidden_action = condition["action"], found["action"]
+        if action.layout is None:
+            assert _is_masked_text(hidden_action["data"])
+            continue
+        assert _is_masked_text(hidden_action["extra"])
+        assert all(_is_masked_text(v) for v in hidden_action["arrays"].values())
+        assert set(hidden_action["arrays"]) == set(shown_action["arrays"])
+        for name in action.opaque & set(shown_action["params"]):
+            assert hidden_action["params"][name] == "***"
+        if action.secret:
+            assert hidden_action["function_id"] == "***"
+            assert hidden_action["function"] is None or _is_masked_text(
+                hidden_action["function"]
+            )
+    assert "0|" not in json.dumps(hidden)
+    for graph in (masked, revealed):
+        assert load_graph(dump_graph(graph)).document == graph.document
