@@ -685,6 +685,28 @@ def test_event_60000_is_the_first_integration_event() -> None:
     ]
 
 
+def test_an_event_integration_hears_an_event_below_60000() -> None:
+    heard = holding(
+        fires(301),
+        fires(302),
+        fires(303),
+        integrations=[
+            integration_row(1, 301, "zdarzenie"),
+            # Only an event integration hears an event.
+            integration_row(2, 302, "zbocze_narastajace"),
+        ],
+    )
+    assert findings(heard) == [
+        ("unheard-event", *holder(1)),
+        ("unheard-event", *holder(2)),
+    ]
+    messages = [f.message for f in check(decoded(heard))]
+    assert messages[0] == (
+        "An enabled condition fires event 302, and no condition or integration "
+        "with an event trigger hears it."
+    )
+
+
 # --- structural faults of a condition -------------------------------------------------
 
 STRUCTURE = snapshot(
@@ -943,7 +965,10 @@ def test_the_event_messages_name_the_numbers_and_the_ids() -> None:
         ),
         (
             "unheard-event",
-            "An enabled condition fires event 301, and no condition hears it.",
+            (
+                "An enabled condition fires event 301, and no condition or "
+                "integration with an event trigger hears it."
+            ),
         ),
     ]
 
@@ -1027,9 +1052,15 @@ def test_every_code_has_its_severity_and_its_designer_flag() -> None:
 
 
 def natural(text: str) -> list[str | int]:
-    """``text`` with each run of digits read as a number."""
-    parts = re.split("([0-9]+)", text)
-    return [int(part) if index % 2 else part for index, part in enumerate(parts)]
+    """``text`` with each ``0x`` run of uppercase hex digits, and each run of
+    decimal digits, read as a number."""
+    parts = re.split("(0x[0-9A-F]+|[0-9]+)", text)
+    return [
+        int(part.removeprefix("0x"), 16 if part.startswith("0x") else 10)
+        if index % 2
+        else part
+        for index, part in enumerate(parts)
+    ]
 
 
 def test_findings_sort_by_severity_then_code_then_first_subject() -> None:
@@ -1061,6 +1092,41 @@ def test_a_natural_tie_falls_back_to_the_plain_string() -> None:
         ("0xA#11",),
         ("0xB#1",),
     ]
+
+
+def ordered(*subjects: str) -> list[str]:
+    """The subjects in the order their findings sort."""
+    found = [Finding("disabled", "info", (s,), "", False) for s in subjects]
+    return [f.subjects[0] for f in sorted(found, key=_order)]
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("0xB#0", "0xAB#0"),
+        ("0xC0E#1", "0xC0DE#9"),
+        ("0xFF#0", "0x100#0"),
+        ("#2", "#10"),
+        ("scene:9", "scene:10"),
+        ("0x0A", "0xA"),
+    ],
+)
+def test_a_hex_mac_and_a_decimal_run_sort_by_value(first: str, second: str) -> None:
+    assert ordered(second, first) == [first, second]
+
+
+def test_a_number_with_leading_zeros_ties_and_the_raw_subject_decides() -> None:
+    padded, plain = (
+        Finding("disabled", "info", (s,), "", False) for s in ("0x0A#07", "0xA#7")
+    )
+    assert _order(padded)[:3] == _order(plain)[:3]
+    assert ordered("0xA#7", "0x0A#07") == ["0x0A#07", "0xA#7"]
+
+
+def test_a_ref_with_thousands_of_digits_sorts() -> None:
+    long = "0xA#" + "9" * 5000
+    longer = "0xA#1" + "0" * 5000
+    assert ordered(longer, "0xA#2", long) == ["0xA#2", long, longer]
 
 
 # --- the fields the checks read -------------------------------------------------------

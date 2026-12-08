@@ -52,7 +52,9 @@ _RESTARTING = frozenset({"counter", "differentPrevState", "belowTime", "differen
 _INTEGRATION_EVENTS = 60000
 # The start of every leaf key in the CAN mac group.
 _CAN_LEAF = f"leaf_{CAN_GROUP}_"
-_DIGITS = re.compile(r"([0-9]+)")
+# A number run of a ref: `0x` and uppercase hex digits, the written form of a
+# mac, or a run of decimal digits.
+_NUMBER = re.compile(r"(0x[0-9A-F]+|[0-9]+)")
 
 type _Item = Mapping[str, Any]
 
@@ -72,7 +74,8 @@ class Finding:
 def check(graph: LogicGraph) -> tuple[Finding, ...]:
     """The findings of ``graph``, sorted by severity (error, warning, info),
     then code, then first subject. Subjects compare in natural order, where a
-    run of digits compares as a number, and then as plain strings.
+    hex mac or a run of decimal digits compares as a number, and then as plain
+    strings.
 
     Reads only the graph document. Raises :class:`GraphError` when a field a
     rule reads is missing or has the wrong type. A key no rule reads is
@@ -106,13 +109,21 @@ def dump_findings(findings: Iterable[Finding], *, library: str, revealed: bool) 
     return json.dumps(document, ensure_ascii=False, indent=2) + "\n"
 
 
-def _natural(text: str) -> list[str | int]:
-    """``text`` split into runs, each run of digits read as a number."""
-    parts = _DIGITS.split(text)
-    return [int(part) if index % 2 else part for index, part in enumerate(parts)]
+def _natural(text: str) -> list[str | tuple[int, str]]:
+    """``text`` as text runs and number runs. A number run compares by the
+    count of its digits without leading zeros, then by those digits."""
+    parts = _NUMBER.split(text)
+    return [_value(part) if index % 2 else part for index, part in enumerate(parts)]
 
 
-def _order(finding: Finding) -> tuple[int, str, list[str | int], str]:
+def _value(run: str) -> tuple[int, str]:
+    """A number run's key. Uppercase hex digits sort after decimal ones in
+    ASCII, so a key of either base orders runs of that base by value."""
+    digits = run.removeprefix("0x").lstrip("0")
+    return len(digits), digits
+
+
+def _order(finding: Finding) -> tuple[int, str, list[str | tuple[int, str]], str]:
     first = finding.subjects[0] if finding.subjects else ""
     return _SEVERITIES.index(finding.severity), finding.code, _natural(first), first
 
@@ -281,6 +292,7 @@ def _events(document: _Item) -> Iterator[Finding]:
         trigger = condition["trigger"]
         if trigger["kind"] == "event" and trigger.get("event") is not None:
             heard.setdefault(trigger["event"], []).append(condition["ref"])
+    # An event integration with number n hears event n.
     integrated = {
         row["trigger"]["number"]
         for row in document["integrations"]
@@ -288,12 +300,12 @@ def _events(document: _Item) -> Iterator[Finding]:
     }
     for number, refs in sorted(enabled.items()):
         if number < _INTEGRATION_EVENTS:
-            if number not in heard:
+            if number not in heard and number not in integrated:
                 yield _finding(
                     "unheard-event",
                     refs,
                     f"An enabled condition fires event {number}, and no "
-                    "condition hears it.",
+                    "condition or integration with an event trigger hears it.",
                 )
         elif number not in integrated:
             yield _finding(
