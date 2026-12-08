@@ -46,7 +46,7 @@ class _Section:
     """A part of the bundle, as messages name it, and the anchor that finds it."""
 
     words: str
-    anchor: str  # an enum member, literal text, or a regular expression
+    anchor: str  # an enum member, literal text, a regular expression, or a description of the shape
     regex: bool = False
 
     def error(self, reason: str) -> CatalogueError:
@@ -531,12 +531,23 @@ class _Extraction:
                 raise section.error(f"the case {_shown(member)} has no break")
             labels[member] = _labels(section, member, value)
             position = end + len(_LABEL_BREAK)
+        # Other switches assign other names, so only a case that assigns the
+        # switch's own name can be a label case left outside the parsed span.
+        same = re.compile(
+            rf"case {enum}\.[\w$]+:{re.escape(assigned or '')}=", re.ASCII
+        )
+        for outside in same.finditer(self._text):
+            if not found[0] <= outside.start() < position:
+                raise section.error(
+                    f"a label case at character {outside.start()} "
+                    "lies outside the switch"
+                )
         return labels
 
 
 def _labels(section: _Section, member: str, value: object) -> dict[int, str]:
     """One action type's labels by function id, ascending."""
-    entries = _typed(section, value, list, f"the labels of {_shown(member)}")
+    entries = _typed(section, value, list, f"the label list of {_shown(member)}")
     labels: dict[int, str] = {}
     for entry in entries:
         fields = _Fields(section, entry, f"a label of {_shown(member)}")

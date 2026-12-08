@@ -213,6 +213,8 @@ def test_the_mappings_keep_the_documented_order() -> None:
     assert list(catalogue.special_functions[7].broadcasts) == [200, 201]
     assert list(catalogue.action_ids) == [1, 4, 10]
     assert list(catalogue.functions) == ["0_version", "0_0", "2_12", "5_0"]
+    assert list(catalogue.function_labels) == ["bin", "BinSimple", "event", "U8EnumP25"]
+    assert list(catalogue.function_labels["U8EnumP25"]) == [0, 1]
     assert list(catalogue.enums["special_function"]) == [
         "IO_TYPE_NONE",
         "OUT_BIN",
@@ -298,23 +300,37 @@ _LABEL_LINE = (
     'break;case At.event:t=Le;break;case At.U8EnumP25:t=[{key:1,desc:"TWO"},'
     '{key:0,desc:"ONE",icon:"x"}];break;default:break}return t};'
 )
+_OTHER_SWITCH = (
+    "var Zz=e=>{switch(e){case 1:return 2;case At.bin:t=Lb;break;default:break}};"
+)
 _LE = 'Le=[{key:0,desc:"EMIT"}]'
 
 
 @pytest.mark.parametrize(
-    ("old", "new"),
+    ("old", "new", "reason"),
     [
-        ("case At.bin:t=Lb", "case At.bin:t+=Lb"),
-        (_LABEL_LINE, _LABEL_LINE + _LABEL_LINE),
-        ("case At.event:t=Le", "case At.nope:t=Le"),
-        ("case At.BinSimple:t=Lb", "case At.bin:t=Lb"),
-        ("case At.event:t=Le", "case At.event:u=Le"),
-        ("t=Le;break;case", "t=Le;case"),
-        ("t=Le;break;", "t=f(Le);break;"),
-        (_LE, "Le={key:0}"),
-        (_LE, "Le=[{key:0}]"),
-        (_LE, 'Le=[{key:0,desc:"A"},{key:0,desc:"B"}]'),
-        ("case At.U8EnumP25", "x;case At.U8EnumP25"),
+        ("case At.bin:t=Lb", "case At.bin:t+=Lb", "the anchor is found 0 times"),
+        (_LABEL_LINE, _LABEL_LINE + _LABEL_LINE, "the anchor is found 2 times"),
+        ("case At.event:t=Le", "case At.nope:t=Le", "no action type"),
+        ("case At.BinSimple:t=Lb", "case At.bin:t=Lb", "'bin' twice"),
+        ("case At.event:t=Le", "case At.event:u=Le", "assigns 'u' after 't'"),
+        ("t=Le;break;case", "t=Le;case", "has no break"),
+        ("t=Le;break;", "t=f(Le);break;", "are not readable"),
+        (_LE, "Le={key:0}", "the label list of 'event' is not an array"),
+        (_LE, "Le=[{key:0}]", "has no field desc"),
+        (_LE, 'Le=[{key:0,desc:"A"},{key:0,desc:"B"}]', "repeats the function id 0"),
+        (_LE, 'Le=[{key:"0",desc:"EMIT"}]', "is not an integer"),
+        ("case At.U8EnumP25", "x;case At.U8EnumP25", "unexpected text at character"),
+        (
+            "default:break}return t};",
+            "default:break;case At.bin:t=Lb;break}return t};",
+            "outside the switch",
+        ),
+        (
+            "var Lk=",
+            _OTHER_SWITCH + "var Lk=",
+            "outside the switch",
+        ),
     ],
     ids=[
         "no anchor",
@@ -327,13 +343,29 @@ _LE = 'Le=[{key:0,desc:"EMIT"}]'
         "not a list",
         "no label",
         "repeated id",
+        "id not an integer",
         "unexpected text",
+        "case after default",
+        "case in another switch",
     ],
 )
-def test_a_broken_label_switch_names_itself(old: str, new: str) -> None:
+def test_a_broken_label_switch_names_itself(old: str, new: str, reason: str) -> None:
     with pytest.raises(CatalogueError) as caught:
         extract_catalogue(_broken(old, new))
     assert "function-label switch" in str(caught.value)
+    assert reason in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "switch",
+    [
+        "var Zz=e=>{switch(e){case 1:return 2;default:return 0}};",
+        "var Zz=e=>{let t=[];switch(e){case Dk.u8:t=Lb;break;default:break}return t};",
+    ],
+)
+def test_another_switch_does_not_disturb_the_label_switch(switch: str) -> None:
+    catalogue = extract_catalogue(_broken("var Lk=", switch + "var Lk="))
+    assert catalogue.function_labels == _EXPECTED.function_labels
 
 
 @pytest.mark.parametrize(
