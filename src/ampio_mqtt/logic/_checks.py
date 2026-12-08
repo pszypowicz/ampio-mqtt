@@ -12,7 +12,7 @@ import json
 import re
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 from ._check_fields import validate
 from ._graph import LogicGraph
@@ -21,10 +21,12 @@ from ._triggers import KNX_GROUP
 
 FINDINGS_SCHEMA = "ampio-logic-findings/1"
 
-_SEVERITIES = ("error", "warning", "info")
+type Severity = Literal["error", "warning", "info"]
+
+_SEVERITIES: tuple[Severity, ...] = ("error", "warning", "info")
 
 # Each code's severity, and whether its rule is exactly Designer's.
-_CODES: Mapping[str, tuple[str, bool]] = {
+_CODES: Mapping[str, tuple[Severity, bool]] = {
     "same-event": ("error", True),
     "infinite-repeat": ("error", True),
     "rewrite-conflict": ("warning", True),
@@ -65,7 +67,7 @@ class Finding:
     sentence about it, and whether the rule is exactly Designer's."""
 
     code: str
-    severity: str
+    severity: Severity
     subjects: tuple[str, ...]
     message: str
     designer: bool

@@ -653,6 +653,18 @@ def test_every_logic_parser_shows_examples(path: tuple[str, ...]) -> None:
 
 
 @pytest.mark.parametrize(
+    "path",
+    [("snapshot",), ("decode", "--snapshot", "s.json"), ("check", "--graph", "g.json")],
+    ids=["snapshot", "decode", "check"],
+)
+def test_each_out_file_is_readable_by_its_owner_only(path: tuple[str, ...]) -> None:
+    parser = _logic_args(*path).command_parser
+    (out,) = (a for a in parser._actions if "--out" in a.option_strings)
+    assert out.help is not None
+    assert "readable by its owner only" in out.help
+
+
+@pytest.mark.parametrize(
     "argv", [("snapshot",), ("analyze", "--out-dir", "d")], ids=["snapshot", "analyze"]
 )
 def test_the_admin_commands_take_no_username(argv: tuple[str, ...]) -> None:
@@ -1507,13 +1519,27 @@ def test_no_cached_catalogue_or_bundle_exits_4(
 def test_a_cache_entry_that_cannot_be_read_exits_4(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], suffix: str
 ) -> None:
-    (tmp_path / f"{_MINI_SHA256}{suffix}").mkdir()
+    entry = tmp_path / f"{_MINI_SHA256}{suffix}"
+    entry.mkdir()
     assert _logic.select_catalogue(_DECODE, _REF, None, tmp_path) == EXIT_INPUT
     err = capsys.readouterr().err
     assert err.startswith(
         f"logic decode: cannot use the cache entry for this bundle in {tmp_path}: "
     )
+    assert err.endswith(f". Remove {entry} and run the command again\n")
     assert err.count("\n") == 1
+
+
+def test_a_corrupt_cached_catalogue_names_its_file_to_remove(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    entry = tmp_path / f"{_MINI_SHA256}.json"
+    entry.write_text("not json", encoding="utf-8")
+    assert _logic.select_catalogue(_DECODE, _REF, None, tmp_path) == EXIT_INPUT
+    assert capsys.readouterr().err == (
+        f"logic decode: cannot use the cache entry for this bundle in {tmp_path}: "
+        f"the catalogue is not JSON. Remove {entry} and run the command again\n"
+    )
 
 
 # --- logic decode ----------------------------------------------------------
@@ -2303,12 +2329,14 @@ def test_logic_analyze_exits_3_for_a_catalogue_that_lacks_a_member(
 def test_logic_analyze_exits_4_for_a_cache_entry_it_cannot_read(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], old_dir: Path
 ) -> None:
-    (tmp_path / f"{_MINI_SHA256}.json").mkdir()
+    entry = tmp_path / f"{_MINI_SHA256}.json"
+    entry.mkdir()
     assert _analyze(old_dir, tmp_path) == EXIT_INPUT
     err = capsys.readouterr().err
     assert err.startswith(
         f"logic analyze: cannot use the cache entry for this bundle in {tmp_path}: "
     )
+    assert err.endswith(f". Remove {entry} and run the command again\n")
     assert err.count("\n") == 1
     assert _kept(old_dir)
 

@@ -59,6 +59,7 @@ from ampio_mqtt.logic import (
     store_bundle,
     store_catalogue,
 )
+from ampio_mqtt.logic._cache import bundle_path, catalogue_path
 
 _CATALOGUE = "logic catalogue"
 _SNAPSHOT = "logic snapshot"
@@ -255,7 +256,8 @@ def _add_check(
     parser.add_argument(
         "--out",
         metavar="FILE",
-        help="Write the findings to this file instead of stdout",
+        help="Write the findings to this file, readable by its owner only, "
+        "instead of stdout",
     )
     parser.set_defaults(handler=check_main, command_parser=parser)
 
@@ -521,9 +523,10 @@ def select_catalogue(
 
     The ``--catalogue`` file wins. Its bundle sha256 must match ``bundle`` when
     the snapshot names one. Otherwise the cached catalogue for the bundle is
-    used, or the bundle is extracted and its catalogue cached. The bundle is
-    ``data`` when the caller holds its bytes, else the cached bundle. A failure
-    prints its one stderr line.
+    used, or the bundle is extracted and its catalogue cached. A cached
+    catalogue from another extractor reads as a miss, and the extracted
+    catalogue overwrites it. The bundle is ``data`` when the caller holds its
+    bytes, else the cached bundle. A failure prints its one stderr line.
     """
     if catalogue_file is not None:
         return _supplied_catalogue(command, bundle, catalogue_file)
@@ -531,18 +534,18 @@ def select_catalogue(
         return _failed(
             command, "the snapshot names no bundle, so pass --catalogue", EXIT_INPUT
         )
+    sha256 = bundle.sha256
     try:
-        found = cached_catalogue(cache_dir, bundle.sha256)
-        if found is not None:
-            return found
-        if data is None:
-            data = cached_bundle(cache_dir, bundle.sha256)
+        found = cached_catalogue(cache_dir, sha256)
     except CatalogueError as err:
-        return _failed(
-            command,
-            f"cannot use the cache entry for this bundle in {cache_dir}: {err}",
-            EXIT_INPUT,
-        )
+        return _unusable(command, cache_dir, catalogue_path(cache_dir, sha256), err)
+    if found is not None:
+        return found
+    if data is None:
+        try:
+            data = cached_bundle(cache_dir, sha256)
+        except CatalogueError as err:
+            return _unusable(command, cache_dir, bundle_path(cache_dir, sha256), err)
     if data is None:
         return _failed(
             command, "no catalogue matches the snapshot's bundle", EXIT_INPUT
@@ -553,6 +556,17 @@ def select_catalogue(
         return _failed(command, str(err), EXIT_CATALOGUE)
     _cache_catalogue(command, cache_dir, extracted)
     return extracted
+
+
+def _unusable(command: str, cache_dir: Path, path: Path, err: CatalogueError) -> int:
+    """Print why the cache file at ``path`` cannot be used and how to replace
+    it, and return the input exit code."""
+    return _failed(
+        command,
+        f"cannot use the cache entry for this bundle in {cache_dir}: {err}. "
+        f"Remove {path} and run the command again",
+        EXIT_INPUT,
+    )
 
 
 def _read_text(command: str, flag: str, path: str) -> str | int:

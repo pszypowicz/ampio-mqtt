@@ -95,15 +95,15 @@ snapshot into the logic graph. `logic check` checks a graph and writes its
 findings. `logic analyze` does the capture, the decode and the check in one run.
 
 `logic catalogue`, `logic snapshot`, `logic decode` and `logic check` write JSON
-to standard output as UTF-8. To write the JSON to a file, give `--out`. Before
-the command reads an input file, downloads a bundle or connects to the broker,
-it creates a temporary file in the directory of that path. If the path is empty
-or names a directory, or the command cannot create the file, it stops with exit
-code `2`. If it cannot write the file or move it to the path, it also stops with
-exit code `2`. When the command completes, it moves the temporary file to the
-path. The new file has mode `0600`, so only its owner can read and write it. If
-the command fails or Ctrl-C stops it, the command removes the temporary file.
-The file at the path then does not change.
+to standard output as UTF-8. To write the JSON to a file, give `--out`. The
+command creates a temporary file in the directory of that path. It creates this
+file before it reads an input file, downloads a bundle or connects to the
+broker. If the path is empty or names a directory, or the command cannot create
+the file, it stops with exit code `2`. If it cannot write the file or move it to
+the path, it also stops with exit code `2`. When the command completes, it moves
+the temporary file to the path. The new file has mode `0600`, so only its owner
+can read and write it. If the command fails or Ctrl-C stops it, the command
+removes the temporary file. The file at the path then does not change.
 
 `logic analyze` does not write to standard output and does not take `--out`. It
 writes three files into the `--out-dir` directory.

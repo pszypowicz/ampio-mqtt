@@ -32,6 +32,16 @@ def default_cache_dir(environ: Mapping[str, str]) -> Path:
     return Path(base) / "ampio-mqtt" / "catalogue"
 
 
+def catalogue_path(cache_dir: Path, sha256: str) -> Path:
+    """Where ``cache_dir`` keeps the catalogue of the bundle with ``sha256``."""
+    return cache_dir / f"{sha256}.json"
+
+
+def bundle_path(cache_dir: Path, sha256: str) -> Path:
+    """Where ``cache_dir`` keeps the bundle with ``sha256``."""
+    return cache_dir / f"{sha256}.js"
+
+
 def _extractor_of(document: Mapping[str, Any]) -> int:
     """The ``extractor`` version a catalogue document records."""
     value = document.get("extractor")
@@ -46,7 +56,7 @@ def cached_catalogue(cache_dir: Path, sha256: str) -> Catalogue | None:
     A file written by another extractor version is a miss. A file that does
     not read as a catalogue raises :class:`CatalogueError`.
     """
-    path = cache_dir / f"{sha256}.json"
+    path = catalogue_path(cache_dir, sha256)
     try:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
@@ -68,7 +78,7 @@ def store_catalogue(cache_dir: Path, catalogue: Catalogue) -> Path:
     Raises :class:`CatalogueError` when the file cannot be written, and leaves
     no temporary file behind.
     """
-    path = cache_dir / f"{catalogue.bundle_sha256}.json"
+    path = catalogue_path(cache_dir, catalogue.bundle_sha256)
     return _store(path, dump_catalogue(catalogue).encode("utf-8"), "catalogue")
 
 
@@ -78,7 +88,7 @@ def cached_bundle(cache_dir: Path, sha256: str) -> bytes | None:
     A file whose bytes hash to another sha256 is a miss. A file that cannot be
     read raises :class:`CatalogueError`.
     """
-    path = cache_dir / f"{sha256}.js"
+    path = bundle_path(cache_dir, sha256)
     try:
         data = path.read_bytes()
     except FileNotFoundError:
@@ -96,7 +106,7 @@ def store_bundle(cache_dir: Path, data: bytes) -> Path:
     Raises :class:`CatalogueError` when the file cannot be written, and leaves
     no temporary file behind.
     """
-    path = cache_dir / f"{hashlib.sha256(data).hexdigest()}.js"
+    path = bundle_path(cache_dir, hashlib.sha256(data).hexdigest())
     return _store(path, data, "bundle")
 
 
