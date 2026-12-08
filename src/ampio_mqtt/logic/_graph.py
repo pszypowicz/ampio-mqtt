@@ -57,7 +57,7 @@ BOUNDARY = "the condition container stops at an invalid record"
 
 
 class GraphError(AmpioError, ValueError):
-    """Raised when text is not an ``ampio-logic-graph/1`` document."""
+    """Raised for a document that is not a usable ``ampio-logic-graph/1`` graph."""
 
 
 @dataclass(frozen=True, slots=True)
