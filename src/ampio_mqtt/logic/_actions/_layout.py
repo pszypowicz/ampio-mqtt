@@ -25,7 +25,10 @@ class Context:
     user_mac: int  # the holder module's user mac
     sf_id: int  # the special function the destination resolves to
     typ: int | None  # the holder module's type; None when its entry has none
-    names: Names  # the catalogue's member values
+    # The catalogue's member values. They take no part in the repr, the
+    # equality or the hash, so a context and its action hash, and their repr
+    # stays short.
+    names: Names = field(repr=False, compare=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,10 +106,21 @@ def _order(big_endian: bool) -> Literal["big", "little"]:
     return "big" if big_endian else "little"
 
 
-def _int(value: Value, what: str) -> int:
+def integer(value: Value, what: str) -> int:
+    """``value`` when it is an integer. Raises ActionError for any other value."""
     if not isinstance(value, int):
         raise ActionError(f"{what} needs an integer, not {value!r}")
     return value
+
+
+def unsigned(value: Value, width: int, what: str) -> bytes:
+    """The ``width`` bytes of an unsigned integer, big-endian. Raises
+    ActionError for any other value or a number they cannot hold."""
+    number = integer(value, what)
+    top = (1 << 8 * width) - 1
+    if not 0 <= number <= top:
+        raise ActionError(f"{what} needs a number from 0 to {top}, not {number}")
+    return number.to_bytes(width, "big")
 
 
 def _bytes(value: Value, what: str) -> bytes:
@@ -148,7 +162,7 @@ class Scalar:
         return int.from_bytes(raw, _order(self.big_endian), signed=self.signed)
 
     def write(self, value: Value) -> bytes:
-        number = _int(value, self.name)
+        number = integer(value, self.name)
         try:
             return number.to_bytes(
                 self.width, _order(self.big_endian), signed=self.signed
@@ -159,10 +173,16 @@ class Scalar:
     def view(self, value: Value, context: Context, fields: Mapping[str, int]) -> View:
         if not self.param:
             return View()
-        number = _int(value, self.name) + self.offset
+        number = integer(value, self.name) + self.offset
         shown = number if self.divisor is None else number / self.divisor
         opaque = frozenset({self.name}) if self.opaque else frozenset()
         return View(params={self.name: shown}, opaque=opaque)
+
+
+def temperature(name: str, offset: int = -1000) -> Scalar:
+    """A temperature: two bytes, signed little-endian. Its param in degrees is
+    the raw value plus ``offset``, divided by 10."""
+    return Scalar(name, 2, signed=True, divisor=10, offset=offset)
 
 
 @dataclass(frozen=True, slots=True)
@@ -170,7 +190,6 @@ class Constant:
     """A byte whose value the layout fixes, such as a selector byte.
 
     Its value is the byte as read, so a byte that differs still writes back.
-    The tests check that every selector reads its constants as ``value``.
     """
 
     value: int
@@ -181,10 +200,7 @@ class Constant:
         return raw[0]
 
     def write(self, value: Value) -> bytes:
-        number = _int(value, "a constant")
-        if not 0 <= number <= 255:
-            raise ActionError(f"a constant {number} does not fit one byte")
-        return bytes([number])
+        return unsigned(value, 1, "a constant")
 
     def view(self, value: Value, context: Context, fields: Mapping[str, int]) -> View:
         return View()
@@ -235,13 +251,10 @@ class Index:
         return raw[0]
 
     def write(self, value: Value) -> bytes:
-        number = _int(value, "an index")
-        if not 0 <= number <= 255:
-            raise ActionError(f"an index {number} does not fit one byte")
-        return bytes([number])
+        return unsigned(value, 1, "an index")
 
     def view(self, value: Value, context: Context, fields: Mapping[str, int]) -> View:
-        io = _int(value, "an index") + self.io_offset
+        io = integer(value, "an index") + self.io_offset
         return View(targets=(leaf(context, self.sf, self.sub, io),))
 
 
@@ -269,7 +282,7 @@ class Leaf:
 class Implied:
     """A param that the layout implies and no byte holds."""
 
-    param: str
+    param_name: str
     value: int
     width: int = 0
     name: None = None
@@ -281,7 +294,7 @@ class Implied:
         return b""
 
     def view(self, value: Value, context: Context, fields: Mapping[str, int]) -> View:
-        return View(params={self.param: self.value})
+        return View(params={self.param_name: self.value})
 
 
 @dataclass(frozen=True, slots=True)
@@ -325,13 +338,14 @@ class Layout:
     """One action shape: its key, its semantic type, its segments and the
     sources of its function and sub-function ids.
 
-    An id source is a constant, the name of the field that holds it, or None.
+    An id source is a constant or the name of the field that holds it. A
+    layout without a sub-function id has None as its source.
     """
 
     key: str
     type: str  # the semantic action-type member name
     segments: tuple[Segment, ...]
-    function: int | str | None = None
+    function: int | str
     sub_function: int | str | None = None
     proven: bool = False  # a record on the reference install decodes to it
     secret: bool = False  # the function id is a PIN digit
@@ -364,8 +378,9 @@ def keyed_layout(
     )
 
 
-# A selector picks the layout of one dispatch type from the func nibble, the
-# data and the context, or gives the reason there is none.
+# A selector picks the layout of one dispatch type from the func, the data and
+# the context, or gives the reason there is none. The func is the func nibble,
+# or the whole func byte of a protocol-25 action.
 type Selector = Callable[[int, bytes, Context], Layout | str]
 
 

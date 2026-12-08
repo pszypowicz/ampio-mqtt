@@ -5,8 +5,8 @@ RS-232 frame, Satel and Jablotron enter PIN digits and set alarm zones and
 outputs, ZWave and LoRa send radio payloads, IR sends an IR code, MampAmp and
 MampTuner set an amplifier and its tuner, MP3 drives a player, and KNX sends a
 KNX frame. Frames and radio payloads are opaque, and a PIN digit layout is
-secret. A target mask without a fixed width takes every byte after the
-selector.
+secret. The Jablotron zone mask takes every byte after its selector. Every
+other mask has a fixed width or a width field.
 """
 
 from __future__ import annotations
@@ -51,7 +51,7 @@ KNX_BUS = "KNX_TYPE"
 _PROVEN = frozenset({"JablotronPin/0", "JablotronZone/11", "JablotronZone/12"})
 
 # The family's layout builder.
-_layout = partial(keyed_layout, proven=_PROVEN)
+_keyed = partial(keyed_layout, proven=_PROVEN)
 
 # The byte that a layout reports as its function id.
 _FUNCTION_ID = Scalar("function_id", param=False)
@@ -86,13 +86,13 @@ def _by_byte(
 
 # --- modbusCmd --------------------------------------------------------------
 
-_MODBUS_ORDERS = _layout(
+_MODBUS_ORDERS = _keyed(
     "ModbusOrders/0", (Leaf(MODBUS_ORDERS, 0, 0), Scalar("command_number")), 0, 0
 )
 _REGISTER = Leaf(MODBUS_REGISTER, 0, 0)
 # The register writes by their variant, the second data byte.
 _MODBUS_WRITES = {
-    0: _layout(
+    0: _keyed(
         "ModbusReg/1/advanced",
         (
             _REGISTER,
@@ -112,7 +112,7 @@ _MODBUS_WRITES = {
         _FUNCTION_ID.name,
         0,
     ),
-    1: _layout(
+    1: _keyed(
         "ModbusReg/1/rewrite",
         (
             _REGISTER,
@@ -144,7 +144,7 @@ def _modbus(func: int, data: bytes, context: Context) -> Layout | str:
 
 # --- Rs232IntSys, ZWave -----------------------------------------------------
 
-_RS232 = _layout(
+_RS232 = _keyed(
     "Rs232IntSys/0",
     (
         Leaf(RS232_PORT, 0, 0),
@@ -154,7 +154,7 @@ _RS232 = _layout(
     0,
     0,
 )
-_ZWAVE = _layout(
+_ZWAVE = _keyed(
     "ZWave/0",
     (
         Leaf(ZWAVE_RADIO, 0, 0),
@@ -170,7 +170,7 @@ _ZWAVE = _layout(
 
 _SATEL_ZONES = Mask(SATEL_PANEL, 8, width=4)
 # The PIN digit is the function id: 0-9, or 10 to clear every digit.
-_SATEL_PIN = _layout(
+_SATEL_PIN = _keyed(
     "SatelPin/0",
     (Leaf(SATEL_PANEL, 9, 0), _FUNCTION_ID),
     _FUNCTION_ID.name,
@@ -181,7 +181,7 @@ _SATEL_PIN = _layout(
 _SATEL_BY_CODE = {
     **dict.fromkeys(range(11), _SATEL_PIN),
     **{
-        code: _layout(
+        code: _keyed(
             f"SatelZone/0/{code}", (Constant(code), _SATEL_ZONES), code - 11, None
         )
         for code in range(11, 18)
@@ -190,7 +190,7 @@ _SATEL_BY_CODE = {
 
 
 def _satel_zone(first: int, second: int, function: int) -> Layout:
-    return _layout(
+    return _keyed(
         f"SatelZone/1/{first}-{second}",
         (Constant(first), Constant(second), Reserved(1), _SATEL_ZONES),
         function,
@@ -199,7 +199,7 @@ def _satel_zone(first: int, second: int, function: int) -> Layout:
 
 
 def _satel_output(second: int, function: int) -> Layout:
-    return _layout(
+    return _keyed(
         f"SatelOutput/1/1-{second}",
         (
             Constant(1),
@@ -241,7 +241,7 @@ def _satel(func: int, data: bytes, context: Context) -> Layout | str:
 # --- Jablotron --------------------------------------------------------------
 
 # The PIN digit is the function id: 0-9, or 10 for the star key.
-_JABLOTRON_PIN = _layout(
+_JABLOTRON_PIN = _keyed(
     "JablotronPin/0",
     (Leaf(JABLOTRON_PANEL, 5, 0), _FUNCTION_ID),
     _FUNCTION_ID.name,
@@ -253,10 +253,10 @@ _JABLOTRON_OUTPUT = Index(JABLOTRON_PANEL, 7)
 # The func 0 layouts by the first data byte.
 _JABLOTRON_BY_CODE = {
     **dict.fromkeys(range(11), _JABLOTRON_PIN),
-    11: _layout("JablotronZone/11", (Constant(11), _JABLOTRON_ZONES), 0, 0),
-    12: _layout("JablotronZone/12", (Constant(12), _JABLOTRON_ZONES), 1, 0),
-    13: _layout("JablotronOutput/13", (Constant(13), _JABLOTRON_OUTPUT), 0, 0),
-    14: _layout("JablotronOutput/14", (Constant(14), _JABLOTRON_OUTPUT), 1, 0),
+    11: _keyed("JablotronZone/11", (Constant(11), _JABLOTRON_ZONES), 0, 0),
+    12: _keyed("JablotronZone/12", (Constant(12), _JABLOTRON_ZONES), 1, 0),
+    13: _keyed("JablotronOutput/13", (Constant(13), _JABLOTRON_OUTPUT), 0, 0),
+    14: _keyed("JablotronOutput/14", (Constant(14), _JABLOTRON_OUTPUT), 1, 0),
 }
 
 
@@ -264,7 +264,7 @@ _JABLOTRON_BY_CODE = {
 
 # The function id of a LoRa or IR action is its func nibble.
 _LORA = {
-    func: _layout(
+    func: _keyed(
         f"LoRa/{func}",
         (Leaf(LORA_RADIO, 0, 0), Data("payload", opaque=True)),
         func,
@@ -273,7 +273,7 @@ _LORA = {
     for func in range(16)
 }
 _IR = {
-    func: _layout(f"IR/{func}", (Leaf(IR_SENDER, 0, 0), Scalar("ir_code")), func, 0)
+    func: _keyed(f"IR/{func}", (Leaf(IR_SENDER, 0, 0), Scalar("ir_code")), func, 0)
     for func in range(16)
 }
 
@@ -284,7 +284,7 @@ _IR = {
 def _amplifier(code: int, *fields: Segment) -> Layout:
     """The func 0 amplifier layout of the command ``code``, the second data
     byte, which is also the sub-function id."""
-    return _layout(
+    return _keyed(
         f"MampAmp/0/{code}",
         (Leaf(AMPLIFIER, 0, 0), Reserved(1), Constant(code), *fields),
         0,
@@ -298,7 +298,7 @@ _AMPLIFIER_COMMANDS = {
     **{code: _amplifier(code) for code in (4, 5)},
 }
 # The volume step. Its second data byte is the output type, which must be 1.
-_AMPLIFIER_STEP = _layout(
+_AMPLIFIER_STEP = _keyed(
     "MampAmp/4",
     (
         Leaf(AMPLIFIER, 0, 0),
@@ -316,7 +316,7 @@ _AMPLIFIER_STEP = _layout(
 def _tuner(code: int, *fields: Segment) -> Layout:
     """The tuner layout of the command ``code``, the second data byte, which
     is also the sub-function id."""
-    return _layout(
+    return _keyed(
         f"MampTuner/0/{code}",
         (Leaf(TUNER, 0, 0), Reserved(1), Constant(code), *fields),
         0,
@@ -336,15 +336,15 @@ _PLAYER = Leaf(MP3_PLAYER, 0, 0)
 # The player layouts by their command, the first data byte. Every layout is
 # three bytes long.
 _PLAYER_COMMANDS = {
-    1: _layout("MP3/0/1", (_PLAYER, Constant(1), Reserved(2)), 0, 0),
-    2: _layout("MP3/0/2", (_PLAYER, Constant(2), Reserved(2)), 1, 0),
-    3: _layout(
+    1: _keyed("MP3/0/1", (_PLAYER, Constant(1), Reserved(2)), 0, 0),
+    2: _keyed("MP3/0/2", (_PLAYER, Constant(2), Reserved(2)), 1, 0),
+    3: _keyed(
         "MP3/0/3",
         (_PLAYER, Constant(3), Scalar("track", 2, big_endian=True)),
         2,
         0,
     ),
-    22: _layout("MP3/0/22", (_PLAYER, Constant(22), Reserved(2)), 17, 0),
+    22: _keyed("MP3/0/22", (_PLAYER, Constant(22), Reserved(2)), 17, 0),
 }
 
 
@@ -355,7 +355,7 @@ def _big_endian(name: str) -> Scalar:
     return Scalar(name, 2, big_endian=True)
 
 
-_KNX = _layout(
+_KNX = _keyed(
     "KNX/0",
     (
         Leaf(KNX_BUS, 0, 0),

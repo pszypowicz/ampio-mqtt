@@ -37,7 +37,7 @@ ANALOG_I16 = "IO_TYPE_FLAG_ANALOG_I16"
 _PROVEN = frozenset({"bin/0", "bin/1", "u8/0", "rgbw/0", "rgbw/6", "event/any/u16le"})
 
 # The family's layout builder.
-_layout = partial(keyed_layout, proven=_PROVEN)
+_keyed = partial(keyed_layout, proven=_PROVEN)
 
 
 def _seconds(name: str, width: int = 3, divisor: int = 100) -> Scalar:
@@ -72,7 +72,7 @@ def _bin_layouts(kind: str, sub: int) -> dict[int, Layout]:
     }
     head = (SUB_FUNCTION_ID, Mask(None, sub))
     return {
-        func: _layout(f"{kind}/{func}", (*head, *tail), func)
+        func: _keyed(f"{kind}/{func}", (*head, *tail), func)
         for func, tail in tails.items()
     }
 
@@ -116,13 +116,13 @@ def _value_table(kind: str, width: int, signed: bool) -> dict[int, Layout | Vari
         level("maximum"),
     )
     return {
-        6: _layout(f"{kind}/6", (*head, level("step_size")), 0),
-        0: _layout(
+        6: _keyed(f"{kind}/6", (*head, level("step_size")), 0),
+        0: _keyed(
             f"{kind}/0",
             (*head, _seconds("delay_s"), *ramp, _seconds("duration_s")),
             1,
         ),
-        1: _layout(
+        1: _keyed(
             f"{kind}/1",
             (
                 *head,
@@ -133,7 +133,7 @@ def _value_table(kind: str, width: int, signed: bool) -> dict[int, Layout | Vari
             ),
             2,
         ),
-        2: _layout(
+        2: _keyed(
             f"{kind}/2",
             (
                 *head,
@@ -144,7 +144,7 @@ def _value_table(kind: str, width: int, signed: bool) -> dict[int, Layout | Vari
             ),
             3,
         ),
-        10: _layout(
+        10: _keyed(
             f"{kind}/10",
             (
                 SUB_FUNCTION_ID,
@@ -158,15 +158,15 @@ def _value_table(kind: str, width: int, signed: bool) -> dict[int, Layout | Vari
         ),
         11: Variants(
             {
-                0: _layout(f"{kind}/11/0", (Constant(0), *source, mask), 5, 0),
-                1: _layout(
+                0: _keyed(f"{kind}/11/0", (Constant(0), *source, mask), 5, 0),
+                1: _keyed(
                     f"{kind}/11/1",
                     (Constant(1), Scalar("source_value_number"), mask),
                     5,
                     1,
                 ),
             },
-            _layout(f"{kind}/11/other", (SUB_FUNCTION_ID,), 5),
+            _keyed(f"{kind}/11/other", (SUB_FUNCTION_ID,), 5),
         ),
     }
 
@@ -208,14 +208,14 @@ _RGBW_RANGE: tuple[Segment, ...] = (
     _INTERVAL,
 )
 _RGBW: dict[int, Layout | Variants] = {
-    6: _layout(
+    6: _keyed(
         "rgbw/6", (SUB_FUNCTION_ID, Scalar("step_size"), _RGBW_MASK, *_channels("")), 0
     ),
-    0: _layout("rgbw/0", _RGBW_TIME, 1),
-    1: _layout("rgbw/1", (*_RGBW_TIME, Scalar("cycle_count")), 2),
-    3: _layout("rgbw/3", _RGBW_RANGE, 3),
-    10: _layout("rgbw/10", _RGBW_RANGE, 4),
-    11: _layout("rgbw/11", (SUB_FUNCTION_ID, Reserved(1), _RGBW_MASK), 5),
+    0: _keyed("rgbw/0", _RGBW_TIME, 1),
+    1: _keyed("rgbw/1", (*_RGBW_TIME, Scalar("cycle_count")), 2),
+    3: _keyed("rgbw/3", _RGBW_RANGE, 3),
+    10: _keyed("rgbw/10", _RGBW_RANGE, 4),
+    11: _keyed("rgbw/11", (SUB_FUNCTION_ID, Reserved(1), _RGBW_MASK), 5),
 }
 
 
@@ -224,17 +224,17 @@ _RGBW: dict[int, Layout | Variants] = {
 _WW_MASK = Mask(None, 0, width=1)
 _POWER = (Scalar("power_level"), _seconds("power_time_s", 2, 10))
 _COLDNESS = (Scalar("coldness_level"), _seconds("coldness_time_s", 2, 10))
-_WW_MAX = _layout(
+_WW_MAX = _keyed(
     "WW/1/max",
     (SUB_FUNCTION_ID, _WW_MASK, Scalar("maximum"), Scalar("step_size"), _INTERVAL),
     1,
 )
-_WW_MIN = _layout(
+_WW_MIN = _keyed(
     "WW/1/min",
     (SUB_FUNCTION_ID, _WW_MASK, Scalar("minimum"), Scalar("step_size"), _INTERVAL),
     1,
 )
-_WW_MIN_MAX = _layout(
+_WW_MIN_MAX = _keyed(
     "WW/1/min-max",
     (
         SUB_FUNCTION_ID,
@@ -249,23 +249,23 @@ _WW_MIN_MAX = _layout(
 _WW: dict[int, Layout | Variants] = {
     0: Variants(
         {
-            0: _layout("WW/0/0", (Constant(0), _WW_MASK, *_POWER), 0, 0),
-            1: _layout("WW/0/1", (Constant(1), _WW_MASK, *_COLDNESS), 0, 1),
-            2: _layout("WW/0/2", (Constant(2), _WW_MASK, *_POWER, *_COLDNESS), 0, 2),
-            3: _layout(
+            0: _keyed("WW/0/0", (Constant(0), _WW_MASK, *_POWER), 0, 0),
+            1: _keyed("WW/0/1", (Constant(1), _WW_MASK, *_COLDNESS), 0, 1),
+            2: _keyed("WW/0/2", (Constant(2), _WW_MASK, *_POWER, *_COLDNESS), 0, 2),
+            3: _keyed(
                 "WW/0/3",
                 (Constant(3), _WW_MASK, *_POWER, Implied("from_memory", 0)),
                 0,
                 3,
             ),
-            4: _layout(
+            4: _keyed(
                 "WW/0/4",
                 (Constant(4), _WW_MASK, *_POWER, Implied("from_memory", 1)),
                 0,
                 3,
             ),
         },
-        _layout("WW/0/other", (SUB_FUNCTION_ID, _WW_MASK), 0),
+        _keyed("WW/0/other", (SUB_FUNCTION_ID, _WW_MASK), 0),
     ),
     1: Variants(
         {
@@ -276,15 +276,15 @@ _WW: dict[int, Layout | Variants] = {
             2: _WW_MIN_MAX,
             5: _WW_MIN_MAX,
         },
-        _layout("WW/1/other", (SUB_FUNCTION_ID, _WW_MASK), 1),
+        _keyed("WW/1/other", (SUB_FUNCTION_ID, _WW_MASK), 1),
     ),
 }
 
 
 # --- event ------------------------------------------------------------------
 
-_EVENT_U8 = _layout("event/any/u8", (Scalar("event", param=False),), 0, 0)
-_EVENT_U16 = _layout("event/any/u16le", (Scalar("event", 2, param=False),), 0, 0)
+_EVENT_U8 = _keyed("event/any/u8", (Scalar("event", param=False),), 0, 0)
+_EVENT_U16 = _keyed("event/any/u16le", (Scalar("event", 2, param=False),), 0, 0)
 
 
 def _event(func: int, data: bytes, context: Context) -> Layout | str:

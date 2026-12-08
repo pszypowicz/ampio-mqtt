@@ -32,9 +32,12 @@ class Action:
     reason. An undecoded action keeps every data byte in ``extra``."""
 
     destination: int
-    func: int  # the low nibble of the first head byte
+    # The func nibble, or the whole func byte of a protocol-25 action.
+    func: int
     dispatch_type: str | None  # the action type the destination resolves to
-    context: Context | None  # None when no layout could be read
+    # None only when no action type names the destination, or when the holder
+    # has no user mac.
+    context: Context | None
     layout: Layout | None  # None when undecoded
     values: tuple[Value, ...] = ()  # one per layout segment
     extra: bytes = b""  # the data past the layout; all of it when undecoded
@@ -52,18 +55,22 @@ class Action:
         """The named integer values, by name."""
         return {} if self.layout is None else fields_of(self.layout, self.values)
 
-    def _id(self, source: int | str | None) -> int | None:
+    def id_of(self, source: int | str) -> int:
+        """The id that a layout's id source gives: the constant, or the value
+        of the field it names."""
         return self.fields[source] if isinstance(source, str) else source
 
     @property
     def function_id(self) -> int | None:
-        """The semantic function id, or None."""
-        return None if self.layout is None else self._id(self.layout.function)
+        """The semantic function id, or None when undecoded."""
+        return None if self.layout is None else self.id_of(self.layout.function)
 
     @property
     def sub_function_id(self) -> int | None:
         """The sub-function id, or None."""
-        return None if self.layout is None else self._id(self.layout.sub_function)
+        if self.layout is None or self.layout.sub_function is None:
+            return None
+        return self.id_of(self.layout.sub_function)
 
     def _views(self) -> tuple[View, ...]:
         if self.layout is None or self.context is None:

@@ -13,26 +13,25 @@ import pytest
 
 from ampio_mqtt.logic import load_snapshot
 from ampio_mqtt.logic._actions import (
-    REGISTRY,
     Action,
     ActionDecoder,
     ActionError,
-    Context,
     Group,
-    Registry,
-    decode_data,
     encode_action,
 )
 from ampio_mqtt.logic._actions._action import action_head
+from ampio_mqtt.logic._actions._decode import REGISTRY, decode_data
 from ampio_mqtt.logic._actions._layout import (
     Bits,
     Constant,
+    Context,
     Data,
     Implied,
     Index,
     Layout,
     Leaf,
     Mask,
+    Registry,
     Reserved,
     Scalar,
     Segment,
@@ -151,9 +150,9 @@ def test_constant_writes_the_byte_as_read() -> None:
 
 @pytest.mark.parametrize("value", [-1, 256])
 def test_constant_and_index_refuse_a_value_that_is_not_a_byte(value: int) -> None:
-    with pytest.raises(ActionError, match="one byte"):
+    with pytest.raises(ActionError, match=f"from 0 to 255, not {value}"):
         Constant(7).write(value)
-    with pytest.raises(ActionError, match="one byte"):
+    with pytest.raises(ActionError, match=f"from 0 to 255, not {value}"):
         Index(None, 1).write(value)
 
 
@@ -257,7 +256,7 @@ def test_a_group_target_is_a_number() -> None:
 
 
 def _layout(*segments: Segment) -> Layout:
-    return Layout("t/0", "toy", tuple(segments))
+    return Layout("t/0", "toy", tuple(segments), function=0)
 
 
 def test_read_layout_reports_too_short_data_as_none() -> None:
@@ -338,20 +337,25 @@ _TOY_REST = Layout(
     "toy/rest",
     "toy",
     (Scalar("n"), Data("blob", width="n"), Reserved(1), Leaf("toy_sf", 4, 0)),
+    function=2,
 )
-_TOY_EVENT = Layout("event/any", "event", (Scalar("event"),))
-_TOY_ORDERED = Layout("toy/ordered", "toy", (Mask(None, 3, width=2),))
-_TOY_GROWING = Layout("toy/growing", "toy", (Scalar("n"), Data("d", width="n")))
-_TOY_REST_EXTRA = Layout("toy/restextra", "toy", (Data("d"),))
+_TOY_EVENT = Layout("event/any", "event", (Scalar("event"),), function=0)
+_TOY_ORDERED = Layout("toy/ordered", "toy", (Mask(None, 3, width=2),), function=0)
+_TOY_GROWING = Layout(
+    "toy/growing", "toy", (Scalar("n"), Data("d", width="n")), function=4
+)
+_TOY_REST_EXTRA = Layout("toy/restextra", "toy", (Data("d"),), function=0)
 _TOY_MID = Layout(
     "toy/mid",
     "toy",
     (Scalar("a"), Constant(3), Data("d"), Scalar("z", width=2)),
+    function=6,
 )
 _TOY_IO_FIELD = Layout(
     "toy/iofield",
     "toy",
     (Scalar("screen"), Mask("toy_sf", 3, width=1, io_field="screen", io_step=4)),
+    function=7,
 )
 
 
@@ -545,8 +549,9 @@ def test_a_number_list_hit_past_the_names_falls_to_the_direct_index() -> None:
     assert (action.function, action.sub_function) == ("LabelFour", "q")
 
 
-def test_a_layout_without_ids_has_no_names() -> None:
+def test_an_unlabeled_function_without_a_sub_function_id_has_no_names() -> None:
     action = _decoder().decode(_record(32, 3, b"\x01\x00"), _holder())
+    assert (action.function_id, action.sub_function_id) == (0, None)
     assert (action.function, action.sub_function) == (None, None)
 
 
@@ -699,6 +704,7 @@ def test_a_decoded_action_shows_params_arrays_and_opaque_names() -> None:
         "toy/views",
         "toy",
         (Scalar("pin", opaque=True), Data("blob", opaque=True), Scalar("n")),
+        function=0,
         secret=True,
     )
 
@@ -748,6 +754,28 @@ def test_event_is_none_for_a_decoded_action_of_another_type() -> None:
 def test_views_of_an_action_without_a_context_are_empty() -> None:
     action = Action(32, 0, "toy", None, _TOY, (7, 2, 11, Bits(1, (0,))))
     assert action.targets == ()
+
+
+def test_an_action_hashes_and_its_repr_names_no_catalogue_member() -> None:
+    names = Names(
+        {"toy_sf": _TOY_SF},
+        {"toy_table": 3},
+        {"toy_action": 4},
+        {"toy_sub_enum": {"toy_sub_member": 5}},
+    )
+    context = Context(_MAC, 9, 19, names)
+    action = decode_data("toy", 32, 0, b"\x07\x02\x0b\x05", context, _TOY_REGISTRY)
+    assert action.layout is _TOY
+    assert hash(action) == hash(replace(action))
+    members = [
+        *names.special_function,
+        *names.broadcast_table,
+        *names.action_id,
+        *names.sub_functions,
+        *(member for enum in names.sub_functions.values() for member in enum),
+    ]
+    shown = repr(action)
+    assert [member for member in members if member in shown] == []
 
 
 # --- the round-trip sweep -------------------------------------------------

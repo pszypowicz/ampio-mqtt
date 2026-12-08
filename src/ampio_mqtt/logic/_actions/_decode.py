@@ -27,7 +27,8 @@ from ._layout import (
 )
 from ._panels import PANELS
 
-# Every dispatch type with a parser. The family tasks add their registries.
+# Every dispatch type with a parser: the core, device, panel and gateway
+# registries, merged.
 REGISTRY = merged(CORE, DEVICES, PANELS, GATEWAYS)
 
 
@@ -65,7 +66,7 @@ def encode_action(action: Action, registry: Registry = REGISTRY) -> bytes:
     """The action's head and data bytes.
 
     Raises ActionError when the values do not write back to bytes that decode
-    as them. A decoded action always writes back.
+    as them. An action as decoded writes back.
     """
     head = action_head(action.destination, action.func)
     if action.layout is None:
@@ -135,21 +136,20 @@ class ActionDecoder:
         return self._named(action)
 
     def _named(self, action: Action) -> Action:
-        if action.layout is None:
+        layout = action.layout
+        if layout is None:
             return action
-        kind = action.layout.type
-        function_id, sub_id = action.function_id, action.sub_function_id
-        labels = self._catalogue.function_labels.get(kind, {})
-        function = None if function_id is None else labels.get(function_id)
-        sub = self._sub_function(kind, function_id, sub_id)
-        return replace(action, function=function, sub_function=sub)
+        function_id = action.id_of(layout.function)
+        labels = self._catalogue.function_labels.get(layout.type, {})
+        sub = self._sub_function(layout.type, function_id, action.sub_function_id)
+        return replace(action, function=labels.get(function_id), sub_function=sub)
 
     def _sub_function(
-        self, kind: str, function_id: int | None, sub_id: int | None
+        self, kind: str, function_id: int, sub_id: int | None
     ) -> str | None:
         """The sub-name at the position whose number equals the id, else at the
         id as a direct index, else None."""
-        if function_id is None or sub_id is None:
+        if sub_id is None:
             return None
         value = self._catalogue.enums["action_type"][kind]
         entry = self._catalogue.functions.get(f"{value}_{function_id}")
@@ -158,4 +158,4 @@ class ActionDecoder:
         names = entry.sub_names
         if sub_id in entry.f_no and entry.f_no.index(sub_id) < len(names):
             return names[entry.f_no.index(sub_id)]
-        return names[sub_id] if 0 <= sub_id < len(names) else None
+        return names[sub_id] if sub_id < len(names) else None

@@ -46,7 +46,9 @@ class _Section:
     """A part of the bundle, as messages name it, and the anchor that finds it."""
 
     words: str
-    anchor: str  # an enum member, literal text, a regular expression, or a description of the shape
+    # An enum member, literal text, a regular expression, or a description of
+    # the shape.
+    anchor: str
     regex: bool = False
 
     def error(self, reason: str) -> CatalogueError:

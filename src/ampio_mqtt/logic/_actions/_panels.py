@@ -22,9 +22,9 @@ from ._layout import (
     Reserved,
     Scalar,
     Segment,
-    Selector,
     by_func,
     keyed_layout,
+    temperature,
 )
 
 # The special functions of the screen-number and multizone targets. They do
@@ -36,32 +36,27 @@ LCD_MULTIZONE = "LCD_SET_MULTIZONE"
 _PROVEN = frozenset({"BackLightRGWB/0", "lightPercentNoLcd/0"})
 
 # The family's layout builder.
-_layout = partial(keyed_layout, proven=_PROVEN)
-
-
-def _func_0(layout: Layout) -> Selector:
-    """The selector of a type whose one layout is func 0."""
-    return by_func(layout.type, {0: layout})
+_keyed = partial(keyed_layout, proven=_PROVEN)
 
 
 # --- BackLightRGWB, BackLightRgbOld, StatusLightRGB -------------------------
 
 _COLOR = (Scalar("red"), Scalar("green"), Scalar("blue"))
 _LIGHT_MASK = Mask(None, 0)
-_BACKLIGHT_RGBW = _layout(
+_BACKLIGHT_RGBW = _keyed(
     "BackLightRGWB/0", (SUB_FUNCTION_ID, *_COLOR, Scalar("white"), _LIGHT_MASK), 0
 )
-_BACKLIGHT_RGB_OLD = _layout(
+_BACKLIGHT_RGB_OLD = _keyed(
     "BackLightRgbOld/0", (SUB_FUNCTION_ID, *_COLOR, _LIGHT_MASK), 0
 )
-_STATUS_LIGHT = _layout("StatusLightRGB/0", (SUB_FUNCTION_ID, *_COLOR, _LIGHT_MASK), 0)
+_STATUS_LIGHT = _keyed("StatusLightRGB/0", (SUB_FUNCTION_ID, *_COLOR, _LIGHT_MASK), 0)
 
 
 # --- lightPercent, lightPercentNoLcd, KeyLock -------------------------------
 
 # The one target of an action on the whole panel, which no byte names.
 _PANEL = Leaf(None, 0, 0)
-_LIGHT_PERCENT = _layout(
+_LIGHT_PERCENT = _keyed(
     "lightPercent/0",
     (
         Scalar("backlight_percent"),
@@ -72,13 +67,13 @@ _LIGHT_PERCENT = _layout(
     0,
     0,
 )
-_LIGHT_PERCENT_NO_LCD = _layout(
+_LIGHT_PERCENT_NO_LCD = _keyed(
     "lightPercentNoLcd/0",
     (Scalar("backlight_percent"), Scalar("status_light_percent"), _PANEL),
     0,
     0,
 )
-_KEY_LOCK = _layout(
+_KEY_LOCK = _keyed(
     "KeyLock/0",
     (SUB_FUNCTION_ID, Scalar("duration_s", 2, divisor=100), _PANEL),
     0,
@@ -89,7 +84,7 @@ _KEY_LOCK = _layout(
 
 # Bit b of the mask names the icon at io 4 * screen_number + b. All 8 bits
 # count, so bits 4-7 name the next screen's icons.
-_LCD_ICONS = _layout(
+_LCD_ICONS = _keyed(
     "LcdIcons/0",
     (
         SUB_FUNCTION_ID,
@@ -102,7 +97,7 @@ _LCD_ICONS = _layout(
 
 # --- LcdSetScNoAndMultizone -------------------------------------------------
 
-_SCREEN_NUMBER = _layout(
+_SCREEN_NUMBER = _keyed(
     "LcdSetScNo/1",
     (Constant(1), Scalar("screen_number"), Leaf(LCD_SCREEN, 0, 0)),
     0,
@@ -110,15 +105,10 @@ _SCREEN_NUMBER = _layout(
 )
 
 
-def _zone_temperature(name: str) -> Scalar:
-    """A temperature in tenths of a degree, written 1000 above its value."""
-    return Scalar(name, 2, signed=True, divisor=10, offset=-1000)
-
-
 def _multizone(code: int, sub: int, *fields: Segment) -> Layout:
     """The multizone layout of one zone code, whose sub-function id is
     ``sub``."""
-    return _layout(
+    return _keyed(
         f"LcdSetMultizone/0/{code}",
         (
             Constant(0),
@@ -138,9 +128,9 @@ _MULTIZONE = {
     0: _multizone(0, 0, Scalar("zone_number"), Reserved(4)),
     1: _multizone(1, 1, Reserved(1), Scalar("zone_mask", 4)),
     2: _multizone(2, 2, Reserved(1), Scalar("zone_mask", 4)),
-    10: _multizone(10, 3, _zone_temperature("temperature_c"), Reserved(1)),
-    11: _multizone(11, 4, _zone_temperature("upper_limit_c"), _STEP),
-    12: _multizone(12, 5, _zone_temperature("lower_limit_c"), _STEP),
+    10: _multizone(10, 3, temperature("temperature_c"), Reserved(1)),
+    11: _multizone(11, 4, temperature("upper_limit_c"), _STEP),
+    12: _multizone(12, 5, temperature("lower_limit_c"), _STEP),
 }
 
 
@@ -163,14 +153,14 @@ def _screen_or_zone(func: int, data: bytes, context: Context) -> Layout | str:
 
 PANELS = Registry(
     {
-        "BackLightRGWB": _func_0(_BACKLIGHT_RGBW),
-        "BackLightRgbOld": _func_0(_BACKLIGHT_RGB_OLD),
-        "StatusLightRGB": _func_0(_STATUS_LIGHT),
-        "lightPercent": _func_0(_LIGHT_PERCENT),
-        "lightPercentNoLcd": _func_0(_LIGHT_PERCENT_NO_LCD),
+        "BackLightRGWB": by_func("BackLightRGWB", {0: _BACKLIGHT_RGBW}),
+        "BackLightRgbOld": by_func("BackLightRgbOld", {0: _BACKLIGHT_RGB_OLD}),
+        "StatusLightRGB": by_func("StatusLightRGB", {0: _STATUS_LIGHT}),
+        "lightPercent": by_func("lightPercent", {0: _LIGHT_PERCENT}),
+        "lightPercentNoLcd": by_func("lightPercentNoLcd", {0: _LIGHT_PERCENT_NO_LCD}),
         "LcdSetScNoAndMultizone": _screen_or_zone,
-        "LcdIcons": _func_0(_LCD_ICONS),
-        "KeyLock": _func_0(_KEY_LOCK),
+        "LcdIcons": by_func("LcdIcons", {0: _LCD_ICONS}),
+        "KeyLock": by_func("KeyLock", {0: _KEY_LOCK}),
     },
     tuple(("special_function", name) for name in (LCD_SCREEN, LCD_MULTIZONE)),
     frozenset({"LcdSetScNo", "LcdSetMultizone"}),

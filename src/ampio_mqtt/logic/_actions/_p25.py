@@ -28,7 +28,7 @@ from ._layout import (
 )
 
 # No record on the reference install decodes to a protocol-25 layout.
-_layout = partial(keyed_layout, proven=frozenset())
+_keyed = partial(keyed_layout, proven=frozenset())
 
 
 def _mask_length(length: int) -> str:
@@ -61,7 +61,7 @@ def _single_target(
             SUB_FUNCTION_ID,
             *fields[function],
         )
-        return _layout(f"{kind}/{function}", segments, function)
+        return _keyed(f"{kind}/{function}", segments, function)
 
     return select
 
@@ -105,7 +105,7 @@ _U8_ENUM_P25 = _single_target(
 _WORKING_MODE = by_func(
     "WorkingMode",
     {
-        0: _layout(
+        0: _keyed(
             "WorkingMode/0",
             (Index(None, 0), SUB_FUNCTION_ID, Scalar("mode"), Scalar("priority")),
             0,

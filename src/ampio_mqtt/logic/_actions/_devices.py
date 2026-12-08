@@ -14,7 +14,6 @@ from functools import partial
 
 from ._layout import (
     SUB_FUNCTION_ID,
-    ActionError,
     Constant,
     Context,
     Group,
@@ -28,8 +27,11 @@ from ._layout import (
     Variants,
     View,
     by_func,
+    integer,
     keyed_layout,
     leaf,
+    temperature,
+    unsigned,
 )
 
 # The special functions that a DALI address names: one device, one group, or
@@ -42,22 +44,7 @@ DALI_BROADCAST = "DALI_BROADCAST_CNT"
 _PROVEN = frozenset({"rol/0"})
 
 # The family's layout builder.
-_layout = partial(keyed_layout, proven=_PROVEN)
-
-
-def _integer(value: Value, what: str) -> int:
-    if not isinstance(value, int):
-        raise ActionError(f"{what} needs an integer, not {value!r}")
-    return value
-
-
-def _unsigned(value: Value, width: int, what: str) -> bytes:
-    """The bytes of an unsigned number, big-endian."""
-    number = _integer(value, what)
-    top = (1 << 8 * width) - 1
-    if not 0 <= number <= top:
-        raise ActionError(f"{what} needs a number from 0 to {top}, not {number}")
-    return number.to_bytes(width, "big")
+_keyed = partial(keyed_layout, proven=_PROVEN)
 
 
 # --- the segments of this family --------------------------------------------
@@ -80,10 +67,10 @@ class DaliCoreAddress:
         return raw[0]
 
     def write(self, value: Value) -> bytes:
-        return _unsigned(value, 1, "a DALI address")
+        return unsigned(value, 1, "a DALI address")
 
     def view(self, value: Value, context: Context, fields: Mapping[str, int]) -> View:
-        address = _integer(value, "a DALI address") >> 1
+        address = integer(value, "a DALI address") >> 1
         if address == 127:
             return _dali_target(context, DALI_BROADCAST, 0)
         if address & 64:
@@ -103,10 +90,10 @@ class DaliAmpioAddress:
         return raw[0]
 
     def write(self, value: Value) -> bytes:
-        return _unsigned(value, 1, "a DALI address")
+        return unsigned(value, 1, "a DALI address")
 
     def view(self, value: Value, context: Context, fields: Mapping[str, int]) -> View:
-        address = _integer(value, "a DALI address")
+        address = integer(value, "a DALI address")
         if address & 128:
             return _dali_target(context, DALI_BROADCAST, 0)
         if address & 64:
@@ -128,10 +115,10 @@ class Group12:
         return int.from_bytes(raw, "big")
 
     def write(self, value: Value) -> bytes:
-        return _unsigned(value, 2, "a group field")
+        return unsigned(value, 2, "a group field")
 
     def view(self, value: Value, context: Context, fields: Mapping[str, int]) -> View:
-        number = _integer(value, "a group field")
+        number = integer(value, "a group field")
         group = number >> 12 << 8 | number & 255
         kind = number >> 8 & 15
         return View(targets=(Group(group),), params={self.kind_param: kind})
@@ -142,7 +129,7 @@ class Group12:
 # The one target of a buzzer action, which no byte names.
 _BUZZER = Leaf(None, 0, 0)
 _BUZZER_LAYOUTS: dict[int, Layout | Variants] = {
-    0: _layout(
+    0: _keyed(
         "buzzer/0",
         (
             _BUZZER,
@@ -152,7 +139,7 @@ _BUZZER_LAYOUTS: dict[int, Layout | Variants] = {
         ),
         0,
     ),
-    1: _layout(
+    1: _keyed(
         "buzzer/1",
         (
             _BUZZER,
@@ -170,7 +157,7 @@ _BUZZER_LAYOUTS: dict[int, Layout | Variants] = {
     ),
 }
 _BUZZER_OLD: dict[int, Layout | Variants] = {
-    0: _layout(
+    0: _keyed(
         "BuzzerOld/0",
         (
             _BUZZER,
@@ -187,7 +174,7 @@ _BUZZER_OLD: dict[int, Layout | Variants] = {
 
 _ROL_MASK = Mask(None, 0)
 _ROL: dict[int, Layout | Variants] = {
-    0: _layout(
+    0: _keyed(
         "rol/0",
         (
             SUB_FUNCTION_ID,
@@ -199,7 +186,7 @@ _ROL: dict[int, Layout | Variants] = {
     ),
     1: Variants(
         {
-            0: _layout(
+            0: _keyed(
                 "rol/1/set",
                 (
                     Constant(0),
@@ -213,7 +200,7 @@ _ROL: dict[int, Layout | Variants] = {
                 0,
             ),
         },
-        _layout(
+        _keyed(
             "rol/1/step",
             (
                 SUB_FUNCTION_ID,
@@ -244,30 +231,26 @@ _MRT_CLASS: Mapping[int | None, str] = {
 def _mrt_layouts(suffix: str, offset: int) -> dict[int, Layout | Variants]:
     """The mrt layouts of one class, whose temperatures read ``offset`` from
     the raw value, in tenths of a degree."""
-
-    def temperature(name: str) -> Scalar:
-        return Scalar(name, 2, signed=True, divisor=10, offset=offset)
-
     mask = Mask(None, 0)
     return {
-        0: _layout(
+        0: _keyed(
             f"mrt/0/{suffix}",
             (
                 SUB_FUNCTION_ID,
                 mask,
-                temperature("temperature_c"),
-                temperature("temperature_after_delay_c"),
+                temperature("temperature_c", offset),
+                temperature("temperature_after_delay_c", offset),
                 Scalar("delay_min", 2, divisor=6000),
                 Scalar("duration_min", 2, divisor=6000),
             ),
             0,
         ),
-        1: _layout(
+        1: _keyed(
             f"mrt/1/{suffix}",
             (
                 SUB_FUNCTION_ID,
                 mask,
-                temperature("temperature_limit_c"),
+                temperature("temperature_limit_c", offset),
                 Scalar("step_c", divisor=10),
                 Scalar("interval_s", divisor=100),
             ),
@@ -295,19 +278,19 @@ def _mrt(func: int, data: bytes, context: Context) -> Layout | str:
 
 # --- dali -------------------------------------------------------------------
 
-_DALI_DIRECT = _layout(
+_DALI_DIRECT = _keyed(
     "dali/0/dapc", (DaliCoreAddress(), Scalar("level"), Reserved(1)), 0, 1000
 )
-_DALI_COMMAND = _layout(
+_DALI_COMMAND = _keyed(
     "dali/0/command", (DaliCoreAddress(), SUB_FUNCTION_ID, Reserved(1)), 0
 )
 _DALI_INTERVAL = Scalar("interval_s", divisor=10)
 _DALI_BY_FUNC = by_func(
     "dali",
     {
-        6: _layout("dali/6", (SUB_FUNCTION_ID, DaliAmpioAddress(), Scalar("level")), 1),
-        8: _layout("dali/8", (DaliAmpioAddress(), SUB_FUNCTION_ID, _DALI_INTERVAL), 2),
-        10: _layout(
+        6: _keyed("dali/6", (SUB_FUNCTION_ID, DaliAmpioAddress(), Scalar("level")), 1),
+        8: _keyed("dali/8", (DaliAmpioAddress(), SUB_FUNCTION_ID, _DALI_INTERVAL), 2),
+        10: _keyed(
             "dali/10",
             (
                 SUB_FUNCTION_ID,
@@ -319,13 +302,13 @@ _DALI_BY_FUNC = by_func(
         ),
         1: Variants(
             {
-                0: _layout(
+                0: _keyed(
                     "dali/1/warmth",
                     (Constant(0), DaliAmpioAddress(), Scalar("color_temperature_k", 2)),
                     4,
                     0,
                 ),
-                1: _layout(
+                1: _keyed(
                     "dali/1/rgbw",
                     (
                         Constant(1),
@@ -336,7 +319,7 @@ _DALI_BY_FUNC = by_func(
                     1,
                 ),
             },
-            _layout("dali/1/other", (SUB_FUNCTION_ID, DaliAmpioAddress()), 4),
+            _keyed("dali/1/other", (SUB_FUNCTION_ID, DaliAmpioAddress()), 4),
         ),
     },
 )
@@ -352,7 +335,7 @@ def _dali(func: int, data: bytes, context: Context) -> Layout | str:
 
 # --- GroupControl -----------------------------------------------------------
 
-_GROUP_CONTROL = _layout(
+_GROUP_CONTROL = _keyed(
     "GroupControl/any",
     (SUB_FUNCTION_ID, Group12("kind"), Scalar("attribute"), Scalar("value")),
     0,
