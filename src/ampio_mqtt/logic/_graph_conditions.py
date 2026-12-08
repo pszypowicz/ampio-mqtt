@@ -290,12 +290,14 @@ def rewrite_json(
     holds and the sub-name at the sub-function id's index is ``REWRITE``.
     Unless ``reveal``, a secret action's flags read ``***``.
     """
-    if action.layout is None:
+    layout = action.layout
+    if layout is None:
         return {}
     if action.secret and not reveal:
         return {"rewrite_gate": MASKED, "rewrite": MASKED}
-    entry = function_entry(catalogue, action)
+    function_id = action.id_of(layout.function)
+    entry = function_entry(catalogue, layout, function_id)
     names = () if entry is None else entry.sub_names
-    gate = bool(_sub_name(names, action.function_id))
+    gate = bool(_sub_name(names, function_id))
     rewrite = gate and _sub_name(names, action.sub_function_id) == REWRITE
     return {"rewrite_gate": gate, "rewrite": rewrite}

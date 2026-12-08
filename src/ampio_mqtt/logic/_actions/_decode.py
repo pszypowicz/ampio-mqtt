@@ -20,6 +20,7 @@ from ._gateways import GATEWAYS
 from ._layout import (
     ActionError,
     Context,
+    Layout,
     Registry,
     merged,
     read_layout,
@@ -93,14 +94,13 @@ def encode_action(action: Action, registry: Registry = REGISTRY) -> bytes:
     return head + data
 
 
-def function_entry(catalogue: Catalogue, action: Action) -> FunctionEntry | None:
-    """The function table's entry ``<semantic type value>_<function id>`` for
-    ``action``, or None when the action is undecoded or the table lacks it."""
-    layout = action.layout
-    if layout is None:
-        return None
+def function_entry(
+    catalogue: Catalogue, layout: Layout, function_id: int
+) -> FunctionEntry | None:
+    """The function table's entry ``<semantic type value>_<function id>`` for an
+    action of ``layout``, or None when the table lacks it."""
     value = catalogue.enums["action_type"][layout.type]
-    return catalogue.functions.get(f"{value}_{action.function_id}")
+    return catalogue.functions.get(f"{value}_{function_id}")
 
 
 def _sub_function(entry: FunctionEntry | None, sub_id: int | None) -> str | None:
@@ -162,6 +162,6 @@ class ActionDecoder:
             return action
         function_id = action.id_of(layout.function)
         labels = self._catalogue.function_labels.get(layout.type, {})
-        entry = function_entry(self._catalogue, action)
+        entry = function_entry(self._catalogue, layout, function_id)
         sub = _sub_function(entry, action.sub_function_id)
         return replace(action, function=labels.get(function_id), sub_function=sub)

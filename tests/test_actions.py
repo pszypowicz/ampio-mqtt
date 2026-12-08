@@ -565,14 +565,9 @@ def test_the_function_entry_is_keyed_by_the_type_value_and_the_function_id() -> 
     catalogue = _catalogue()
     named = _decoder().decode(_record(32, 0, b"\x07\x02\x00\x01"), _holder())
     assert (named.type, named.function_id) == ("toy", 2)
-    assert function_entry(catalogue, named) is catalogue.functions["5_2"]
-    missing = _decoder().decode(_record(32, 0, b"\x07\x03\x00\x01"), _holder())
-    assert function_entry(catalogue, missing) is None
-
-
-def test_an_undecoded_action_has_no_function_entry() -> None:
-    undecoded = _decoder().decode(_record(16, 0, b"\x01"), _holder())
-    assert function_entry(_catalogue(), undecoded) is None
+    assert named.layout is not None
+    assert function_entry(catalogue, named.layout, 2) is catalogue.functions["5_2"]
+    assert function_entry(catalogue, named.layout, 3) is None
 
 
 def test_a_catalogue_without_the_action_type_is_refused() -> None:

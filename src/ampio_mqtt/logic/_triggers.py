@@ -724,7 +724,7 @@ def _clock_term(scope: _Scope, index: int, term: Term) -> list[State]:
 
 
 # One thermostat: two 2-byte temperatures, then a status word at byte 6.
-_THERMOSTAT_WORDS: Mapping[int, tuple[SubId, _Convert]] = {
+_THERMOSTAT_WORDS: Mapping[int, tuple[Member, _Convert]] = {
     2: (("sub_function_thermostat", "MeansTemp"), lambda raw: (raw - 1000) / 10),
     4: (("sub_function_thermostat", "SetTemp"), lambda raw: (raw - 1000) / 10),
 }
@@ -874,7 +874,7 @@ def _gesture_term(scope: _Scope, index: int, term: Term) -> list[State]:
     return [_value(scope, index, term, layout.sub_sf_id, io, _same, wide=False)]
 
 
-_AMPLIFIER: Mapping[int, tuple[SubId, _Convert]] = {
+_AMPLIFIER: Mapping[int, tuple[Member, _Convert]] = {
     2: (("sub_function_amplifier", "MAMP_AMP_SRC"), _same),
     3: (("sub_function_amplifier", "MAMP_AMP_VOL"), _same),
     4: (("sub_function_amplifier", "MAMP_AMP_BASS"), lambda raw: raw - 100),
@@ -882,7 +882,7 @@ _AMPLIFIER: Mapping[int, tuple[SubId, _Convert]] = {
     6: (("sub_function_amplifier", "MAMP_AMP_TREBLE"), lambda raw: raw - 100),
     7: (("sub_function_amplifier", "MAMP_AMP_TEMPERATURE"), lambda raw: raw - 100),
 }
-_TUNER: Mapping[int, tuple[SubId, _Convert]] = {
+_TUNER: Mapping[int, tuple[Member, _Convert]] = {
     4: (("sub_function_tuner", "MAMP_TUNER_FREQ"), lambda raw: (raw + 875) / 10),
     5: (("sub_function_tuner", "MAMP_TUNER_PROG_NUM"), _same),
     6: (("sub_function_tuner", "MAMP_TUNER_RSSI"), _same),
@@ -934,8 +934,7 @@ def trigger_members() -> Iterator[Member]:
         *_TUNER.values(),
     )
     for sub, _ in fields:
-        if not isinstance(sub, int):
-            yield sub
+        yield sub
     yield from (_ROLLER_POSITION, _ROLLER_MOVEMENT, _ROLLER_SLAT, _ROLLER_LOCK)
     yield from (_SCREEN, _SCREEN_INPUT, _REMOTE_SHORT, _REMOTE_LONG, _REMOTE_NUMBER)
     yield from (_WW_POWER, _WW_COLDNESS)

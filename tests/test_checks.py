@@ -1528,8 +1528,8 @@ def _masking_violations(masked: LogicGraph, revealed: LogicGraph) -> int:
     A revealed value that is already equal to its masked form (a bare URL
     with no path, a kept output list or object id) is a legitimate equality,
     so a url, outputs or object_id field is compared with the rule's form and
-    not required to differ. A text or hidden field always differs, even when empty, because
-    its masked form carries a mask.
+    not required to differ. A text or hidden field always differs, even when
+    empty, because its masked form carries a mask.
     """
     shown = {row["id"]: row for row in revealed.document["integrations"]}
     hidden = {row["id"]: row for row in masked.document["integrations"]}
