@@ -12,7 +12,6 @@ from typing import Any
 
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _GROUP = re.compile(r"conditionGroup_([1-9][0-9]*)")
-_TMP = "_tmp"
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,8 +54,9 @@ def iso_created(ms: int) -> str:
 
 
 def _is_description_key(key: str) -> bool:
-    base = key.removesuffix(_TMP)
-    return base.startswith("0|")
+    # A `_tmp` row starts like its base key and keeps its own key, so it is a
+    # description row that never matches a record.
+    return key.startswith("0|")
 
 
 def _read_value(value: object) -> tuple[int | None, str | None, str | None]:

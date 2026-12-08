@@ -120,7 +120,7 @@ def test_refused_rows_keep_the_rest(row: Any, reason: str) -> None:
     [
         (5, "the value is not a string"),
         ("%%%", "the value is not base64 of UTF-8 text"),
-        ("é", "the value is not base64 of UTF-8 text"),
+        ("\u00e9", "the value is not base64 of UTF-8 text"),
         (base64.b64encode(b"\xff").decode(), "the value is not base64 of UTF-8 text"),
         (base64.b64encode(b"{").decode(), "the value is not a JSON object"),
         (base64.b64encode(b"[1]").decode(), "the value is not a JSON object"),
