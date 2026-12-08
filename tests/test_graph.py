@@ -317,6 +317,7 @@ def resolved(record: ConditionRecord) -> object:
                 "leaves": [flag(0), flag(1)],
                 "term": 1,
                 "via": "fixed",
+                "in_tree": True,
             },
         ),
         (
@@ -468,6 +469,7 @@ def test_an_or_trigger_keeps_a_raw_state_in_the_tree() -> None:
                     "leaves": [flag(0), flag(1)],
                     "term": 0,
                     "via": "fixed",
+                    "in_tree": True,
                 }
             ],
         },

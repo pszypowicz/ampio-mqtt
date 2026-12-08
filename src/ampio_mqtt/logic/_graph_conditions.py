@@ -125,8 +125,8 @@ def state_json(state: State, broadcast_type: int) -> JsonObject:
     """One state of a trigger or a link entry read from ``broadcast_type``.
 
     A predicate on a leaf outside the source module's tree takes the
-    unresolved form with that leaf. A raw state with such a leaf adds
-    ``"in_tree": false``.
+    unresolved form with that leaf. A raw state keeps its form, and its
+    ``in_tree`` is false when any of its leaves is outside that tree.
     """
     if isinstance(state, Predicate):
         if not state.in_tree:
@@ -150,7 +150,7 @@ def state_json(state: State, broadcast_type: int) -> JsonObject:
             "bit": state.bit,
         }
     if isinstance(state, RawPredicate):
-        raw: JsonObject = {
+        return {
             "raw": True,
             "op": state.op,
             "mask": state.mask,
@@ -158,10 +158,8 @@ def state_json(state: State, broadcast_type: int) -> JsonObject:
             "leaves": list(state.leaves),
             "term": state.term,
             "via": state.via.value,
+            "in_tree": state.in_tree,
         }
-        if not state.in_tree:
-            raw["in_tree"] = False
-        return raw
     return _unresolved(
         None,
         state.reason,
