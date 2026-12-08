@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from .._catalogue import ActionFallback, Catalogue
+from .._catalogue import ActionFallback, Catalogue, FunctionEntry
 from .._codec import ConditionRecord
 from .._legacy import check_names
 from .._modulemap import ModuleAction, ModuleMap
@@ -93,6 +93,27 @@ def encode_action(action: Action, registry: Registry = REGISTRY) -> bytes:
     return head + data
 
 
+def function_entry(catalogue: Catalogue, action: Action) -> FunctionEntry | None:
+    """The function table's entry ``<semantic type value>_<function id>`` for
+    ``action``, or None when the action is undecoded or the table lacks it."""
+    layout = action.layout
+    if layout is None:
+        return None
+    value = catalogue.enums["action_type"][layout.type]
+    return catalogue.functions.get(f"{value}_{action.function_id}")
+
+
+def _sub_function(entry: FunctionEntry | None, sub_id: int | None) -> str | None:
+    """The sub-name at the position whose number equals the id, else at the id
+    as a direct index, else None."""
+    if entry is None or sub_id is None:
+        return None
+    names = entry.sub_names
+    if sub_id in entry.f_no and entry.f_no.index(sub_id) < len(names):
+        return names[entry.f_no.index(sub_id)]
+    return names[sub_id] if sub_id < len(names) else None
+
+
 class ActionDecoder:
     """Decodes record actions with one catalogue's maps and names.
 
@@ -141,21 +162,6 @@ class ActionDecoder:
             return action
         function_id = action.id_of(layout.function)
         labels = self._catalogue.function_labels.get(layout.type, {})
-        sub = self._sub_function(layout.type, function_id, action.sub_function_id)
+        entry = function_entry(self._catalogue, action)
+        sub = _sub_function(entry, action.sub_function_id)
         return replace(action, function=labels.get(function_id), sub_function=sub)
-
-    def _sub_function(
-        self, kind: str, function_id: int, sub_id: int | None
-    ) -> str | None:
-        """The sub-name at the position whose number equals the id, else at the
-        id as a direct index, else None."""
-        if sub_id is None:
-            return None
-        value = self._catalogue.enums["action_type"][kind]
-        entry = self._catalogue.functions.get(f"{value}_{function_id}")
-        if entry is None:
-            return None
-        names = entry.sub_names
-        if sub_id in entry.f_no and entry.f_no.index(sub_id) < len(names):
-            return names[entry.f_no.index(sub_id)]
-        return names[sub_id] if sub_id < len(names) else None

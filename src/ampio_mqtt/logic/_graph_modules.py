@@ -17,8 +17,8 @@ from typing import Any
 from ._catalogue import Catalogue, is_kind
 from ._codec import LinkTable
 from ._graph_conditions import JsonObject, written_mac
-from ._leaves import CAN_GROUP, leaf_tree, parse_leaf_key
-from ._modulemap import ModuleMap, build_module_maps
+from ._leaves import CAN_GROUP, parse_leaf_key
+from ._modulemap import LeafTrees, ModuleMap, build_module_maps
 from ._names import can_name, module_names
 
 # Adds an unsupported entry: the module's mac, the record's ordinal, the byte
@@ -68,15 +68,21 @@ class ModuleEntry:
 class DeviceEntries:
     """The device list's entries and their maps.
 
-    Raises :class:`CatalogueError` when the catalogue lacks a member name the
-    module maps use.
+    ``trees`` holds the leaf trees of the entries' modules, built with
+    ``catalogue``. Raises :class:`CatalogueError` when the catalogue lacks a
+    member name the module maps use.
     """
 
     def __init__(
-        self, devices: Sequence[object], catalogue: Catalogue, report: Report
+        self,
+        devices: Sequence[object],
+        catalogue: Catalogue,
+        trees: LeafTrees,
+        report: Report,
     ) -> None:
         self.maps = build_module_maps(devices, catalogue)
         self._catalogue = catalogue
+        self._trees = trees
         self._report = report
         self._rows: dict[int, Mapping[str, Any]] = {
             index: row for index, row in enumerate(devices) if isinstance(row, dict)
@@ -86,7 +92,6 @@ class DeviceEntries:
             value: name for name, value in catalogue.enums["special_function"].items()
         }
         self._names: dict[int, Mapping[tuple[int, int], str | None]] = {}
-        self._trees: dict[int, frozenset[str]] = {}
 
     def entry(self, module: ModuleMap) -> ModuleEntry | None:
         """Report what one device entry cannot give, and return its module
@@ -170,7 +175,7 @@ class DeviceEntries:
             names = self._module_names(source.index)
             name = can_name(names, self._catalogue, address)
             if source.refusal is None:
-                in_tree = key in self._tree(source, address.mac)
+                in_tree = key in self._trees.tree(source, address.mac)
             else:
                 in_tree = None
         member = self._members.get(address.sf_id)
@@ -187,15 +192,6 @@ class DeviceEntries:
             "can_name": name,
             "in_tree": in_tree,
         }
-
-    def _tree(self, module: ModuleMap, user_mac: int) -> frozenset[str]:
-        """The leaf tree of ``module``, whose user mac is ``user_mac``, built
-        once."""
-        tree = self._trees.get(module.index)
-        if tree is None:
-            tree = leaf_tree(user_mac, module.supported, self._catalogue)
-            self._trees[module.index] = tree
-        return tree
 
     def _module_names(self, index: int) -> Mapping[tuple[int, int], str | None]:
         """The CAN names in one entry's descriptions field. A field that is

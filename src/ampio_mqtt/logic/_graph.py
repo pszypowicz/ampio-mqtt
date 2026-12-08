@@ -40,6 +40,7 @@ from ._graph_modules import DeviceEntries, ModuleEntry
 from ._graph_scenes import read_scenes
 from ._leaves import LeafKeyError, parse_leaf_key
 from ._mask import MASKED, masked_text
+from ._modulemap import LeafTrees
 from ._snapshot import LogicSnapshot, captured_text
 from ._triggers import (
     BroadcastTrigger,
@@ -151,8 +152,9 @@ class _Decoder:
         self._reveal = reveal
         self._unsupported: list[JsonObject] = []
         devices = snapshot.device_list["devices"]
-        self._entries = DeviceEntries(devices, catalogue, self._report)
-        self._resolver = TriggerResolver(self._entries.maps, catalogue)
+        trees = LeafTrees(catalogue)
+        self._entries = DeviceEntries(devices, catalogue, trees, self._report)
+        self._resolver = TriggerResolver(self._entries.maps, catalogue, trees)
         self._actions = ActionDecoder(catalogue)
         self._data = read_data(snapshot.data)
         self._conditions: list[JsonObject] = []

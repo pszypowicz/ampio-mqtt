@@ -23,6 +23,7 @@ from ampio_mqtt.logic._actions import (
     _gateways,
     _panels,
     encode_action,
+    function_entry,
 )
 from ampio_mqtt.logic._actions._action import action_head
 from ampio_mqtt.logic._actions._decode import REGISTRY, decode_data
@@ -558,6 +559,20 @@ def test_an_unlabeled_function_without_a_sub_function_id_has_no_names() -> None:
     action = _decoder().decode(_record(32, 3, b"\x01\x00"), _holder())
     assert (action.function_id, action.sub_function_id) == (0, None)
     assert (action.function, action.sub_function) == (None, None)
+
+
+def test_the_function_entry_is_keyed_by_the_type_value_and_the_function_id() -> None:
+    catalogue = _catalogue()
+    named = _decoder().decode(_record(32, 0, b"\x07\x02\x00\x01"), _holder())
+    assert (named.type, named.function_id) == ("toy", 2)
+    assert function_entry(catalogue, named) is catalogue.functions["5_2"]
+    missing = _decoder().decode(_record(32, 0, b"\x07\x03\x00\x01"), _holder())
+    assert function_entry(catalogue, missing) is None
+
+
+def test_an_undecoded_action_has_no_function_entry() -> None:
+    undecoded = _decoder().decode(_record(16, 0, b"\x01"), _holder())
+    assert function_entry(_catalogue(), undecoded) is None
 
 
 def test_a_catalogue_without_the_action_type_is_refused() -> None:

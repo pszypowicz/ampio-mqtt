@@ -15,6 +15,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
 from ._catalogue import Catalogue, is_kind
+from ._leaves import leaf_tree
 from ._legacy import (
     Device,
     Names,
@@ -162,6 +163,24 @@ class ModuleMaps:
         with that user mac, as Designer keeps it. It can be a refused entry."""
         found = self.by_user_mac.get(user_mac, ())
         return found[-1] if found else None
+
+
+class LeafTrees:
+    """Each module's leaf tree, built once from its completed supported
+    functions with one catalogue."""
+
+    def __init__(self, catalogue: Catalogue) -> None:
+        self._catalogue = catalogue
+        self._trees: dict[int, frozenset[str]] = {}
+
+    def tree(self, module: ModuleMap, user_mac: int) -> frozenset[str]:
+        """The leaf tree of ``module``, whose user mac is ``user_mac``. A
+        refused module lists no supported functions, so its tree is empty."""
+        found = self._trees.get(module.index)
+        if found is None:
+            found = leaf_tree(user_mac, module.supported, self._catalogue)
+            self._trees[module.index] = found
+        return found
 
 
 def build_module_maps(devices: Sequence[object], catalogue: Catalogue) -> ModuleMaps:

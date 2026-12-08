@@ -45,6 +45,7 @@ from ampio_mqtt.logic._leaves import (
 )
 from ampio_mqtt.logic._legacy import SupportedFunction
 from ampio_mqtt.logic._modulemap import (
+    LeafTrees,
     ModuleLayout,
     ModuleMap,
     ModuleMaps,
@@ -364,6 +365,11 @@ def module_maps(*modules: ModuleMap) -> ModuleMaps:
     )
 
 
+def resolving(maps: ModuleMaps, catalogue: Catalogue) -> TriggerResolver:
+    """A resolver over ``maps`` with a leaf tree cache of its own."""
+    return TriggerResolver(maps, catalogue, LeafTrees(catalogue))
+
+
 def term(op: int, byte: int, mask: int, value: int) -> TermSpec:
     return TermSpec(op, byte, mask, value)
 
@@ -451,7 +457,7 @@ def resolve(
     *modules: ModuleMap,
     catalogue: Catalogue = BITS,
 ) -> BroadcastTrigger:
-    found = TriggerResolver(module_maps(*modules), catalogue).trigger(record)
+    found = resolving(module_maps(*modules), catalogue).trigger(record)
     assert isinstance(found, BroadcastTrigger)
     return found
 
@@ -495,7 +501,7 @@ def test_a_module_layout_keeps_its_start_byte() -> None:
 
 def event(*terms: TermSpec, function: int = 2) -> object:
     """What a record with an event head hears."""
-    return TriggerResolver(module_maps(), BITS).trigger(
+    return resolving(module_maps(), BITS).trigger(
         build_record(
             trigger=None,
             broadcast_type=43,
@@ -629,7 +635,7 @@ def test_a_term_record_on_a_type_value_layout_does_not_match() -> None:
 def test_a_resolver_needs_the_in_out_names() -> None:
     lacking = make_catalogue(dict(BITS.special_functions), sub_functions={})
     with pytest.raises(CatalogueError, match=r"sub_function_in_out\.in, "):
-        TriggerResolver(module_maps(), lacking)
+        resolving(module_maps(), lacking)
 
 
 def test_an_exact_in_out_term_splits_into_one_state_per_bit() -> None:
@@ -782,7 +788,7 @@ def links(
     table: bytes | None, *indices: int, modules: Sequence[ModuleMap] = ()
 ) -> tuple[object, ...]:
     record = broadcast(15, term(0, 2, 1, 1), links=bytes(indices))
-    resolver = TriggerResolver(module_maps(*(modules or (SOURCE_MODULE,))), BITS)
+    resolver = resolving(module_maps(*(modules or (SOURCE_MODULE,))), BITS)
     return resolver.links(record, None if table is None else LinkTable(table))
 
 
@@ -903,7 +909,7 @@ def test_an_io_at_or_past_the_io_count_is_outside_the_layout() -> None:
     ).states == (
         Predicate(0, key(TWO, 0, 32), "equal", 1, None, Via.FIXED, False, 2, 0),
     )
-    resolver = TriggerResolver(module_maps(SOURCE_MODULE), LAYOUTS)
+    resolver = resolving(module_maps(SOURCE_MODULE), LAYOUTS)
     record = broadcast(128, term(0, 2, 1, 1), links=bytes([0, 1]))
     table = LinkTable(entry(SOURCE, 128, 7, 0) + entry(SOURCE, 128, 6, 7))
     past, last = resolver.links(record, table)
@@ -989,7 +995,7 @@ def test_an_event_with_data_but_no_terms_hears_no_number() -> None:
         ),
         data=b"\x82\x01",
     )
-    assert TriggerResolver(module_maps(), BITS).trigger(record) == EventTrigger(
+    assert resolving(module_maps(), BITS).trigger(record) == EventTrigger(
         None, NOT_EVENT_TERM
     )
 
@@ -1003,7 +1009,7 @@ def test_a_resolver_needs_the_screen_mask_names() -> None:
         CatalogueError,
         match=r"sub_function_screen_mask\.BinInput, sub_function_screen_mask\.Screen",
     ):
-        TriggerResolver(module_maps(), lacking)
+        resolving(module_maps(), lacking)
 
 
 def test_each_module_resolves_through_its_own_leaf_tree() -> None:
@@ -1011,7 +1017,7 @@ def test_each_module_resolves_through_its_own_leaf_tree() -> None:
     second = module(
         user=other, factory=0x77, index=1, supported=[fn(VIRTUAL, 0, (1, 24))]
     )
-    resolver = TriggerResolver(module_maps(SOURCE_MODULE, second), BITS)
+    resolver = resolving(module_maps(SOURCE_MODULE, second), BITS)
     for source in (SOURCE, other, SOURCE):
         found = resolver.trigger(broadcast(15, term(0, 2, 1, 1), source=source))
         assert isinstance(found, BroadcastTrigger)
@@ -1802,7 +1808,7 @@ def test_the_resolver_names_check_covers_every_member_it_uses(
     }
     lacking = replace(DEVICES, enums={**DEVICES.enums, group: kept})
     with pytest.raises(CatalogueError, match=rf"{group}\.{name}$"):
-        TriggerResolver(module_maps(), lacking)
+        resolving(module_maps(), lacking)
 
 
 def test_the_resolvers_check_every_device_member_they_name() -> None:
@@ -2222,9 +2228,7 @@ def test_screen_screen_mask_and_remote_ios_pass_an_io_count_of_1(
 
 
 def test_a_link_on_an_in_out_layout_is_bounded_by_its_end() -> None:
-    resolver = TriggerResolver(
-        module_maps(module(broadcasts={150: IN_OUT_END_8})), BITS
-    )
+    resolver = resolving(module_maps(module(broadcasts={150: IN_OUT_END_8})), BITS)
     record = broadcast(15, term(0, 2, 1, 1), links=bytes([0, 1]))
     table = LinkTable(entry(SOURCE, 150, 2, 7) + entry(SOURCE, 150, 3, 0))
     last, past = resolver.links(record, table)
@@ -2316,7 +2320,7 @@ def test_triggers_and_links_resolve_over_a_real_capture() -> None:
     snapshot = load_snapshot(Path(_SNAPSHOT).read_text(encoding="utf-8"))
     catalogue = extract_catalogue(Path(_BUNDLE).read_bytes())
     devices = snapshot.device_list["devices"]
-    resolver = TriggerResolver(build_module_maps(devices, catalogue), catalogue)
+    resolver = resolving(build_module_maps(devices, catalogue), catalogue)
     objects = {item.leaf for item in snapshot.objects}
     via: Counter[Via] = Counter()
     unresolved: Counter[str] = Counter()

@@ -11,17 +11,15 @@ unsupported entry instead, which never quotes the row. The ``userName`` and
 
 from __future__ import annotations
 
-import math
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from contextlib import suppress
 from typing import Any
 
-from ._catalogue import is_kind
 from ._graph_conditions import JsonObject
-from ._graph_integrations import REPEATED_ID
 from ._graph_modules import Report
 from ._mask import MASKED, masked_items, masked_text
+from ._rows import Column, admitted, column_refusal, finite_number, integer, string
 
 # The verbs whose decimal args are numbers.
 _NUMERIC_VERBS = frozenset(
@@ -59,16 +57,6 @@ NOT_SET = "the action does not start with set/"
 NO_OBJECT = "the object id is not a decimal integer"
 NO_VERB = "the action has no verb"
 
-type _Test = Callable[[object], bool]
-
-
-def _integer(value: object) -> bool:
-    return is_kind(value, int)
-
-
-def _string(value: object) -> bool:
-    return isinstance(value, str)
-
 
 def _list(value: object) -> bool:
     return isinstance(value, list)
@@ -76,11 +64,7 @@ def _list(value: object) -> bool:
 
 def _null_or_number(value: object) -> bool:
     """Whether ``value`` is null or a finite number, where a bool is not one."""
-    return (
-        value is None
-        or is_kind(value, int)
-        or (isinstance(value, float) and math.isfinite(value))
-    )
+    return value is None or finite_number(value)
 
 
 def _flag(value: object) -> bool:
@@ -89,21 +73,21 @@ def _flag(value: object) -> bool:
 
 # Each field of a row the section reads, in the table's order, with its test
 # and the name of what it must be. An absent field reads as null.
-_COLUMNS: tuple[tuple[str, _Test, str], ...] = (
-    ("id", _integer, "an integer"),
-    ("parentId", _integer, "an integer"),
-    ("sceneName", _string, "a string"),
-    ("sceneIdent", _string, "a string"),
+_COLUMNS: tuple[Column, ...] = (
+    ("id", integer, "an integer"),
+    ("parentId", integer, "an integer"),
+    ("sceneName", string, "a string"),
+    ("sceneIdent", string, "a string"),
     ("active", _flag, "a number or a bool"),
-    ("lp", _integer, "an integer"),
+    ("lp", integer, "an integer"),
     ("Actions", _list, "a list"),
     ("Schedules", _list, "a list"),
 )
 # The fields of each list's items, likewise.
-_ITEMS: tuple[tuple[str, tuple[tuple[str, _Test, str], ...]], ...] = (
+_ITEMS: tuple[tuple[str, tuple[Column, ...]], ...] = (
     (
         "Actions",
-        (("action", _string, "a string"), ("delay", _null_or_number, "a number")),
+        (("action", string, "a string"), ("delay", _null_or_number, "a number")),
     ),
     (
         "Schedules",
@@ -114,9 +98,9 @@ _ITEMS: tuple[tuple[str, tuple[tuple[str, _Test, str], ...]], ...] = (
 
 def _refusal(row: Mapping[str, Any]) -> str | None:
     """Why a row cannot give an entry, or None when it can."""
-    for column, fits, kind in _COLUMNS:
-        if not fits(row.get(column)):
-            return f"the {column} field is not {kind}"
+    refusal = column_refusal(row, _COLUMNS)
+    if refusal is not None:
+        return refusal
     for column, fields in _ITEMS:
         for index, item in enumerate(row[column]):
             if not isinstance(item, dict):
@@ -176,15 +160,7 @@ def read_scenes(
     earlier entry has is refused, so each id names one entry.
     """
     entries: list[JsonObject] = []
-    ids: set[int] = set()
-    for position, row in enumerate(rows):
-        refusal = _refusal(row)
-        if refusal is None and row["id"] in ids:
-            refusal = REPEATED_ID
-        if refusal is not None:
-            report(None, None, None, f"scene row {position}: {refusal}")
-            continue
-        ids.add(row["id"])
+    for row in admitted(rows, _refusal, report, "scene"):
         active = row.get("active")
         room = row["parentId"]
         schedules = row["Schedules"]

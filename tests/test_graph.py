@@ -29,7 +29,7 @@ from ampio_mqtt.logic import (
     SpecialFunction,
     SubFunction,
     TableLayout,
-    _graph_modules,
+    _modulemap,
     decode,
     dump_graph,
     extract_catalogue,
@@ -79,7 +79,7 @@ from ampio_mqtt.logic._legacy import (
     module_members,
 )
 from ampio_mqtt.logic._mask import MASKED, masked_items, masked_text
-from ampio_mqtt.logic._modulemap import ModuleMap, ModuleMaps
+from ampio_mqtt.logic._modulemap import LeafTrees, ModuleMap, ModuleMaps
 from ampio_mqtt.logic._modulemap import build_module_maps as _build_maps
 from ampio_mqtt.logic._triggers import (
     NOT_IN_TREE,
@@ -226,7 +226,7 @@ MAPS = ModuleMaps(
     {0xC0DE: SOURCE_MODULE, 0xD00D: HOLDER_MODULE},
     {SOURCE: (SOURCE_MODULE,), HOLDER: (HOLDER_MODULE,)},
 )
-RESOLVER = TriggerResolver(MAPS, CATALOGUE)
+RESOLVER = TriggerResolver(MAPS, CATALOGUE, LeafTrees(CATALOGUE))
 
 
 def term(op: int, byte: int, mask: int, value: int) -> TermSpec:
@@ -1937,7 +1937,9 @@ def test_a_leaf_is_in_its_module_tree_and_null_for_a_refused_map() -> None:
     }
 
 
-def test_each_module_tree_is_built_once(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_each_module_tree_is_built_once_per_decode(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     built: list[int] = []
 
     def counted(
@@ -1946,9 +1948,38 @@ def test_each_module_tree_is_built_once(monkeypatch: pytest.MonkeyPatch) -> None
         built.append(user_mac)
         return leaf_tree(user_mac, supported, catalogue)
 
-    monkeypatch.setattr(_graph_modules, "leaf_tree", counted)
+    monkeypatch.setattr(_modulemap, "leaf_tree", counted)
     graph(tree_snapshot())
     assert built == [SOURCE]
+    built.clear()
+    # Each trigger reads the source's tree, and so does the leaves section.
+    past_the_count = (term(0, 2, 0x20, 0x20),)  # the source's flag 5
+    found = graph(
+        logic_snapshot(
+            [
+                device(SOURCE_FACTORY, SOURCE, supported=(FLAG, 2)),
+                device(
+                    HOLDER_FACTORY,
+                    HOLDER,
+                    switches(0x01),
+                    switches(0x02, terms=past_the_count),
+                ),
+            ]
+        )
+    )
+    states = [c["trigger"]["predicates"][0] for c in found["conditions"]]
+    assert [(state["leaf"], "unresolved" in state) for state in states] == [
+        (flag(0), False),
+        (flag(5), True),
+    ]
+    assert (
+        found["leaves"][flag(0)]["in_tree"],
+        found["leaves"][flag(5)]["in_tree"],
+    ) == (
+        True,
+        False,
+    )
+    assert built == [SOURCE, HOLDER]
 
 
 # --- the whole graph: records ---------------------------------------------------

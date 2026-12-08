@@ -8,7 +8,6 @@ wrong type gives an unsupported entry instead, which never quotes the row.
 
 from __future__ import annotations
 
-import math
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -16,10 +15,10 @@ from ipaddress import IPv6Address
 from typing import Any
 from urllib.parse import urlsplit
 
-from ._catalogue import is_kind
 from ._graph_conditions import JsonObject
 from ._graph_modules import Report
 from ._mask import MASKED, masked_text
+from ._rows import Column, admitted, column_refusal, finite_number, integer, string
 
 _TRIGGERS = {
     "zdarzenie": "event",
@@ -28,33 +27,20 @@ _TRIGGERS = {
     "": "detached",
 }
 _MODES = {0: "name_contains", 1: "ident", 2: "exact_name"}
-REPEATED_ID = "the id repeats an earlier row"
 _DNS_NAME = re.compile(r"[A-Za-z0-9.-]+")
 _OUTPUT_IDS = re.compile(r"[0-9]+(?:,[0-9]+)*")
 _OBJECT_ID = re.compile(r"[0-9]+")
 
 
-def _integer(value: object) -> bool:
-    return is_kind(value, int)
-
-
-def _number(value: object) -> bool:
-    return is_kind(value, int) or (isinstance(value, float) and math.isfinite(value))
-
-
-def _string(value: object) -> bool:
-    return isinstance(value, str)
-
-
 # Each field of a row, in the table's order, with its test and its type's name.
-_COLUMNS: tuple[tuple[str, Callable[[object], bool], str], ...] = (
-    ("id", _integer, "an integer"),
-    ("nrFlagi", _integer, "an integer"),
-    ("wymuszenie", _string, "a string"),
-    ("akcja", _string, "a string"),
-    ("ipAddr", _string, "a string"),
-    ("wartosc", _number, "a number"),
-    ("value1", _string, "a string"),
+_COLUMNS: tuple[Column, ...] = (
+    ("id", integer, "an integer"),
+    ("nrFlagi", integer, "an integer"),
+    ("wymuszenie", string, "a string"),
+    ("akcja", string, "a string"),
+    ("ipAddr", string, "a string"),
+    ("wartosc", finite_number, "a number"),
+    ("value1", string, "a string"),
 )
 
 
@@ -234,10 +220,7 @@ class Integrations:
 
 def _refusal(row: Mapping[str, Any]) -> str | None:
     """Why a row cannot give an entry, or None when it can."""
-    for column, fits, kind in _COLUMNS:
-        if not fits(row.get(column)):
-            return f"the {column} field is not {kind}"
-    return None
+    return column_refusal(row, _COLUMNS)
 
 
 def read_integrations(
@@ -256,15 +239,7 @@ def read_integrations(
     """
     entries: list[JsonObject] = []
     event_rows: dict[int, int] = {}
-    ids: set[int] = set()
-    for position, row in enumerate(rows):
-        refusal = _refusal(row)
-        if refusal is None and row["id"] in ids:
-            refusal = REPEATED_ID
-        if refusal is not None:
-            report(None, None, None, f"integration row {position}: {refusal}")
-            continue
-        ids.add(row["id"])
+    for row in admitted(rows, _refusal, report, "integration"):
         number = row["nrFlagi"]
         trigger = _TRIGGERS.get(row["wymuszenie"], "unknown")
         fired_by: list[str] = []

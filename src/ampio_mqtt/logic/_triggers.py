@@ -20,9 +20,9 @@ from enum import StrEnum
 
 from ._catalogue import Catalogue
 from ._codec import OPERATOR_NAMES, ConditionRecord, LinkEntry, LinkTable, Term
-from ._leaves import CAN_GROUP, leaf_key, leaf_tree
+from ._leaves import CAN_GROUP, leaf_key
 from ._legacy import INPUTS, OUTPUTS, Member, Names, SubId, check_names
-from ._modulemap import ModuleMap, ModuleMaps
+from ._modulemap import LeafTrees, ModuleMap, ModuleMaps
 
 
 class Via(StrEnum):
@@ -962,16 +962,19 @@ def _event(record: ConditionRecord) -> EventTrigger:
 class TriggerResolver:
     """Resolves the triggers and link members of one device list's records.
 
-    Raises :class:`CatalogueError` when the catalogue lacks a member name the
-    resolvers use.
+    ``trees`` holds the leaf trees of ``maps``' modules, built with
+    ``catalogue``. Raises :class:`CatalogueError` when the catalogue lacks a
+    member name the resolvers use.
     """
 
-    def __init__(self, maps: ModuleMaps, catalogue: Catalogue) -> None:
+    def __init__(
+        self, maps: ModuleMaps, catalogue: Catalogue, trees: LeafTrees
+    ) -> None:
         self._names = check_names(catalogue, trigger_members())
         self._maps = maps
         self._catalogue = catalogue
         self._functions = frozenset(catalogue.enums["special_function"].values())
-        self._trees: dict[int, frozenset[str]] = {}
+        self._trees = trees
 
     def trigger(self, record: ConditionRecord) -> BroadcastTrigger | EventTrigger:
         """The leaf states a record's trigger tests, or the event it hears."""
@@ -1083,12 +1086,5 @@ class TriggerResolver:
 
     def _tree(self, module: ModuleMap | None, source: int) -> frozenset[str]:
         """The leaf tree of ``module``, the source module at ``source``, and
-        empty for none. A refused module lists no supported functions, so its
-        tree is empty."""
-        if module is None:
-            return frozenset()
-        tree = self._trees.get(module.index)
-        if tree is None:
-            tree = leaf_tree(source, module.supported, self._catalogue)
-            self._trees[module.index] = tree
-        return tree
+        empty for none."""
+        return frozenset() if module is None else self._trees.tree(module, source)

@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
-from ._actions import Action, Group
+from ._actions import Action, Group, function_entry
 from ._catalogue import Catalogue
 from ._codec import (
     BROADCAST_FUNCTION_NAMES,
@@ -274,9 +274,9 @@ def action_json(action: Action, *, reveal: bool = False) -> JsonObject:
     }
 
 
-def _sub_name(names: Sequence[str], index: int) -> str | None:
-    """The sub-name at ``index``, or None past the end."""
-    return names[index] if index < len(names) else None
+def _sub_name(names: Sequence[str], index: int | None) -> str | None:
+    """The sub-name at ``index``, or None without an index or past the end."""
+    return None if index is None or index >= len(names) else names[index]
 
 
 def rewrite_json(
@@ -290,16 +290,12 @@ def rewrite_json(
     holds and the sub-name at the sub-function id's index is ``REWRITE``.
     Unless ``reveal``, a secret action's flags read ``***``.
     """
-    layout = action.layout
-    if layout is None:
+    if action.layout is None:
         return {}
     if action.secret and not reveal:
         return {"rewrite_gate": MASKED, "rewrite": MASKED}
-    function_id = action.id_of(layout.function)
-    value = catalogue.enums["action_type"][layout.type]
-    entry = catalogue.functions.get(f"{value}_{function_id}")
+    entry = function_entry(catalogue, action)
     names = () if entry is None else entry.sub_names
-    gate = bool(_sub_name(names, function_id))
-    sub_id = action.sub_function_id
-    rewrite = gate and sub_id is not None and _sub_name(names, sub_id) == REWRITE
+    gate = bool(_sub_name(names, action.function_id))
+    rewrite = gate and _sub_name(names, action.sub_function_id) == REWRITE
     return {"rewrite_gate": gate, "rewrite": rewrite}
