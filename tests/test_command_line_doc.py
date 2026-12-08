@@ -184,6 +184,7 @@ _GOLDEN: dict[tuple[tuple[str, ...], tuple[str, ...]], Shape] = {
         False,
     ),
     (("logic", "snapshot"), ("--out",)): (_STORE, None, None, None, False),
+    (("logic", "snapshot"), ("--cache-dir",)): (_STORE, None, None, None, False),
 }
 
 

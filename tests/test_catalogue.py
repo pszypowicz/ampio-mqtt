@@ -5,7 +5,9 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import stat
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -24,11 +26,13 @@ from ampio_mqtt.logic import (
     SpecialFunction,
     SubFunction,
     TableLayout,
+    cached_bundle,
     cached_catalogue,
     default_cache_dir,
     dump_catalogue,
     extract_catalogue,
     load_catalogue,
+    store_bundle,
     store_catalogue,
 )
 from ampio_mqtt.logic._catalogue import SUB_FUNCTION_ENUM_NAMES, desc_id
@@ -874,6 +878,7 @@ def test_a_stored_catalogue_reads_back(tmp_path: Path) -> None:
     cache = tmp_path / "nested" / "cache"
     path = store_catalogue(cache, catalogue)
     assert path == cache / f"{catalogue.bundle_sha256}.json"
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
     assert cached_catalogue(cache, catalogue.bundle_sha256) == catalogue
     assert [p.name for p in cache.iterdir()] == [path.name]
 
@@ -938,23 +943,74 @@ def test_an_entry_for_another_bundle_raises(tmp_path: Path) -> None:
         cached_catalogue(tmp_path, "f" * 64)
 
 
+_STORES = [
+    pytest.param(
+        lambda cache: store_catalogue(cache, extract_catalogue(_MINI)),
+        "cannot write the cached catalogue ",
+        id="catalogue",
+    ),
+    pytest.param(
+        lambda cache: store_bundle(cache, _MINI),
+        "cannot write the cached bundle ",
+        id="bundle",
+    ),
+]
+
+
+@pytest.mark.parametrize(("store", "message"), _STORES)
 def test_a_failed_replace_leaves_no_file_and_raises(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    store: Callable[[Path], Path],
+    message: str,
 ) -> None:
     def refuse(src: object, dst: object) -> None:
         raise OSError("refused")
 
     monkeypatch.setattr("ampio_mqtt.logic._cache.os.replace", refuse)
-    with pytest.raises(CatalogueError, match="cannot write"):
-        store_catalogue(tmp_path, extract_catalogue(_MINI))
+    with pytest.raises(CatalogueError, match=message):
+        store(tmp_path)
     assert list(tmp_path.iterdir()) == []
 
 
-def test_a_file_in_place_of_the_cache_dir_raises(tmp_path: Path) -> None:
+@pytest.mark.parametrize(("store", "message"), _STORES)
+def test_a_file_in_place_of_the_cache_dir_raises(
+    tmp_path: Path, store: Callable[[Path], Path], message: str
+) -> None:
     blocker = tmp_path / "cache"
     blocker.write_text("", encoding="utf-8")
-    with pytest.raises(CatalogueError, match="cannot write"):
-        store_catalogue(blocker, extract_catalogue(_MINI))
+    with pytest.raises(CatalogueError, match=message):
+        store(blocker)
+
+
+def test_a_stored_bundle_reads_back(tmp_path: Path) -> None:
+    sha256 = hashlib.sha256(_MINI).hexdigest()
+    cache = tmp_path / "nested" / "cache"
+    path = store_bundle(cache, _MINI)
+    assert path == cache / f"{sha256}.js"
+    assert path.read_bytes() == _MINI
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert cached_bundle(cache, sha256) == _MINI
+    assert [p.name for p in cache.iterdir()] == [path.name]
+
+
+def test_a_missing_bundle_is_a_miss(tmp_path: Path) -> None:
+    assert cached_bundle(tmp_path, "0" * 64) is None
+
+
+def test_a_bundle_that_hashes_to_another_name_is_a_miss(tmp_path: Path) -> None:
+    sha256 = hashlib.sha256(_MINI).hexdigest()
+    path = tmp_path / f"{sha256}.js"
+    path.write_bytes(_MINI + b"\n")
+    assert cached_bundle(tmp_path, sha256) is None
+    assert store_bundle(tmp_path, _MINI) == path
+    assert cached_bundle(tmp_path, sha256) == _MINI
+
+
+def test_an_unreadable_bundle_raises(tmp_path: Path) -> None:
+    (tmp_path / f"{'0' * 64}.js").mkdir()
+    with pytest.raises(CatalogueError, match="cannot read the cached bundle "):
+        cached_bundle(tmp_path, "0" * 64)
 
 
 @pytest.mark.parametrize(

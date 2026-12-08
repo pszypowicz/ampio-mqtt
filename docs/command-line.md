@@ -112,9 +112,9 @@ names. The download sends no credentials.
 The command keeps each catalogue in a cache. The SHA-256 hash of the bundle
 identifies its cache entry. If the cache has the entry, the command uses it and
 does not extract the catalogue again. To extract the catalogue again and replace
-the entry, give `--refresh`. If the command cannot write the cache, it prints a
-warning on standard error. It then writes the catalogue and completes with exit
-code `0`.
+the entry, give `--refresh`. The command also keeps a copy of the bundle in the
+cache. If the command cannot write the cache, it prints a warning on standard
+error. It then writes the catalogue and completes with exit code `0`.
 
 If this release cannot extract the catalogue from the bundle, the command stops
 with exit code `3`. If the command cannot use the `--bundle` file or the cache
@@ -140,7 +140,9 @@ contain the logic, as the M-SERV sent them, and the objects of the installation.
 
 The command also downloads the web bundle from the same host. The snapshot
 records the file name and the SHA-256 hash of that bundle. The hash identifies
-the catalogue that matches the snapshot.
+the catalogue that matches the snapshot. The command keeps a copy of the bundle
+in the cache that `logic catalogue` uses. If the command cannot write the cache,
+it prints a warning on standard error. The command then continues.
 
 If the initial discovery does not complete, the command stops with exit code `1`
 and writes no snapshot. A partial discovery gives an incomplete list of objects.
@@ -149,12 +151,13 @@ exit code `1`.
 
 The snapshot holds the integration secrets verbatim, so keep the file private.
 
-| Flag               | Default                        | Meaning                                                            |
-| ------------------ | ------------------------------ | ------------------------------------------------------------------ |
-| `--host`           | `AMPIO_HOST`                   | Broker host. The command also downloads the bundle from this host. |
-| `--port`           | `AMPIO_PORT`, else port `1883` | Broker port.                                                       |
-| `--password-stdin` | off                            | Read the password from standard input.                             |
-| `--out`            | none                           | Write the snapshot to this file.                                   |
+| Flag               | Default                                                                      | Meaning                                                            |
+| ------------------ | ---------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| `--host`           | `AMPIO_HOST`                                                                 | Broker host. The command also downloads the bundle from this host. |
+| `--port`           | `AMPIO_PORT`, else port `1883`                                               | Broker port.                                                       |
+| `--password-stdin` | off                                                                          | Read the password from standard input.                             |
+| `--out`            | none                                                                         | Write the snapshot to this file.                                   |
+| `--cache-dir`      | `$XDG_CACHE_HOME/ampio-mqtt/catalogue`, else `~/.cache/ampio-mqtt/catalogue` | Directory of the catalogue cache.                                  |
 
 ## Exit codes
 

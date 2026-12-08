@@ -1,11 +1,14 @@
-"""Catalogues stored on disk, one file per bundle sha256.
+"""Catalogues and Designer web bundles stored on disk, under the bundle sha256.
 
-A file that another extractor version wrote reads as a miss, and the
-catalogue that the current extractor stores for that bundle overwrites it.
+A bundle is ``<sha256>.js`` and its catalogue is ``<sha256>.json``. Each file
+is replaced whole and is readable by its owner only. A catalogue file that
+another extractor version wrote reads as a miss, and the catalogue that the
+current extractor stores for that bundle overwrites it.
 """
 
 from __future__ import annotations
 
+import hashlib
 import os
 import tempfile
 from collections.abc import Mapping
@@ -66,20 +69,54 @@ def store_catalogue(cache_dir: Path, catalogue: Catalogue) -> Path:
     no temporary file behind.
     """
     path = cache_dir / f"{catalogue.bundle_sha256}.json"
+    return _store(path, dump_catalogue(catalogue).encode("utf-8"), "catalogue")
+
+
+def cached_bundle(cache_dir: Path, sha256: str) -> bytes | None:
+    """The stored bundle with this sha256, or None on a miss.
+
+    A file whose bytes hash to another sha256 is a miss. A file that cannot be
+    read raises :class:`CatalogueError`.
+    """
+    path = cache_dir / f"{sha256}.js"
     try:
-        cache_dir.mkdir(parents=True, exist_ok=True)
+        data = path.read_bytes()
+    except FileNotFoundError:
+        return None
+    except OSError as err:
+        raise CatalogueError(f"cannot read the cached bundle {path}: {err}") from err
+    if hashlib.sha256(data).hexdigest() != sha256:
+        return None
+    return data
+
+
+def store_bundle(cache_dir: Path, data: bytes) -> Path:
+    """Write the bundle ``data`` under its sha256 and return the path.
+
+    Raises :class:`CatalogueError` when the file cannot be written, and leaves
+    no temporary file behind.
+    """
+    path = cache_dir / f"{hashlib.sha256(data).hexdigest()}.js"
+    return _store(path, data, "bundle")
+
+
+def _store(path: Path, data: bytes, what: str) -> Path:
+    """Replace ``path`` with ``data`` through an owner-only temporary file.
+
+    The directory is created first when it does not exist.
+    """
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(
-            "w", encoding="utf-8", dir=cache_dir, suffix=".tmp", delete=False
+            dir=path.parent, suffix=".tmp", delete=False
         ) as handle:
             try:
-                handle.write(dump_catalogue(catalogue))
+                handle.write(data)
                 handle.close()
                 os.replace(handle.name, path)
             except BaseException:
                 Path(handle.name).unlink(missing_ok=True)
                 raise
     except OSError as err:
-        raise CatalogueError(
-            f"cannot write the cached catalogue {path}: {err}"
-        ) from err
+        raise CatalogueError(f"cannot write the cached {what} {path}: {err}") from err
     return path

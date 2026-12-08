@@ -8,13 +8,14 @@ import dataclasses
 import functools
 import hashlib
 import io
+import json
 import math
 import os
 import signal
 import stat
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator, Mapping
 from datetime import UTC, datetime
 from importlib.metadata import entry_points
 from pathlib import Path
@@ -43,14 +44,20 @@ from ampio_mqtt.cli._common import (
     connection,
 )
 from ampio_mqtt.logic import (
+    EXTRACTOR,
     BundleRef,
     Catalogue,
     LogicSnapshot,
     SnapshotObject,
+    cached_bundle,
     cached_catalogue,
+    default_cache_dir,
+    dump_catalogue,
     extract_catalogue,
     load_catalogue,
     load_snapshot,
+    store_bundle,
+    store_catalogue,
 )
 
 _ENV = {
@@ -589,6 +596,33 @@ def _names(directory: Path) -> list[str]:
     return sorted(path.name for path in directory.iterdir())
 
 
+_CHANGED = _MINI.replace(b'name:"IO_TYPE_NAME"', b"")
+_CHANGED_SHA256 = hashlib.sha256(_CHANGED).hexdigest()
+
+
+@pytest.fixture
+def cache_env(tmp_path_factory: pytest.TempPathFactory) -> dict[str, str]:
+    """An environment whose default cache lies outside the test's ``tmp_path``."""
+    return {"XDG_CACHE_HOME": str(tmp_path_factory.mktemp("xdg"))}
+
+
+@pytest.fixture
+def read_only_cache(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
+    """A cache directory that reads as empty and refuses every write."""
+    cache = tmp_path_factory.mktemp("read-only-cache")
+    cache.chmod(0o500)
+    yield cache
+    cache.chmod(0o700)
+
+
+@pytest.fixture
+def blocked_cache(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """A file in place of the cache directory."""
+    blocker = tmp_path_factory.mktemp("blocked") / "cache"
+    blocker.write_text("", encoding="utf-8")
+    return blocker
+
+
 def test_logic_needs_a_subcommand() -> None:
     with pytest.raises(SystemExit) as exc:
         main(["logic"])
@@ -620,6 +654,17 @@ def test_logic_catalogue_defaults() -> None:
     )
 
 
+def test_logic_snapshot_defaults() -> None:
+    a = _snapshot_args()
+    assert (a.host, a.port, a.password_stdin, a.out, a.cache_dir) == (
+        None,
+        None,
+        False,
+        None,
+        None,
+    )
+
+
 # --- logic catalogue -------------------------------------------------------
 
 
@@ -635,6 +680,7 @@ def test_logic_catalogue_reads_a_bundle_file_and_caches_the_catalogue(
     assert _logic.run_catalogue(args, {}, fetch=_forbidden) == 0
     assert load_catalogue(out.read_text(encoding="utf-8")) == expected
     assert (cache / f"{_MINI_SHA256}.json").is_file()
+    assert cached_bundle(cache, _MINI_SHA256) == _MINI
 
     out.unlink()
     monkeypatch.setattr(_logic, "extract_catalogue", _forbidden)
@@ -677,6 +723,7 @@ def test_logic_catalogue_downloads_the_bundle_without_a_bundle_file(
     assert _logic.run_catalogue(args, {"AMPIO_HOST": "env-host"}, fetch=fetch) == 0
     assert hosts == [host]
     assert load_catalogue(capsys.readouterr().out) == extract_catalogue(_MINI)
+    assert cached_bundle(tmp_path, _MINI_SHA256) == _MINI
 
 
 def test_logic_catalogue_caches_under_the_default_directory(
@@ -686,6 +733,7 @@ def test_logic_catalogue_caches_under_the_default_directory(
     assert _logic.run_catalogue(args, {"XDG_CACHE_HOME": str(tmp_path)}) == 0
     entry = tmp_path / "ampio-mqtt" / "catalogue" / f"{_MINI_SHA256}.json"
     assert entry.is_file()
+    assert cached_bundle(entry.parent, _MINI_SHA256) == _MINI
     assert load_catalogue(capsys.readouterr().out).bundle_sha256 == _MINI_SHA256
 
 
@@ -774,13 +822,14 @@ def test_logic_catalogue_exits_3_for_a_bundle_that_changed_shape(
 ) -> None:
     changed = tmp_path / "input" / "changed.js"
     changed.parent.mkdir()
-    changed.write_bytes(_MINI.replace(b'name:"IO_TYPE_NAME"', b""))
+    changed.write_bytes(_CHANGED)
     work = tmp_path / "work"
     work.mkdir()
     out = work / "c.json"
     out.write_text("old\n", encoding="utf-8")
+    cache = tmp_path / "cache"
     args = _catalogue_args(
-        "--bundle", str(changed), "--cache-dir", str(work / "cache"), "--out", str(out)
+        "--bundle", str(changed), "--cache-dir", str(cache), "--out", str(out)
     )
     assert _logic.run_catalogue(args, {}) == EXIT_CATALOGUE
     err = capsys.readouterr().err
@@ -788,6 +837,7 @@ def test_logic_catalogue_exits_3_for_a_bundle_that_changed_shape(
     assert err.count("\n") == 1
     assert _names(work) == ["c.json"]
     assert out.read_text(encoding="utf-8") == "old\n"
+    assert _names(cache) == [f"{_CHANGED_SHA256}.js"]
 
 
 def test_logic_catalogue_exits_1_when_the_download_fails(
@@ -802,18 +852,47 @@ def test_logic_catalogue_exits_1_when_the_download_fails(
 
 
 def test_logic_catalogue_warns_and_succeeds_when_the_cache_cannot_be_written(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    read_only_cache: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    not_a_directory = tmp_path / "cache"
-    not_a_directory.write_text("", encoding="utf-8")
     args = _catalogue_args(
-        "--bundle", str(_MINI_PATH), "--cache-dir", str(not_a_directory), "--refresh"
+        "--bundle", str(_MINI_PATH), "--cache-dir", str(read_only_cache)
     )
     assert _logic.run_catalogue(args, {}) == 0
     captured = capsys.readouterr()
     assert load_catalogue(captured.out) == extract_catalogue(_MINI)
-    assert captured.err.startswith("logic catalogue: cannot cache the catalogue: ")
-    assert captured.err.count("\n") == 1
+    bundle, catalogue = captured.err.splitlines()
+    assert bundle.startswith("logic catalogue: cannot cache the bundle: ")
+    assert catalogue.startswith("logic catalogue: cannot cache the catalogue: ")
+    assert _names(read_only_cache) == []
+
+
+@pytest.mark.parametrize(
+    ("refresh", "code", "last"),
+    [
+        ((), EXIT_INPUT, "logic catalogue: cannot use the cache entry "),
+        (("--refresh",), 0, "logic catalogue: cannot cache the catalogue: "),
+    ],
+    ids=["cached", "refresh"],
+)
+def test_logic_catalogue_with_a_file_in_place_of_the_cache_dir(
+    blocked_cache: Path,
+    capsys: pytest.CaptureFixture[str],
+    refresh: tuple[str, ...],
+    code: int,
+    last: str,
+) -> None:
+    args = _catalogue_args(
+        "--bundle", str(_MINI_PATH), "--cache-dir", str(blocked_cache), *refresh
+    )
+    assert _logic.run_catalogue(args, {}) == code
+    captured = capsys.readouterr()
+    bundle, error = captured.err.splitlines()
+    assert bundle.startswith("logic catalogue: cannot cache the bundle: ")
+    assert error.startswith(last)
+    if code == 0:
+        assert load_catalogue(captured.out) == extract_catalogue(_MINI)
+    else:
+        assert captured.out == ""
 
 
 def test_logic_catalogue_refuses_an_unopenable_out_before_any_work(
@@ -919,7 +998,7 @@ class _FakeAdmin:
 
 
 def test_logic_snapshot_writes_an_owner_only_file_with_the_bundle_reference(
-    tmp_path: Path,
+    tmp_path: Path, cache_env: dict[str, str]
 ) -> None:
     out = tmp_path / "snapshot.json"
     fake = _FakeAdmin()
@@ -932,7 +1011,9 @@ def test_logic_snapshot_writes_an_owner_only_file_with_the_bundle_reference(
 
     args = _snapshot_args("--out", str(out))
     assert (
-        _logic.run_snapshot(args, _ADMIN_CONN, fetch=fetch, client_factory=fake.factory)
+        _logic.run_snapshot(
+            args, _ADMIN_CONN, cache_env, fetch=fetch, client_factory=fake.factory
+        )
         == 0
     )
     ((temp,),) = seen
@@ -947,8 +1028,67 @@ def test_logic_snapshot_writes_an_owner_only_file_with_the_bundle_reference(
     assert _names(tmp_path) == ["snapshot.json"]
 
 
+def test_logic_snapshot_caches_the_bundle_under_the_default_directory(
+    cache_env: dict[str, str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    code = _logic.run_snapshot(
+        _snapshot_args(),
+        _ADMIN_CONN,
+        cache_env,
+        fetch=_fetching(_FETCHED, []),
+        client_factory=_FakeAdmin().factory,
+    )
+    assert code == 0
+    cache = default_cache_dir(cache_env)
+    assert _names(cache) == [f"{_MINI_SHA256}.js"]
+    assert cached_bundle(cache, _MINI_SHA256) == _MINI
+    assert capsys.readouterr().err == ""
+
+
+def test_logic_snapshot_caches_the_bundle_in_cache_dir(
+    tmp_path: Path, cache_env: dict[str, str]
+) -> None:
+    cache = tmp_path / "cache"
+    args = _snapshot_args("--cache-dir", str(cache), "--out", str(tmp_path / "s.json"))
+    code = _logic.run_snapshot(
+        args,
+        _ADMIN_CONN,
+        cache_env,
+        fetch=_fetching(_FETCHED, []),
+        client_factory=_FakeAdmin().factory,
+    )
+    assert code == 0
+    assert _names(cache) == [f"{_MINI_SHA256}.js"]
+    assert cached_bundle(cache, _MINI_SHA256) == _MINI
+    assert not default_cache_dir(cache_env).exists()
+
+
+@pytest.mark.parametrize("cache", ["read_only_cache", "blocked_cache"])
+def test_logic_snapshot_warns_and_succeeds_when_the_cache_cannot_be_written(
+    request: pytest.FixtureRequest,
+    capsys: pytest.CaptureFixture[str],
+    cache_env: dict[str, str],
+    cache: str,
+) -> None:
+    directory: Path = request.getfixturevalue(cache)
+    fake = _FakeAdmin()
+    code = _logic.run_snapshot(
+        _snapshot_args("--cache-dir", str(directory)),
+        _ADMIN_CONN,
+        cache_env,
+        fetch=_fetching(_FETCHED, []),
+        client_factory=fake.factory,
+    )
+    assert code == 0
+    captured = capsys.readouterr()
+    assert load_snapshot(captured.out).bundle == _REF
+    assert captured.err.startswith("logic snapshot: cannot cache the bundle: ")
+    assert captured.err.count("\n") == 1
+    assert fake.calls == ["connect", "capture_logic", "disconnect"]
+
+
 def test_logic_snapshot_replaces_a_readable_file_with_an_owner_only_one(
-    tmp_path: Path,
+    tmp_path: Path, cache_env: dict[str, str]
 ) -> None:
     out = tmp_path / "snapshot.json"
     out.write_text("old\n", encoding="utf-8")
@@ -956,7 +1096,7 @@ def test_logic_snapshot_replaces_a_readable_file_with_an_owner_only_one(
     args = _snapshot_args("--out", str(out))
     fetch = _fetching(_FETCHED, [])
     code = _logic.run_snapshot(
-        args, _ADMIN_CONN, fetch=fetch, client_factory=_FakeAdmin().factory
+        args, _ADMIN_CONN, cache_env, fetch=fetch, client_factory=_FakeAdmin().factory
     )
     assert code == 0
     assert stat.S_IMODE(out.stat().st_mode) == 0o600
@@ -965,7 +1105,7 @@ def test_logic_snapshot_replaces_a_readable_file_with_an_owner_only_one(
 
 
 def test_logic_snapshot_exits_1_when_discovery_does_not_complete(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], cache_env: dict[str, str]
 ) -> None:
     out = tmp_path / "snapshot.json"
     out.write_text("old\n", encoding="utf-8")
@@ -973,7 +1113,7 @@ def test_logic_snapshot_exits_1_when_discovery_does_not_complete(
     args = _snapshot_args("--out", str(out))
     fetch = _fetching(_FETCHED, [])
     code = _logic.run_snapshot(
-        args, _ADMIN_CONN, fetch=fetch, client_factory=fake.factory
+        args, _ADMIN_CONN, cache_env, fetch=fetch, client_factory=fake.factory
     )
     assert code == 1
     assert capsys.readouterr().err == (
@@ -1003,6 +1143,7 @@ def test_logic_snapshot_exits_1_when_discovery_does_not_complete(
 def test_logic_snapshot_exits_1_when_the_broker_fails(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
+    cache_env: dict[str, str],
     failing: Callable[[], _FakeAdmin],
     calls: list[str],
 ) -> None:
@@ -1012,17 +1153,18 @@ def test_logic_snapshot_exits_1_when_the_broker_fails(
     args = _snapshot_args("--out", str(out))
     fetch = _fetching(_FETCHED, [])
     code = _logic.run_snapshot(
-        args, _ADMIN_CONN, fetch=fetch, client_factory=fake.factory
+        args, _ADMIN_CONN, cache_env, fetch=fetch, client_factory=fake.factory
     )
     assert code == 1
     assert capsys.readouterr().err == "logic snapshot: the broker refused it\n"
     assert fake.calls == calls
     assert out.read_text(encoding="utf-8") == "old\n"
     assert _names(tmp_path) == ["snapshot.json"]
+    assert cached_bundle(default_cache_dir(cache_env), _MINI_SHA256) == _MINI
 
 
 def test_logic_snapshot_exits_1_when_a_reply_cannot_be_written_as_utf8(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], cache_env: dict[str, str]
 ) -> None:
     class Unwritable(_FakeAdmin):
         async def capture_logic(self) -> LogicSnapshot:
@@ -1036,7 +1178,11 @@ def test_logic_snapshot_exits_1_when_a_reply_cannot_be_written_as_utf8(
     out.write_text("old\n", encoding="utf-8")
     args = _snapshot_args("--out", str(out))
     code = _logic.run_snapshot(
-        args, _ADMIN_CONN, fetch=_fetching(_FETCHED, []), client_factory=fake.factory
+        args,
+        _ADMIN_CONN,
+        cache_env,
+        fetch=_fetching(_FETCHED, []),
+        client_factory=fake.factory,
     )
     assert code == 1
     captured = capsys.readouterr()
@@ -1050,13 +1196,17 @@ def test_logic_snapshot_exits_1_when_a_reply_cannot_be_written_as_utf8(
 
 
 def test_logic_snapshot_exits_1_when_the_download_fails(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], cache_env: dict[str, str]
 ) -> None:
     fake = _FakeAdmin()
     error = BundleFetchError("cannot read http://h/: refused")
     args = _snapshot_args("--out", str(tmp_path / "snapshot.json"))
     code = _logic.run_snapshot(
-        args, _ADMIN_CONN, fetch=_fetching(error, []), client_factory=fake.factory
+        args,
+        _ADMIN_CONN,
+        cache_env,
+        fetch=_fetching(error, []),
+        client_factory=fake.factory,
     )
     assert code == 1
     assert capsys.readouterr().err == "logic snapshot: cannot read http://h/: refused\n"
@@ -1065,11 +1215,12 @@ def test_logic_snapshot_exits_1_when_the_download_fails(
 
 
 def test_logic_snapshot_writes_the_json_without_out(
-    capsys: pytest.CaptureFixture[str],
+    capsys: pytest.CaptureFixture[str], cache_env: dict[str, str]
 ) -> None:
     code = _logic.run_snapshot(
         _snapshot_args(),
         _ADMIN_CONN,
+        cache_env,
         fetch=_fetching(_FETCHED, []),
         client_factory=_FakeAdmin().factory,
     )
@@ -1078,29 +1229,31 @@ def test_logic_snapshot_writes_the_json_without_out(
 
 
 def test_logic_snapshot_refuses_an_unopenable_out_before_connecting(
-    tmp_path: Path,
+    tmp_path: Path, cache_env: dict[str, str]
 ) -> None:
     args = _snapshot_args("--out", str(tmp_path / "missing-dir" / "snapshot.json"))
     with pytest.raises(UsageError, match="--out"):
         _logic.run_snapshot(
-            args, _ADMIN_CONN, fetch=_forbidden, client_factory=_forbidden
+            args, _ADMIN_CONN, cache_env, fetch=_forbidden, client_factory=_forbidden
         )
 
 
 def test_logic_snapshot_main_resolves_the_connection_without_an_account(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    seen: list[Connection] = []
+    seen: list[tuple[Connection, Mapping[str, str]]] = []
 
-    def run(_args: argparse.Namespace, conn: Connection) -> int:
-        seen.append(conn)
+    def run(
+        _args: argparse.Namespace, conn: Connection, environ: Mapping[str, str]
+    ) -> int:
+        seen.append((conn, environ))
         return 0
 
     monkeypatch.setattr(_logic, "run_snapshot", run)
     for name, value in _ENV.items():
         monkeypatch.setenv(name, value)
     assert main(["logic", "snapshot", "--host", "flag-host"]) == 0
-    assert seen == [Connection("flag-host", 1884, None, "env-pass")]
+    assert seen == [(Connection("flag-host", 1884, None, "env-pass"), os.environ)]
 
 
 def test_the_snapshot_client_is_the_admin_client(
@@ -1120,12 +1273,12 @@ def test_the_snapshot_client_is_the_admin_client(
 
 @pytest.mark.parametrize("out", _NO_FILE, ids=["empty", "directory"])
 def test_logic_snapshot_refuses_an_out_that_names_no_file_before_connecting(
-    tmp_path: Path, out: Callable[[Path], str]
+    tmp_path: Path, cache_env: dict[str, str], out: Callable[[Path], str]
 ) -> None:
     args = _snapshot_args("--out", out(tmp_path))
     with pytest.raises(UsageError, match="--out must name a file"):
         _logic.run_snapshot(
-            args, _ADMIN_CONN, fetch=_forbidden, client_factory=_forbidden
+            args, _ADMIN_CONN, cache_env, fetch=_forbidden, client_factory=_forbidden
         )
     assert _names(tmp_path) == []
 
@@ -1156,16 +1309,186 @@ def test_an_interrupted_snapshot_download_exits_130_before_any_client(
 
 
 def test_logic_snapshot_writes_utf8_bytes_to_stdout_under_an_ascii_locale(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, cache_env: dict[str, str]
 ) -> None:
     raw = io.BytesIO()
     monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(raw, encoding="ascii"))
     code = _logic.run_snapshot(
         _snapshot_args(),
         _ADMIN_CONN,
+        cache_env,
         fetch=_fetching(_FETCHED, []),
         client_factory=_FakeAdmin().factory,
     )
     assert code == 0
     assert "\u0141azienka".encode() in raw.getvalue()
     assert load_snapshot(raw.getvalue().decode("utf-8")).objects == _CAPTURED.objects
+
+
+# --- catalogue selection ---------------------------------------------------
+
+_DECODE = "logic decode"
+
+
+def _other_extractor() -> bytes:
+    document = json.loads(dump_catalogue(extract_catalogue(_MINI)))
+    document["extractor"] = EXTRACTOR + 1
+    return json.dumps(document).encode("utf-8")
+
+
+@pytest.mark.parametrize("bundle", [_REF, None], ids=["matching", "no-bundle"])
+def test_a_supplied_catalogue_is_selected(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    bundle: BundleRef | None,
+) -> None:
+    expected = extract_catalogue(_MINI)
+    path = tmp_path / "catalogue.json"
+    path.write_text(dump_catalogue(expected), encoding="utf-8")
+    cache = tmp_path / "cache"
+    monkeypatch.setattr(_logic, "extract_catalogue", _forbidden)
+    assert _logic.select_catalogue(_DECODE, bundle, str(path), cache) == expected
+    assert not cache.exists()
+    assert capsys.readouterr().err == ""
+
+
+def test_a_supplied_catalogue_of_another_bundle_exits_4(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "catalogue.json"
+    path.write_text(dump_catalogue(extract_catalogue(_MINI)), encoding="utf-8")
+    other = BundleRef(asset="index-Other.js", sha256="0" * 64)
+    selected = _logic.select_catalogue(_DECODE, other, str(path), tmp_path / "cache")
+    assert selected == EXIT_INPUT
+    assert capsys.readouterr().err == (
+        "logic decode: the catalogue was read from another bundle\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("content", "message"),
+    [
+        (
+            lambda: b"not json",
+            "cannot use --catalogue {path!r}: the catalogue is not JSON",
+        ),
+        (
+            _other_extractor,
+            (
+                f"cannot use --catalogue {{path!r}}: the catalogue was read by "
+                f"extractor {EXTRACTOR + 1}, and this library reads extractor "
+                f"{EXTRACTOR}"
+            ),
+        ),
+        (lambda: b"\xff{}", "--catalogue {path!r} is not UTF-8 text"),
+        (None, "cannot read --catalogue {path!r}: No such file or directory"),
+    ],
+    ids=["not-json", "other-extractor", "not-utf8", "missing"],
+)
+def test_a_supplied_catalogue_that_cannot_be_used_exits_4(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    content: Callable[[], bytes] | None,
+    message: str,
+) -> None:
+    path = tmp_path / "catalogue.json"
+    if content is not None:
+        path.write_bytes(content())
+    selected = _logic.select_catalogue(_DECODE, _REF, str(path), tmp_path / "cache")
+    assert selected == EXIT_INPUT
+    assert capsys.readouterr().err == (
+        f"logic decode: {message.format(path=str(path))}\n"
+    )
+
+
+def test_no_supplied_catalogue_and_no_bundle_exits_4(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store_catalogue(tmp_path, extract_catalogue(_MINI))
+    assert _logic.select_catalogue(_DECODE, None, None, tmp_path) == EXIT_INPUT
+    assert capsys.readouterr().err == (
+        "logic decode: the snapshot names no bundle, so pass --catalogue\n"
+    )
+
+
+def test_the_cached_catalogue_is_selected(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    expected = extract_catalogue(_MINI)
+    store_catalogue(tmp_path, expected)
+    monkeypatch.setattr(_logic, "cached_bundle", _forbidden)
+    monkeypatch.setattr(_logic, "extract_catalogue", _forbidden)
+    assert _logic.select_catalogue(_DECODE, _REF, None, tmp_path) == expected
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize("stale", [False, True], ids=["no-entry", "other-extractor"])
+def test_a_cached_bundle_is_extracted_and_its_catalogue_cached(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], stale: bool
+) -> None:
+    expected = extract_catalogue(_MINI)
+    store_bundle(tmp_path, _MINI)
+    if stale:
+        (tmp_path / f"{_MINI_SHA256}.json").write_bytes(_other_extractor())
+    assert _logic.select_catalogue(_DECODE, _REF, None, tmp_path) == expected
+    assert cached_catalogue(tmp_path, _MINI_SHA256) == expected
+    assert capsys.readouterr().err == ""
+
+
+def test_an_extracted_catalogue_the_cache_refuses_is_still_selected(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cache = tmp_path / "cache"
+    store_bundle(cache, _MINI)
+    cache.chmod(0o500)
+    try:
+        selected = _logic.select_catalogue(_DECODE, _REF, None, cache)
+    finally:
+        cache.chmod(0o700)
+    assert selected == extract_catalogue(_MINI)
+    err = capsys.readouterr().err
+    assert err.startswith("logic decode: cannot cache the catalogue: ")
+    assert err.count("\n") == 1
+    assert _names(cache) == [f"{_MINI_SHA256}.js"]
+
+
+def test_a_cached_bundle_that_changed_shape_exits_3(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store_bundle(tmp_path, _CHANGED)
+    changed = BundleRef(asset="index-Changed.js", sha256=_CHANGED_SHA256)
+    assert _logic.select_catalogue(_DECODE, changed, None, tmp_path) == EXIT_CATALOGUE
+    err = capsys.readouterr().err
+    assert err.startswith("logic decode: ")
+    assert err.count("\n") == 1
+    assert _names(tmp_path) == [f"{_CHANGED_SHA256}.js"]
+
+
+@pytest.mark.parametrize(
+    "bundle", [None, _MINI + b"\n"], ids=["nothing-cached", "other-bytes"]
+)
+def test_no_cached_catalogue_or_bundle_exits_4(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], bundle: bytes | None
+) -> None:
+    cache = tmp_path / "cache"
+    if bundle is not None:
+        cache.mkdir()
+        (cache / f"{_MINI_SHA256}.js").write_bytes(bundle)
+    assert _logic.select_catalogue(_DECODE, _REF, None, cache) == EXIT_INPUT
+    assert capsys.readouterr().err == (
+        "logic decode: no catalogue matches the snapshot's bundle\n"
+    )
+
+
+@pytest.mark.parametrize("suffix", [".json", ".js"], ids=["catalogue", "bundle"])
+def test_a_cache_entry_that_cannot_be_read_exits_4(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], suffix: str
+) -> None:
+    (tmp_path / f"{_MINI_SHA256}{suffix}").mkdir()
+    assert _logic.select_catalogue(_DECODE, _REF, None, tmp_path) == EXIT_INPUT
+    err = capsys.readouterr().err
+    assert err.startswith(
+        f"logic decode: cannot use the cache entry for this bundle in {tmp_path}: "
+    )
+    assert err.count("\n") == 1

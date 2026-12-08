@@ -7,7 +7,13 @@ a snapshot and its catalogue into a :class:`LogicGraph`, and :func:`check` finds
 the faults in a graph.
 """
 
-from ._cache import cached_catalogue, default_cache_dir, store_catalogue
+from ._cache import (
+    cached_bundle,
+    cached_catalogue,
+    default_cache_dir,
+    store_bundle,
+    store_catalogue,
+)
 from ._catalogue import (
     CATALOGUE_SCHEMA,
     EXTRACTOR,
@@ -56,6 +62,7 @@ __all__ = [
     "SpecialFunction",
     "SubFunction",
     "TableLayout",
+    "cached_bundle",
     "cached_catalogue",
     "check",
     "decode",
@@ -68,5 +75,6 @@ __all__ = [
     "load_catalogue",
     "load_graph",
     "load_snapshot",
+    "store_bundle",
     "store_catalogue",
 ]

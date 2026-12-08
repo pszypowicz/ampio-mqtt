@@ -38,11 +38,14 @@ from ampio_mqtt.logic import (
     Catalogue,
     CatalogueError,
     LogicSnapshot,
+    cached_bundle,
     cached_catalogue,
     default_cache_dir,
     dump_catalogue,
     dump_snapshot,
     extract_catalogue,
+    load_catalogue,
+    store_bundle,
     store_catalogue,
 )
 
@@ -67,6 +70,7 @@ examples:
   ampio-mqtt logic snapshot --host 192.0.2.10 --out snapshot.json
   printf '%s\\n' "$ADMIN_PASSWORD" | \\
       ampio-mqtt logic snapshot --password-stdin --out snapshot.json
+  ampio-mqtt logic snapshot --host 192.0.2.10 --cache-dir ./cache
 """
 
 
@@ -94,8 +98,8 @@ def _add_catalogue(
         "catalogue",
         help="Write Designer's function catalogue for a web bundle",
         description="Write Designer's function catalogue for a web bundle, read "
-        "from a file\nor downloaded from the M-SERV. The catalogue of each bundle "
-        "is cached under\nthe bundle's sha256.",
+        "from a file\nor downloaded from the M-SERV. The bundle and its catalogue "
+        "are cached under\nthe bundle's sha256.",
         epilog=_CATALOGUE_EXAMPLES,
         formatter_class=argparse.RawDescriptionHelpFormatter,
         allow_abbrev=False,
@@ -118,12 +122,7 @@ def _add_catalogue(
         metavar="FILE",
         help="Write the catalogue to this file instead of stdout",
     )
-    parser.add_argument(
-        "--cache-dir",
-        metavar="DIR",
-        help=f"Catalogue cache directory (default: ${CACHE_ENV}/ampio-mqtt/"
-        "catalogue, else ~/.cache/ampio-mqtt/catalogue)",
-    )
+    _add_cache_dir(parser)
     parser.set_defaults(handler=catalogue_main, command_parser=parser)
 
 
@@ -135,7 +134,8 @@ def _add_snapshot(
         help="Capture the Designer logic from the M-SERV as the admin account",
         description="Capture the Designer logic from the live M-SERV as the "
         "administrator account,\nwith a reference to the web bundle it was "
-        "captured under. The snapshot holds\nintegration secrets verbatim.",
+        "captured under. The bundle is cached\nunder its sha256. The snapshot "
+        "holds integration secrets verbatim.",
         epilog=_SNAPSHOT_EXAMPLES,
         formatter_class=argparse.RawDescriptionHelpFormatter,
         allow_abbrev=False,
@@ -147,7 +147,17 @@ def _add_snapshot(
         help="Write the snapshot to this file, readable by its owner only, "
         "instead of stdout",
     )
+    _add_cache_dir(parser)
     parser.set_defaults(handler=snapshot_main, command_parser=parser)
+
+
+def _add_cache_dir(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--cache-dir",
+        metavar="DIR",
+        help=f"Catalogue cache directory (default: ${CACHE_ENV}/ampio-mqtt/"
+        "catalogue, else ~/.cache/ampio-mqtt/catalogue)",
+    )
 
 
 def catalogue_main(args: argparse.Namespace) -> int:
@@ -157,13 +167,42 @@ def catalogue_main(args: argparse.Namespace) -> int:
 
 def snapshot_main(args: argparse.Namespace) -> int:
     """Resolve the connection and run ``logic snapshot``."""
-    return run_snapshot(args, connection(args, sys.stdin, os.environ, username=False))
+    conn = connection(args, sys.stdin, os.environ, username=False)
+    return run_snapshot(args, conn, os.environ)
+
+
+def _warn(command: str, message: str) -> None:
+    """Print one stderr line for ``command``."""
+    print(f"{command}: {message}", file=sys.stderr)
 
 
 def _failed(command: str, message: str, code: int) -> int:
     """Print the one stderr line of a failed run and return its exit code."""
-    print(f"{command}: {message}", file=sys.stderr)
+    _warn(command, message)
     return code
+
+
+def _cache_dir(args: argparse.Namespace, environ: Mapping[str, str]) -> Path:
+    """The ``--cache-dir`` directory, else the default one for ``environ``."""
+    if args.cache_dir is not None:
+        return Path(args.cache_dir)
+    return default_cache_dir(environ)
+
+
+def _cache_bundle(command: str, cache_dir: Path, data: bytes) -> None:
+    """Store the bundle ``data``, or print one warning when the write fails."""
+    try:
+        store_bundle(cache_dir, data)
+    except CatalogueError as err:
+        _warn(command, f"cannot cache the bundle: {err}")
+
+
+def _cache_catalogue(command: str, cache_dir: Path, catalogue: Catalogue) -> None:
+    """Store ``catalogue``, or print one warning when the write fails."""
+    try:
+        store_catalogue(cache_dir, catalogue)
+    except CatalogueError as err:
+        _warn(command, f"cannot cache the catalogue: {err}")
 
 
 def _to_stdout(text: str) -> None:
@@ -240,11 +279,7 @@ def run_catalogue(
         host = args.host if args.host is not None else environ.get(HOST_ENV, "")
         if not host:
             raise UsageError(f"missing --bundle, or --host (or {HOST_ENV})")
-    cache_dir = (
-        Path(args.cache_dir)
-        if args.cache_dir is not None
-        else default_cache_dir(environ)
-    )
+    cache_dir = _cache_dir(args, environ)
     with _output(args.out) as write:
         if bundle is not None:
             try:
@@ -262,6 +297,7 @@ def run_catalogue(
             except BundleFetchError as err:
                 return _failed(_CATALOGUE, str(err), EXIT_CONNECTION)
             data, sha256 = fetched.data, fetched.sha256
+        _cache_bundle(_CATALOGUE, cache_dir, data)
         catalogue: Catalogue | None = None
         if not args.refresh:
             try:
@@ -278,15 +314,74 @@ def run_catalogue(
                 catalogue = extract_catalogue(data)
             except CatalogueError as err:
                 return _failed(_CATALOGUE, str(err), EXIT_CATALOGUE)
-            try:
-                store_catalogue(cache_dir, catalogue)
-            except CatalogueError as err:
-                print(
-                    f"{_CATALOGUE}: cannot cache the catalogue: {err}",
-                    file=sys.stderr,
-                )
+            _cache_catalogue(_CATALOGUE, cache_dir, catalogue)
         write(dump_catalogue(catalogue))
     return EXIT_OK
+
+
+def select_catalogue(
+    command: str,
+    bundle: BundleRef | None,
+    catalogue_file: str | None,
+    cache_dir: Path,
+) -> Catalogue | int:
+    """The catalogue for a snapshot's ``bundle``, or the exit code of a failure.
+
+    The ``--catalogue`` file wins. Its bundle sha256 must match ``bundle`` when
+    the snapshot names one. Otherwise the cached catalogue for the bundle is
+    used, or the cached bundle is extracted and its catalogue cached. A failure
+    prints its one stderr line.
+    """
+    if catalogue_file is not None:
+        return _supplied_catalogue(command, bundle, catalogue_file)
+    if bundle is None:
+        return _failed(
+            command, "the snapshot names no bundle, so pass --catalogue", EXIT_INPUT
+        )
+    try:
+        found = cached_catalogue(cache_dir, bundle.sha256)
+        if found is not None:
+            return found
+        data = cached_bundle(cache_dir, bundle.sha256)
+    except CatalogueError as err:
+        return _failed(
+            command,
+            f"cannot use the cache entry for this bundle in {cache_dir}: {err}",
+            EXIT_INPUT,
+        )
+    if data is None:
+        return _failed(
+            command, "no catalogue matches the snapshot's bundle", EXIT_INPUT
+        )
+    try:
+        extracted = extract_catalogue(data)
+    except CatalogueError as err:
+        return _failed(command, str(err), EXIT_CATALOGUE)
+    _cache_catalogue(command, cache_dir, extracted)
+    return extracted
+
+
+def _supplied_catalogue(
+    command: str, bundle: BundleRef | None, path: str
+) -> Catalogue | int:
+    """The ``--catalogue`` file at ``path``, or the exit code of a failure."""
+    try:
+        text = Path(path).read_bytes().decode("utf-8")
+    except OSError as err:
+        return _failed(
+            command, f"cannot read --catalogue {path!r}: {err.strerror}", EXIT_INPUT
+        )
+    except UnicodeDecodeError:
+        return _failed(command, f"--catalogue {path!r} is not UTF-8 text", EXIT_INPUT)
+    try:
+        catalogue = load_catalogue(text)
+    except CatalogueError as err:
+        return _failed(command, f"cannot use --catalogue {path!r}: {err}", EXIT_INPUT)
+    if bundle is not None and catalogue.bundle_sha256 != bundle.sha256:
+        return _failed(
+            command, "the catalogue was read from another bundle", EXIT_INPUT
+        )
+    return catalogue
 
 
 def _admin_client(conn: Connection) -> AmpioAdminClient:
@@ -312,6 +407,7 @@ async def _capture(
 def run_snapshot(
     args: argparse.Namespace,
     conn: Connection,
+    environ: Mapping[str, str],
     *,
     fetch: Callable[[str], FetchedBundle] = fetch_bundle,
     client_factory: Callable[[Connection], AmpioAdminClient] = _admin_client,
@@ -319,13 +415,16 @@ def run_snapshot(
     """Capture one snapshot. ``fetch`` and ``client_factory`` are the test seams.
 
     The download runs in the calling thread outside the event loop, so a
-    Ctrl-C stops it at once.
+    Ctrl-C stops it at once. The downloaded bundle is cached before the
+    capture.
     """
+    cache_dir = _cache_dir(args, environ)
     with _output(args.out) as write:
         try:
             fetched = fetch(conn.host)
         except BundleFetchError as err:
             return _failed(_SNAPSHOT, str(err), EXIT_CONNECTION)
+        _cache_bundle(_SNAPSHOT, cache_dir, fetched.data)
         try:
             snapshot = asyncio.run(_capture(conn, client_factory))
         except AmpioError as err:
