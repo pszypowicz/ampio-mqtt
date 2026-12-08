@@ -7,11 +7,14 @@ from __future__ import annotations
 import base64
 import copy
 import json
+import os
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -31,7 +34,9 @@ from ampio_mqtt.logic import (
     decode,
     dump_findings,
     dump_graph,
+    extract_catalogue,
     load_graph,
+    load_snapshot,
 )
 from ampio_mqtt.logic._actions._decode import REGISTRY
 from ampio_mqtt.logic._catalogue import ENUM_NAMES, action_fallback, broadcast_set
@@ -45,7 +50,9 @@ from ampio_mqtt.logic._codec import (
     description_key,
     encode_record,
 )
+from ampio_mqtt.logic._graph_integrations import masked_url
 from ampio_mqtt.logic._legacy import OUT_BIN, VIRTUAL_IN_OUT, module_members
+from ampio_mqtt.logic._mask import MASKED, masked_text
 from ampio_mqtt.logic._triggers import trigger_members
 
 # --- an invented catalogue --------------------------------------------------------
@@ -1363,3 +1370,167 @@ def test_no_message_quotes_a_name_a_description_or_a_masked_value() -> None:
         messages = " ".join(f.message for f in found)
         assert not any(token in messages for token in TOKENS)
         assert "***" not in messages
+
+
+_SNAPSHOT = os.environ.get("AMPIO_TEST_SNAPSHOT")
+_BUNDLE = os.environ.get("AMPIO_TEST_BUNDLE")
+
+_OUTPUT_IDS = re.compile(r"[0-9]+(?:,[0-9]+)*")
+_SONOS_PLAY = {
+    "sonos_partymode",
+    "sonos_stop",
+    "sonos_play",
+    "sonos_pause",
+    "sonos_next",
+    "sonos_previous",
+    "sonos_nextRadio",
+    "sonos_prevRadio",
+    "sonos_prevRadio_no_stop",
+    "sonos_nextRadio_no_stop",
+}
+_KEPT_RADIO = {
+    "ipradio_prev",
+    "ipradio_pause",
+    "ipradio_mute",
+    "ipradio_unmute",
+    "ipradio_resume",
+    "ipradio_next",
+}
+_TEDEE = {"tedee_lock", "tedee_unlock", "tedee_pull"}
+# A field's rule is "kept", "text" (masked_text), "hidden" (the bare mask),
+# "url" or "outputs".
+_RULES: dict[str, dict[str, str]] = {
+    "url_execute": {"url": "url"},
+    "bash_function": {"command": "text"},
+    **{
+        kind: {"selector": "kept", "mode": "kept"}
+        for kind in ("run_scene", "undo_scene", "off_scene")
+    },
+    **{
+        kind: {"bridge_ip": "text", "device_id": "hidden", "token": "text"}
+        for kind in _TEDEE
+    },
+    **{kind: {"speaker_ip": "text"} for kind in _SONOS_PLAY},
+    **{
+        kind: {"speaker_ip": "text", "step": "kept"}
+        for kind in ("sonos_setVolume", "sonos_volumeUp", "sonos_volumeDown")
+    },
+    "sonos_playFavorite": {"speaker_ip": "text", "favorite": "text"},
+    **{kind: {"radio": "kept"} for kind in _KEPT_RADIO},
+    "ipradio_preset": {"radio": "kept", "preset": "kept"},
+    "ipradio_volumeUp": {"radio": "kept", "step": "kept"},
+    "ipradio_volumeDown": {"radio": "kept", "step": "kept"},
+    "ipradio_volume": {"radio": "kept", "volume": "kept"},
+    "tts": {"outputs": "outputs", "volume": "kept", "text": "text"},
+    **{
+        kind: {"payload": "text", "legacy": "text"}
+        for kind in ("push", "message", "call", "2way_sms")
+    },
+}
+
+
+def _expected_mask(rule: str, revealed: object) -> object:
+    """The masked form of a revealed field value under a rule."""
+    if rule == "kept":
+        return revealed
+    if rule == "hidden":
+        return MASKED
+    if not isinstance(revealed, str):
+        return MASKED
+    if rule == "url":
+        return masked_url(revealed)
+    if rule == "outputs" and _OUTPUT_IDS.fullmatch(revealed):
+        return revealed
+    return masked_text(revealed)
+
+
+def _rule_for(kind: str, name: str, revealed: object) -> str:
+    """Any kind without an entry masks every field: strings as text and
+    numbers as the bare mask."""
+    rules = _RULES.get(kind)
+    if rules is None:
+        return "text" if isinstance(revealed, str) else "hidden"
+    return rules[name]
+
+
+def _masking_violations(masked: LogicGraph, revealed: LogicGraph) -> int:
+    """The integration fields that do not read as their rule gives, counted.
+
+    A revealed value that is already equal to its masked form (a bare URL
+    with no path, a kept output list) is a legitimate equality, so a url or
+    outputs field is compared with the rule's form and not required to
+    differ. A text or hidden field always differs, even when empty, because
+    its masked form carries a mask.
+    """
+    shown = {row["id"]: row for row in revealed.document["integrations"]}
+    hidden = {row["id"]: row for row in masked.document["integrations"]}
+    bad = int(set(shown) != set(hidden))
+    for number in shown.keys() & hidden.keys():
+        before, after = shown[number]["fields"], hidden[number]["fields"]
+        kind = shown[number]["kind"]
+        bad += int(kind != hidden[number]["kind"] or set(before) != set(after))
+        for name in before.keys() & after.keys():
+            rule = _rule_for(kind, name, before[name])
+            bad += int(after[name] != _expected_mask(rule, before[name]))
+            if rule in {"text", "hidden"}:
+                bad += int(after[name] == before[name])
+    return bad
+
+
+def _url_path_leaks(graph: LogicGraph) -> int:
+    """The url_execute fields that keep anything after the authority."""
+    leaks = 0
+    for row in graph.document["integrations"]:
+        if row["kind"] != "url_execute":
+            continue
+        value = row["fields"]["url"]
+        if value.startswith(f"{MASKED} ("):
+            continue
+        parts = urlsplit(value)
+        leaks += int(
+            parts.path not in ("", f"/{MASKED}") or bool(parts.query or parts.fragment)
+        )
+    return leaks
+
+
+@pytest.mark.skipif(
+    _SNAPSHOT is None or _BUNDLE is None,
+    reason="set AMPIO_TEST_SNAPSHOT to a snapshot and AMPIO_TEST_BUNDLE to its bundle",
+)
+def test_a_real_capture_checks_alike_masked_and_revealed() -> None:
+    assert _SNAPSHOT is not None and _BUNDLE is not None
+    snapshot = load_snapshot(Path(_SNAPSHOT).read_text(encoding="utf-8"))
+    catalogue = extract_catalogue(Path(_BUNDLE).read_bytes())
+    masked = decode(snapshot, catalogue, library="0.0.0")
+    revealed = decode(snapshot, catalogue, library="0.0.0", reveal=True)
+    hidden_findings = check(masked)
+    shown_findings = check(revealed)
+
+    # Both documents serialize.
+    for found, flag in ((hidden_findings, False), (shown_findings, True)):
+        text = dump_findings(found, library="0.0.0", revealed=flag)
+        assert json.loads(text)["graph"]["revealed"] is flag
+
+    def keyed(found: Sequence[Finding], rewrite: bool) -> set[tuple[str, ...]]:
+        return {
+            (f.code, *f.subjects)
+            for f in found
+            if (f.code == "rewrite-conflict") is rewrite
+        }
+
+    # Every code but rewrite-conflict agrees in code and subjects.
+    apart = len(keyed(hidden_findings, False) ^ keyed(shown_findings, False))
+    assert apart == 0, f"{apart} findings differ between masked and revealed"
+    # A masked rewrite flag counts as false, so a secret action can only drop
+    # a rewrite-conflict finding from the masked set, never add or change one.
+    extra = len(keyed(hidden_findings, True) - keyed(shown_findings, True))
+    assert extra == 0, f"{extra} masked rewrite-conflict findings are not revealed"
+
+    codes = {f.code for f in shown_findings}
+    for code in ("orphan-description", "detached-integration"):
+        assert code in codes, f"the {code} finding is missing"
+
+    bad = _masking_violations(masked, revealed)
+    assert bad == 0, f"{bad} integration fields are not masked as they must be"
+    leaks = _url_path_leaks(masked)
+    assert leaks == 0, f"{leaks} masked URLs keep a path"
