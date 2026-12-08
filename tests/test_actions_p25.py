@@ -177,7 +177,7 @@ _VECTORS: dict[str, _Vector] = {
         function_id=0,
         sub_function_id=0,
         targets=("leaf_0_1234_147_0_1",),
-        params={"tone": 6, "duration_s": 50 / 100},
+        params={"tone_number": 6, "duration_s": 50 / 100},
     ),
     "buzzer-p25-2": _Vector(
         "BuzzerP25",
@@ -189,11 +189,11 @@ _VECTORS: dict[str, _Vector] = {
         sub_function_id=0,
         targets=("leaf_0_1234_147_0_0",),
         params={
-            "first_tone": 6,
-            "first_duration_s": 50 / 100,
-            "second_tone": 12,
-            "second_duration_s": 100 / 100,
-            "cycles": 5,
+            "tone_number": 6,
+            "duration_s": 50 / 100,
+            "tone_number_2": 12,
+            "duration_2_s": 100 / 100,
+            "cycle_count": 5,
         },
     ),
     "buzzer-p25-3": _Vector(
@@ -205,7 +205,7 @@ _VECTORS: dict[str, _Vector] = {
         function_id=0,
         sub_function_id=0,
         targets=("leaf_0_1234_147_0_1",),
-        params={"tone": 6, "duration_s": 29 / 100},
+        params={"tone_number": 6, "duration_s": 29 / 100},
     ),
     "buzzer-p25-4": _Vector(
         "BuzzerP25",
@@ -216,7 +216,7 @@ _VECTORS: dict[str, _Vector] = {
         function_id=0,
         sub_function_id=0,
         targets=("leaf_0_1234_147_0_1",),
-        params={"tone": 6, "duration_s": 50 / 100},
+        params={"tone_number": 6, "duration_s": 50 / 100},
         extra="FF",
     ),
     "buzzer-p25-5": _Vector(
@@ -250,11 +250,11 @@ _VECTORS: dict[str, _Vector] = {
         sub_function_id=0,
         targets=("leaf_0_1234_147_0_2",),
         params={
-            "first_tone": 6,
-            "first_duration_s": 299 / 100,
-            "second_tone": 12,
-            "second_duration_s": 525 / 100,
-            "cycles": 5,
+            "tone_number": 6,
+            "duration_s": 299 / 100,
+            "tone_number_2": 12,
+            "duration_2_s": 525 / 100,
+            "cycle_count": 5,
         },
     ),
     # BacklightBAmpioLCD

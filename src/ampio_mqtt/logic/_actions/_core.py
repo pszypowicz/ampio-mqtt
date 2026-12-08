@@ -110,8 +110,8 @@ def _value_table(kind: str, width: int, signed: bool) -> dict[int, Layout | Vari
         Scalar("source_value_number"),
         Scalar("value_offset_type"),
         Scalar("multiplier", 2),
-        Scalar("divider", 2),
-        Scalar("shift", 2, signed=signed),
+        Scalar("divisor", 2),
+        Scalar("offset", 2, signed=signed),
         level("minimum"),
         level("maximum"),
     )
@@ -291,7 +291,7 @@ def _event(func: int, data: bytes, context: Context) -> Layout | str:
     """The event number is one byte or two, by the data length. The func
     nibble picks nothing."""
     if not data:
-        return "data too short for the event layout"
+        return "data too short for the event/any layout"
     return _EVENT_U8 if len(data) == 1 else _EVENT_U16
 
 

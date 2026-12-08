@@ -405,8 +405,8 @@ _VECTORS: dict[str, _Vector] = {
         params={
             "temperature_c": (1241 - 1000) / 10,
             "temperature_after_delay_c": (1000 - 1000) / 10,
-            "delay_min": 0 / 6000,
-            "duration_min": 0 / 6000,
+            "delay_s": 0 / 100,
+            "duration_s": 0 / 100,
         },
     ),
     "mrt-2": _Vector(
@@ -423,8 +423,8 @@ _VECTORS: dict[str, _Vector] = {
         params={
             "temperature_c": (1250 - 1000) / 10,
             "temperature_after_delay_c": (1200 - 1000) / 10,
-            "delay_min": 6000 / 6000,
-            "duration_min": 12000 / 6000,
+            "delay_s": 6000 / 100,
+            "duration_s": 12000 / 100,
         },
     ),
     "mrt-3": _Vector(
@@ -474,8 +474,8 @@ _VECTORS: dict[str, _Vector] = {
         params={
             "temperature_c": 1241 / 10,
             "temperature_after_delay_c": 1000 / 10,
-            "delay_min": 0 / 6000,
-            "duration_min": 0 / 6000,
+            "delay_s": 0 / 100,
+            "duration_s": 0 / 100,
         },
     ),
     "mrt-6": _Vector(
@@ -492,8 +492,8 @@ _VECTORS: dict[str, _Vector] = {
         params={
             "temperature_c": (1241 - 1000) / 10,
             "temperature_after_delay_c": (1000 - 1000) / 10,
-            "delay_min": 0 / 6000,
-            "duration_min": 0 / 6000,
+            "delay_s": 0 / 100,
+            "duration_s": 0 / 100,
         },
     ),
     "mrt-7": _Vector(
@@ -545,8 +545,8 @@ _VECTORS: dict[str, _Vector] = {
         params={
             "temperature_c": (-1 - 1000) / 10,
             "temperature_after_delay_c": (0 - 1000) / 10,
-            "delay_min": 32768 / 6000,
-            "duration_min": 65535 / 6000,
+            "delay_s": 32768 / 100,
+            "duration_s": 65535 / 100,
         },
     ),
     "mrt-limit-typ23": _Vector(
@@ -584,8 +584,8 @@ _VECTORS: dict[str, _Vector] = {
         params={
             "temperature_c": -50 / 10,
             "temperature_after_delay_c": 0 / 10,
-            "delay_min": 0 / 6000,
-            "duration_min": 0 / 6000,
+            "delay_s": 0 / 100,
+            "duration_s": 0 / 100,
         },
     ),
     "mrt-negative-limit-other": _Vector(

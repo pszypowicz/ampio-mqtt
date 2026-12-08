@@ -75,13 +75,13 @@ _BIN_P25 = _single_target(
 _BUZZER_P25 = _single_target(
     "BuzzerP25",
     {
-        0: (Scalar("tone"), Scalar("duration_s", divisor=100)),
+        0: (Scalar("tone_number"), Scalar("duration_s", divisor=100)),
         1: (
-            Scalar("first_tone"),
-            Scalar("first_duration_s", 2, divisor=100),
-            Scalar("second_tone"),
-            Scalar("second_duration_s", 2, divisor=100),
-            Scalar("cycles"),
+            Scalar("tone_number"),
+            Scalar("duration_s", 2, divisor=100),
+            Scalar("tone_number_2"),
+            Scalar("duration_2_s", 2, divisor=100),
+            Scalar("cycle_count"),
         ),
     },
     sub_from_func=False,
