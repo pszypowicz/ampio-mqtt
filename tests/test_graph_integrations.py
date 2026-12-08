@@ -326,6 +326,11 @@ def test_tts_outputs_are_kept_only_as_a_list_of_ids(outputs: str, masked: str) -
         ("http://[FE80::A]", "http://[fe80::a]"),
         ("http://u:p@[::1]/", "http://***@[::1]/***"),
         ("http://us\u00e9r@cam.example.com/", "http://***@cam.example.com/***"),
+        (
+            "http://user:pw@cam.example.com:8080/a?b=c#d",
+            "http://***@cam.example.com:8080/***",
+        ),
+        ("http://u@v@cam.example.com/", "http://***@cam.example.com/***"),
         ("ftp+ssh://cam.example.com/x", "ftp+ssh://cam.example.com/***"),
     ],
 )
@@ -346,6 +351,11 @@ def test_a_url_keeps_its_scheme_host_and_port(url: str, masked: str) -> None:
         ("http://[10.0.0.1]/", "*** (18 chars)"),
         ("http://[v1.cam]/", "*** (16 chars)"),
         ("http://[fe80::1%25en0]/", "*** (23 chars)"),
+        ("http://admin:1234/x@cam/", "*** (24 chars)"),
+        ("http://cam.example.com/a?to=x@y", "*** (31 chars)"),
+        ("http://cam.example.com/#x@y", "*** (27 chars)"),
+        ("http://cam.example.com\\@evil.example/", "*** (37 chars)"),
+        ("http://cam.example.com/a\\b", "*** (26 chars)"),
         ("user:pw@cam.example.com/x", "*** (25 chars)"),
         ("//user:pw@cam.example.com/x", "*** (27 chars)"),
         ("cam.example.com/x", "*** (17 chars)"),
@@ -482,3 +492,36 @@ def test_a_bad_row_is_never_quoted() -> None:
     assert section.event_rows == {}
     assert reasons == ["integration row 0: the wartosc field is not a number"]
     assert all(part not in reasons[0] for part in ("hunter2", "admin", "60009"))
+
+
+# --- repeated ids -------------------------------------------------------------
+
+
+def test_a_repeated_id_is_reported_and_the_first_row_wins() -> None:
+    section, reasons = read(
+        row("bash_function", "ls", row_id=2),
+        row("bash_function", "ls", row_id=4, trigger="zbocze_narastajace"),
+        row("url_execute", "http://cam.example.com/", row_id=2, number=300),
+        row("bash_function", "ls", row_id=4),
+    )
+    assert [entry["id"] for entry in section.entries] == [2, 4]
+    assert [entry["kind"] for entry in section.entries] == [
+        "bash_function",
+        "bash_function",
+    ]
+    assert section.entries[1]["trigger"]["kind"] == "flag_rising"
+    assert section.event_rows == {60002: 2}
+    assert reasons == [
+        "integration row 2: the id repeats an earlier row",
+        "integration row 3: the id repeats an earlier row",
+    ]
+
+
+def test_a_refused_row_holds_no_id() -> None:
+    section, reasons = read(
+        row("bash_function", "ls", "x", row_id=2),
+        row("url_execute", "http://cam.example.com/", row_id=2),
+    )
+    assert [entry["kind"] for entry in section.entries] == ["url_execute"]
+    assert section.event_rows == {60002: 2}
+    assert reasons == ["integration row 0: the wartosc field is not a number"]

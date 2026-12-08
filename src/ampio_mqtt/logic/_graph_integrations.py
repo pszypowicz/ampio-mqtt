@@ -28,6 +28,7 @@ _TRIGGERS = {
     "": "detached",
 }
 _MODES = {0: "name_contains", 1: "ident", 2: "exact_name"}
+REPEATED_ID = "the id repeats an earlier row"
 _DNS_NAME = re.compile(r"[A-Za-z0-9.-]+")
 _OUTPUT_IDS = re.compile(r"[0-9]+(?:,[0-9]+)*")
 
@@ -60,9 +61,10 @@ def masked_url(text: str) -> str:
     """A URL's masked form: its scheme, ``***@`` for any userinfo, its host,
     its port, and ``/***`` when anything follows the authority.
 
-    Text the parser refuses, or that lacks a scheme or a host, holds a ``%``
-    in its authority, or names a host that is neither a DNS name nor a
-    bracketed IPv6 literal, reads as masked text.
+    Text the parser refuses reads as masked text. So does text that lacks a
+    scheme or a host, holds a ``%`` in its authority, an ``@`` past it or a
+    backslash anywhere, or names a host that is neither a DNS name nor a
+    bracketed IPv6 literal.
     """
     try:
         parts = urlsplit(text)
@@ -72,9 +74,18 @@ def masked_url(text: str) -> str:
         return masked_text(text)
     netloc = parts.netloc
     hostinfo = netloc.rpartition("@")[2]
-    # The parser lowercases the host, and that can turn a character outside
-    # ASCII into a letter of a DNS name.
-    if not parts.scheme or host is None or "%" in netloc or not hostinfo.isascii():
+    # Another parser can end the authority at a backslash, or at an `@` past
+    # it, and then read part of a password as the host. The parser also
+    # lowercases the host, which can turn a character outside ASCII into a
+    # letter of a DNS name.
+    if (
+        not parts.scheme
+        or host is None
+        or "%" in netloc
+        or "@" in parts.path + parts.query + parts.fragment
+        or "\\" in text
+        or not hostinfo.isascii()
+    ):
         return masked_text(text)
     if hostinfo.startswith("["):
         try:
@@ -229,15 +240,20 @@ def read_integrations(
 
     ``fired`` holds the refs of the conditions that fire each event number,
     which an ``event`` row lists. Each refused row is reported, and the rest
-    give entries.
+    give entries. A row whose id an earlier entry has is refused, so each id
+    names one entry.
     """
     entries: list[JsonObject] = []
     event_rows: dict[int, int] = {}
+    ids: set[int] = set()
     for position, row in enumerate(rows):
         refusal = _refusal(row)
+        if refusal is None and row["id"] in ids:
+            refusal = REPEATED_ID
         if refusal is not None:
             report(None, None, None, f"integration row {position}: {refusal}")
             continue
+        ids.add(row["id"])
         number = row["nrFlagi"]
         trigger = _TRIGGERS.get(row["wymuszenie"], "unknown")
         fired_by: list[str] = []
