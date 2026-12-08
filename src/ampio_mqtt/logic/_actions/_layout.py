@@ -6,7 +6,7 @@ writing the values back gives the same bytes.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Literal, Protocol
 
@@ -335,6 +335,24 @@ class Layout:
     sub_function: int | str | None = None
     proven: bool = False  # a record on the reference install decodes to it
     secret: bool = False  # the function id is a PIN digit
+
+
+# The byte that a layout reports as its sub-function id.
+SUB_FUNCTION_ID = Scalar("sub_function_id", param=False)
+
+
+def keyed_layout(
+    key: str,
+    segments: tuple[Segment, ...],
+    function: int,
+    sub_function: int | str = SUB_FUNCTION_ID.name,
+    *,
+    proven: Collection[str],
+) -> Layout:
+    """A layout whose semantic type is the first part of its key. It is proven
+    when ``proven`` holds its key."""
+    kind = key.split("/", 1)[0]
+    return Layout(key, kind, segments, function, sub_function, proven=key in proven)
 
 
 # A selector picks the layout of one dispatch type from the func nibble, the

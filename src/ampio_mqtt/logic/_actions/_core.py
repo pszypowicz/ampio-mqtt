@@ -7,8 +7,11 @@ takes the bytes that the fixed fields after it leave.
 
 from __future__ import annotations
 
+from functools import partial
+
 from .._legacy import VIRTUAL_IN_OUT
 from ._layout import (
+    SUB_FUNCTION_ID,
     Constant,
     Context,
     Implied,
@@ -21,6 +24,7 @@ from ._layout import (
     Selector,
     Variants,
     by_func,
+    keyed_layout,
 )
 
 # A bin mask names the outputs of this special function and of VIRTUAL_IN_OUT
@@ -32,18 +36,8 @@ ANALOG_I16 = "IO_TYPE_FLAG_ANALOG_I16"
 # The layout keys that a record on the reference install decodes to.
 _PROVEN = frozenset({"bin/0", "bin/1", "u8/0", "rgbw/0", "rgbw/6", "event/any/u16le"})
 
-_SUB = Scalar("sub_function_id", param=False)
-
-
-def _layout(
-    key: str,
-    segments: tuple[Segment, ...],
-    function: int,
-    sub_function: int | str = "sub_function_id",
-) -> Layout:
-    """A layout whose semantic type is the first part of its key."""
-    kind = key.split("/", 1)[0]
-    return Layout(key, kind, segments, function, sub_function, proven=key in _PROVEN)
+# The family's layout builder.
+_layout = partial(keyed_layout, proven=_PROVEN)
 
 
 def _seconds(name: str, width: int = 3, divisor: int = 100) -> Scalar:
@@ -76,7 +70,7 @@ def _bin_layouts(kind: str, sub: int) -> dict[int, Layout]:
             _seconds("time_between_s"),
         ),
     }
-    head = (_SUB, Mask(None, sub))
+    head = (SUB_FUNCTION_ID, Mask(None, sub))
     return {
         func: _layout(f"{kind}/{func}", (*head, *tail), func)
         for func, tail in tails.items()
@@ -108,7 +102,7 @@ def _value_table(kind: str, width: int, signed: bool) -> dict[int, Layout | Vari
         return Scalar(name, width)
 
     mask = Mask(None, 0)
-    head = (_SUB, mask, level("value"), level("value_final"))
+    head = (SUB_FUNCTION_ID, mask, level("value"), level("value_final"))
     ramp = (speed("speed_up"), speed("speed_down"))
     source = (
         Scalar("source_function"),
@@ -153,7 +147,7 @@ def _value_table(kind: str, width: int, signed: bool) -> dict[int, Layout | Vari
         10: _layout(
             f"{kind}/10",
             (
-                _SUB,
+                SUB_FUNCTION_ID,
                 mask,
                 level("minimum"),
                 level("maximum"),
@@ -172,7 +166,7 @@ def _value_table(kind: str, width: int, signed: bool) -> dict[int, Layout | Vari
                     1,
                 ),
             },
-            _layout(f"{kind}/11/other", (_SUB,), 5),
+            _layout(f"{kind}/11/other", (SUB_FUNCTION_ID,), 5),
         ),
     }
 
@@ -196,7 +190,7 @@ def _channels(suffix: str) -> tuple[Scalar, ...]:
 
 _RGBW_MASK = Mask(None, 0)
 _RGBW_TIME: tuple[Segment, ...] = (
-    _SUB,
+    SUB_FUNCTION_ID,
     _RGBW_MASK,
     *_channels(""),
     *_channels("_final"),
@@ -206,7 +200,7 @@ _RGBW_TIME: tuple[Segment, ...] = (
     _seconds("duration_s"),
 )
 _RGBW_RANGE: tuple[Segment, ...] = (
-    _SUB,
+    SUB_FUNCTION_ID,
     _RGBW_MASK,
     *_channels("_min"),
     *_channels("_max"),
@@ -214,12 +208,14 @@ _RGBW_RANGE: tuple[Segment, ...] = (
     _INTERVAL,
 )
 _RGBW: dict[int, Layout | Variants] = {
-    6: _layout("rgbw/6", (_SUB, Scalar("step_size"), _RGBW_MASK, *_channels("")), 0),
+    6: _layout(
+        "rgbw/6", (SUB_FUNCTION_ID, Scalar("step_size"), _RGBW_MASK, *_channels("")), 0
+    ),
     0: _layout("rgbw/0", _RGBW_TIME, 1),
     1: _layout("rgbw/1", (*_RGBW_TIME, Scalar("cycle_count")), 2),
     3: _layout("rgbw/3", _RGBW_RANGE, 3),
     10: _layout("rgbw/10", _RGBW_RANGE, 4),
-    11: _layout("rgbw/11", (_SUB, Reserved(1), _RGBW_MASK), 5),
+    11: _layout("rgbw/11", (SUB_FUNCTION_ID, Reserved(1), _RGBW_MASK), 5),
 }
 
 
@@ -229,15 +225,19 @@ _WW_MASK = Mask(None, 0, width=1)
 _POWER = (Scalar("power_level"), _seconds("power_time_s", 2, 10))
 _COLDNESS = (Scalar("coldness_level"), _seconds("coldness_time_s", 2, 10))
 _WW_MAX = _layout(
-    "WW/1/max", (_SUB, _WW_MASK, Scalar("maximum"), Scalar("step_size"), _INTERVAL), 1
+    "WW/1/max",
+    (SUB_FUNCTION_ID, _WW_MASK, Scalar("maximum"), Scalar("step_size"), _INTERVAL),
+    1,
 )
 _WW_MIN = _layout(
-    "WW/1/min", (_SUB, _WW_MASK, Scalar("minimum"), Scalar("step_size"), _INTERVAL), 1
+    "WW/1/min",
+    (SUB_FUNCTION_ID, _WW_MASK, Scalar("minimum"), Scalar("step_size"), _INTERVAL),
+    1,
 )
 _WW_MIN_MAX = _layout(
     "WW/1/min-max",
     (
-        _SUB,
+        SUB_FUNCTION_ID,
         _WW_MASK,
         Scalar("minimum"),
         Scalar("maximum"),
@@ -265,7 +265,7 @@ _WW: dict[int, Layout | Variants] = {
                 3,
             ),
         },
-        _layout("WW/0/other", (_SUB, _WW_MASK), 0),
+        _layout("WW/0/other", (SUB_FUNCTION_ID, _WW_MASK), 0),
     ),
     1: Variants(
         {
@@ -276,7 +276,7 @@ _WW: dict[int, Layout | Variants] = {
             2: _WW_MIN_MAX,
             5: _WW_MIN_MAX,
         },
-        _layout("WW/1/other", (_SUB, _WW_MASK), 1),
+        _layout("WW/1/other", (SUB_FUNCTION_ID, _WW_MASK), 1),
     ),
 }
 

@@ -10,8 +10,10 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from functools import partial
 
 from ._layout import (
+    SUB_FUNCTION_ID,
     ActionError,
     Constant,
     Context,
@@ -22,11 +24,11 @@ from ._layout import (
     Registry,
     Reserved,
     Scalar,
-    Segment,
     Value,
     Variants,
     View,
     by_func,
+    keyed_layout,
     leaf,
 )
 
@@ -39,26 +41,23 @@ DALI_BROADCAST = "DALI_BROADCAST_CNT"
 # The layout keys that a record on the reference install decodes to.
 _PROVEN = frozenset({"rol/0"})
 
-_SUB = Scalar("sub_function_id", param=False)
+# The family's layout builder.
+_layout = partial(keyed_layout, proven=_PROVEN)
 
 
-def _layout(
-    key: str,
-    segments: tuple[Segment, ...],
-    function: int,
-    sub_function: int | str = "sub_function_id",
-) -> Layout:
-    """A layout whose semantic type is the first part of its key."""
-    kind = key.split("/", 1)[0]
-    return Layout(key, kind, segments, function, sub_function, proven=key in _PROVEN)
-
-
-def _unsigned(value: Value, width: int, what: str) -> int:
-    """The value as an unsigned number of ``width`` bytes."""
-    top = (1 << 8 * width) - 1
-    if not isinstance(value, int) or not 0 <= value <= top:
-        raise ActionError(f"{what} needs a number from 0 to {top}, not {value!r}")
+def _integer(value: Value, what: str) -> int:
+    if not isinstance(value, int):
+        raise ActionError(f"{what} needs an integer, not {value!r}")
     return value
+
+
+def _unsigned(value: Value, width: int, what: str) -> bytes:
+    """The bytes of an unsigned number, big-endian."""
+    number = _integer(value, what)
+    top = (1 << 8 * width) - 1
+    if not 0 <= number <= top:
+        raise ActionError(f"{what} needs a number from 0 to {top}, not {number}")
+    return number.to_bytes(width, "big")
 
 
 # --- the segments of this family --------------------------------------------
@@ -81,10 +80,10 @@ class DaliCoreAddress:
         return raw[0]
 
     def write(self, value: Value) -> bytes:
-        return bytes([_unsigned(value, 1, "a DALI address")])
+        return _unsigned(value, 1, "a DALI address")
 
     def view(self, value: Value, context: Context, fields: Mapping[str, int]) -> View:
-        address = _unsigned(value, 1, "a DALI address") >> 1
+        address = _integer(value, "a DALI address") >> 1
         if address == 127:
             return _dali_target(context, DALI_BROADCAST, 0)
         if address & 64:
@@ -104,10 +103,10 @@ class DaliAmpioAddress:
         return raw[0]
 
     def write(self, value: Value) -> bytes:
-        return bytes([_unsigned(value, 1, "a DALI address")])
+        return _unsigned(value, 1, "a DALI address")
 
     def view(self, value: Value, context: Context, fields: Mapping[str, int]) -> View:
-        address = _unsigned(value, 1, "a DALI address")
+        address = _integer(value, "a DALI address")
         if address & 128:
             return _dali_target(context, DALI_BROADCAST, 0)
         if address & 64:
@@ -118,10 +117,10 @@ class DaliAmpioAddress:
 @dataclass(frozen=True, slots=True)
 class Group12:
     """Two bytes that name a group by a 12-bit number: the high nibble of the
-    first byte, then the second byte. The low nibble of the first byte is the
-    param ``nibble``."""
+    first byte, then the second byte. The low nibble of the first byte is a
+    kind, shown as the param named ``kind_param``."""
 
-    nibble: str
+    kind_param: str
     width: int = 2
     name: None = None
 
@@ -129,12 +128,13 @@ class Group12:
         return int.from_bytes(raw, "big")
 
     def write(self, value: Value) -> bytes:
-        return _unsigned(value, 2, "a group field").to_bytes(2, "big")
+        return _unsigned(value, 2, "a group field")
 
     def view(self, value: Value, context: Context, fields: Mapping[str, int]) -> View:
-        number = _unsigned(value, 2, "a group field")
+        number = _integer(value, "a group field")
         group = number >> 12 << 8 | number & 255
-        return View(targets=(Group(group),), params={self.nibble: number >> 8 & 15})
+        kind = number >> 8 & 15
+        return View(targets=(Group(group),), params={self.kind_param: kind})
 
 
 # --- buzzer, BuzzerOld ------------------------------------------------------
@@ -144,14 +144,19 @@ _BUZZER = Leaf(None, 0, 0)
 _BUZZER_LAYOUTS: dict[int, Layout | Variants] = {
     0: _layout(
         "buzzer/0",
-        (_BUZZER, _SUB, Scalar("tone_number"), Scalar("duration_s", divisor=100)),
+        (
+            _BUZZER,
+            SUB_FUNCTION_ID,
+            Scalar("tone_number"),
+            Scalar("duration_s", divisor=100),
+        ),
         0,
     ),
     1: _layout(
         "buzzer/1",
         (
             _BUZZER,
-            _SUB,
+            SUB_FUNCTION_ID,
             Scalar("delay_s", 2, divisor=100),
             Scalar("tone_number"),
             Scalar("speed"),
@@ -167,7 +172,12 @@ _BUZZER_LAYOUTS: dict[int, Layout | Variants] = {
 _BUZZER_OLD: dict[int, Layout | Variants] = {
     0: _layout(
         "BuzzerOld/0",
-        (_BUZZER, _SUB, Scalar("tone_number"), Scalar("duration_s", divisor=10)),
+        (
+            _BUZZER,
+            SUB_FUNCTION_ID,
+            Scalar("tone_number"),
+            Scalar("duration_s", divisor=10),
+        ),
         0,
     ),
 }
@@ -179,7 +189,12 @@ _ROL_MASK = Mask(None, 0)
 _ROL: dict[int, Layout | Variants] = {
     0: _layout(
         "rol/0",
-        (_SUB, _ROL_MASK, Scalar("delay_s", 3, divisor=100), Scalar("roller_time")),
+        (
+            SUB_FUNCTION_ID,
+            _ROL_MASK,
+            Scalar("delay_s", 3, divisor=100),
+            Scalar("roller_time"),
+        ),
         0,
     ),
     1: Variants(
@@ -201,7 +216,7 @@ _ROL: dict[int, Layout | Variants] = {
         _layout(
             "rol/1/step",
             (
-                _SUB,
+                SUB_FUNCTION_ID,
                 _ROL_MASK,
                 Scalar("delay_s", 2, divisor=100),
                 Scalar("roller_step_percent"),
@@ -238,7 +253,7 @@ def _mrt_layouts(suffix: str, offset: int) -> dict[int, Layout | Variants]:
         0: _layout(
             f"mrt/0/{suffix}",
             (
-                _SUB,
+                SUB_FUNCTION_ID,
                 mask,
                 temperature("temperature_c"),
                 temperature("temperature_after_delay_c"),
@@ -250,7 +265,7 @@ def _mrt_layouts(suffix: str, offset: int) -> dict[int, Layout | Variants]:
         1: _layout(
             f"mrt/1/{suffix}",
             (
-                _SUB,
+                SUB_FUNCTION_ID,
                 mask,
                 temperature("temperature_limit_c"),
                 Scalar("step_c", divisor=10),
@@ -283,16 +298,23 @@ def _mrt(func: int, data: bytes, context: Context) -> Layout | str:
 _DALI_DIRECT = _layout(
     "dali/0/dapc", (DaliCoreAddress(), Scalar("level"), Reserved(1)), 0, 1000
 )
-_DALI_COMMAND = _layout("dali/0/command", (DaliCoreAddress(), _SUB, Reserved(1)), 0)
+_DALI_COMMAND = _layout(
+    "dali/0/command", (DaliCoreAddress(), SUB_FUNCTION_ID, Reserved(1)), 0
+)
 _DALI_INTERVAL = Scalar("interval_s", divisor=10)
 _DALI_BY_FUNC = by_func(
     "dali",
     {
-        6: _layout("dali/6", (_SUB, DaliAmpioAddress(), Scalar("level")), 1),
-        8: _layout("dali/8", (DaliAmpioAddress(), _SUB, _DALI_INTERVAL), 2),
+        6: _layout("dali/6", (SUB_FUNCTION_ID, DaliAmpioAddress(), Scalar("level")), 1),
+        8: _layout("dali/8", (DaliAmpioAddress(), SUB_FUNCTION_ID, _DALI_INTERVAL), 2),
         10: _layout(
             "dali/10",
-            (_SUB, DaliAmpioAddress(), Scalar("operation_code"), _DALI_INTERVAL),
+            (
+                SUB_FUNCTION_ID,
+                DaliAmpioAddress(),
+                Scalar("operation_code"),
+                _DALI_INTERVAL,
+            ),
             3,
         ),
         1: Variants(
@@ -314,7 +336,7 @@ _DALI_BY_FUNC = by_func(
                     1,
                 ),
             },
-            _layout("dali/1/other", (_SUB, DaliAmpioAddress()), 4),
+            _layout("dali/1/other", (SUB_FUNCTION_ID, DaliAmpioAddress()), 4),
         ),
     },
 )
@@ -332,7 +354,7 @@ def _dali(func: int, data: bytes, context: Context) -> Layout | str:
 
 _GROUP_CONTROL = _layout(
     "GroupControl/any",
-    (_SUB, Group12("kind"), Scalar("attribute"), Scalar("value")),
+    (SUB_FUNCTION_ID, Group12("kind"), Scalar("attribute"), Scalar("value")),
     0,
 )
 

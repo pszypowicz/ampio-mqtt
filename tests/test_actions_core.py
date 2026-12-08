@@ -1246,8 +1246,8 @@ def test_a_width_from_the_data_length_is_a_mask_before_fixed_fields() -> None:
         assert all(isinstance(s, Mask) for s in rests), layout.key
 
 
-# The params that the tables read as signed (i16le), by layout key. Every other
-# param reads unsigned.
+# The scalars that the tables read as signed (i16le), by layout key. Every other
+# scalar, the function and sub-function ids included, reads unsigned.
 _SIGNED = {
     "i16/6": {"value", "value_final", "step_size"},
     "i16/0": {"value", "value_final"},
@@ -1258,24 +1258,32 @@ _SIGNED = {
 }
 
 
-def test_every_param_reads_with_the_signedness_of_its_table() -> None:
+# The scalars whose byte picks the layout, by layout key. Only the bytes 0-5
+# reach these layouts, so the test keeps them as read. The first-byte walk
+# below pins every value of them.
+_PICKING = {
+    key: {"sub_function_id"} for key in ("WW/1/max", "WW/1/min", "WW/1/min-max")
+}
+
+
+def test_every_scalar_reads_with_the_signedness_of_its_table() -> None:
     for name, vector in _VECTORS.items():
         action = _decode(vector)
         if action.layout is None or action.context is None:
             continue
         layout = action.layout
-        # The same action with every byte of every param set.
+        picking = _PICKING.get(layout.key, set())
+        # The same action with every byte of every other scalar set.
         data = b""
         for segment, value in zip(layout.segments, action.values, strict=True):
             raw = segment.write(value)
-            param = isinstance(segment, Scalar) and segment.param
-            data += b"\xff" * len(raw) if param else raw
+            filled = isinstance(segment, Scalar) and segment.name not in picking
+            data += b"\xff" * len(raw) if filled else raw
         again = decode_data(
             vector.kind, vector.dst, vector.func, data, action.context, CORE
         )
         assert again.layout == layout, name
-        params = set(again.params)
-        negative = {n for n, v in again.fields.items() if n in params and v < 0}
+        negative = {n for n, v in again.fields.items() if v < 0}
         assert negative == _SIGNED.get(layout.key, set()), name
 
 

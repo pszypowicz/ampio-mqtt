@@ -995,8 +995,8 @@ def test_the_buzzer_target_is_a_leaf_that_no_byte_names() -> None:
         assert leaves == [Leaf(None, 0, 0)], layout.key
 
 
-# The params that the tables read as signed (i16le), by layout key. Every other
-# param reads unsigned.
+# The scalars that the tables read as signed (i16le), by layout key. Every other
+# scalar, the function and sub-function ids included, reads unsigned.
 _SIGNED = {
     **{
         f"mrt/0/{suffix}": {"temperature_c", "temperature_after_delay_c"}
@@ -1009,24 +1009,22 @@ _SIGNED = {
 }
 
 
-def test_every_param_reads_with_the_signedness_of_its_table() -> None:
+def test_every_scalar_reads_with_the_signedness_of_its_table() -> None:
     for name, vector in _VECTORS.items():
         action = _decode(vector)
         if action.layout is None or action.context is None:
             continue
         layout = action.layout
-        # The same action with every byte of every param set.
+        # The same action with every byte of every scalar set.
         data = b""
         for segment, value in zip(layout.segments, action.values, strict=True):
             raw = segment.write(value)
-            param = isinstance(segment, Scalar) and segment.param
-            data += b"\xff" * len(raw) if param else raw
+            data += b"\xff" * len(raw) if isinstance(segment, Scalar) else raw
         again = decode_data(
             vector.kind, vector.dst, vector.func, data, action.context, DEVICES
         )
         assert again.layout == layout, name
-        params = set(again.params)
-        negative = {n for n, v in again.fields.items() if n in params and v < 0}
+        negative = {n for n, v in again.fields.items() if v < 0}
         assert negative == _SIGNED.get(layout.key, set()), name
 
 
@@ -1150,25 +1148,34 @@ def test_group12_splits_the_first_byte() -> None:
     assert (view.targets, view.params) == ((Group(0xA07),), {"kind": 3})
 
 
-@pytest.mark.parametrize("value", [-1, 256, b"\x01", None])
-@pytest.mark.parametrize("segment", [DaliCoreAddress(), DaliAmpioAddress()])
-def test_a_dali_address_refuses_what_is_not_a_byte(
-    segment: Segment, value: int | bytes | None
+@pytest.mark.parametrize(
+    ("segment", "value", "top"),
+    [
+        (DaliCoreAddress(), -1, 255),
+        (DaliCoreAddress(), 256, 255),
+        (DaliAmpioAddress(), -1, 255),
+        (DaliAmpioAddress(), 256, 255),
+        (Group12("kind"), -1, 65535),
+        (Group12("kind"), 65536, 65535),
+    ],
+)
+def test_a_family_segment_writes_only_what_fits_its_bytes(
+    segment: Segment, value: int, top: int
+) -> None:
+    with pytest.raises(ActionError, match=f"from 0 to {top}, not {value}"):
+        segment.write(value)
+
+
+@pytest.mark.parametrize("value", [b"\x01", None])
+@pytest.mark.parametrize("segment", _segments())
+def test_a_family_segment_refuses_what_is_not_an_integer(
+    segment: Segment, value: bytes | None
 ) -> None:
     context = Context(_MAC, 51, None, _NAMES)
-    with pytest.raises(ActionError, match="from 0 to 255"):
+    with pytest.raises(ActionError, match="needs an integer"):
         segment.write(value)
-    with pytest.raises(ActionError, match="from 0 to 255"):
+    with pytest.raises(ActionError, match="needs an integer"):
         segment.view(value, context, {})
-
-
-@pytest.mark.parametrize("value", [-1, 65536, b"\x01\x02", None])
-def test_group12_refuses_what_is_not_two_bytes(value: int | bytes | None) -> None:
-    context = Context(_MAC, 99, None, _NAMES)
-    with pytest.raises(ActionError, match="from 0 to 65535"):
-        Group12("kind").write(value)
-    with pytest.raises(ActionError, match="from 0 to 65535"):
-        Group12("kind").view(value, context, {})
 
 
 def test_the_dali_special_functions_are_read_by_member_name() -> None:
