@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import base64
 import itertools
+import os
 import random
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
+from ampio_mqtt.logic import load_snapshot
 from ampio_mqtt.logic._actions import (
     REGISTRY,
     Action,
@@ -44,11 +47,16 @@ from ampio_mqtt.logic._catalogue import (
     CatalogueError,
     FunctionEntry,
 )
-from ampio_mqtt.logic._codec import ConditionRecord, build_record
+from ampio_mqtt.logic._codec import (
+    ConditionRecord,
+    build_record,
+    decode_record,
+    split_container,
+)
 from ampio_mqtt.logic._extract import extract_catalogue
 from ampio_mqtt.logic._leaves import CAN_GROUP, leaf_key
 from ampio_mqtt.logic._legacy import Device, Names
-from ampio_mqtt.logic._modulemap import ModuleAction, ModuleMap
+from ampio_mqtt.logic._modulemap import ModuleAction, ModuleMap, build_module_maps
 
 _MINI = (Path(__file__).parent / "data" / "mini_bundle.js").read_bytes()
 _MAC = 0x1234
@@ -890,3 +898,121 @@ def test_the_registry_holds_exactly_the_registered_dispatch_types() -> None:
         "MP3",
         "KNX",
     }
+
+
+# Action types of the real catalogue that have no parser. Designer's parse
+# switch has a case for every action type its action ids and fallbacks name.
+_NO_PARSER: frozenset[str] = frozenset()
+
+# The layout keys a record on the reference install decodes to.
+_R19 = {
+    "bin/0",
+    "bin/1",
+    "u8/0",
+    "rgbw/0",
+    "rgbw/6",
+    "rol/0",
+    "event/any/u16le",
+    "JablotronPin/0",
+    "JablotronZone/12",
+    "BackLightRGWB/0",
+    "lightPercentNoLcd/0",
+}
+
+# One invented vector per proven key: dispatch type, destination, special
+# function, func nibble and data.
+_PROVEN_VECTORS = {
+    "bin/0": ("bin", 0, 288, 0, "01 05"),
+    "bin/1": ("bin", 128, 3, 1, "00 01 01 00 64 00 00 2C 01 00"),
+    "u8/0": ("u8", 0, 67, 0, "00 03 FF 00 F4 01 00 0A 0A E8 03 00"),
+    "rgbw/0": (
+        "rgbw",
+        0,
+        30,
+        0,
+        "00 01 FF 00 00 00 00 00 FF 00 64 00 00 0A 0A F4 01 00",
+    ),
+    "rgbw/6": ("rgbw", 0, 30, 6, "00 01 01 FF 80 00 FF"),
+    "rol/0": ("rol", 0, 5, 0, "02 01 00 00 00 3C"),
+    "event/any/u16le": ("event", 144, 12, 1, "2C 01"),
+    "JablotronPin/0": ("Jablotron", 112, 296, 0, "07"),
+    "JablotronZone/12": ("Jablotron", 112, 296, 0, "0C 05 00 00 00"),
+    "BackLightRGWB/0": ("BackLightRGWB", 80, 7, 0, "01 FF 80 00 C8 05 01"),
+    "lightPercentNoLcd/0": ("lightPercentNoLcd", 176, 290, 0, "64 00"),
+}
+
+
+def test_the_registry_holds_the_thirty_two_dispatch_types() -> None:
+    assert len(REGISTRY.selectors) == 32
+
+
+def test_every_proven_layout_key_decodes_from_an_invented_vector() -> None:
+    names = Names(
+        {
+            "IO_VIRTUAL_IN_OUT_BIN": 257,
+            "R14_BIN_IN_OUT": 259,
+            "IO_TYPE_FLAG_ANALOG_I16": 18,
+            "JABLOTRON": 296,
+            "LCD_SET_SC_NO": 292,
+            "LCD_SET_MULTIZONE": 293,
+        },
+        {},
+        {},
+        {},
+    )
+    assert set(_PROVEN_VECTORS) == _R19
+    for key, (kind, dst, sf, func, data) in _PROVEN_VECTORS.items():
+        context = Context(_MAC, sf, None, names)
+        action = decode_data(kind, dst, func, bytes.fromhex(data), context, REGISTRY)
+        assert action.layout is not None, key
+        assert action.layout.key == key
+        assert action.layout.proven, key
+
+
+_SNAPSHOT = os.environ.get("AMPIO_TEST_SNAPSHOT")
+_BUNDLE = os.environ.get("AMPIO_TEST_BUNDLE")
+
+
+@pytest.mark.skipif(
+    _BUNDLE is None, reason="set AMPIO_TEST_BUNDLE to a Designer bundle"
+)
+def test_the_registry_covers_the_real_catalogue() -> None:
+    assert _BUNDLE is not None
+    catalogue = extract_catalogue(Path(_BUNDLE).read_bytes())
+    ActionDecoder(catalogue)
+    types = {entry.action_type for entry in catalogue.action_ids.values()}
+    types |= {entry.action_type for entry in catalogue.action_fallback.values()}
+    assert types - set(REGISTRY.selectors) == _NO_PARSER
+
+
+@pytest.mark.skipif(
+    _SNAPSHOT is None or _BUNDLE is None,
+    reason="set AMPIO_TEST_SNAPSHOT to a snapshot and AMPIO_TEST_BUNDLE to its bundle",
+)
+def test_a_real_capture_decodes_whole() -> None:
+    assert _SNAPSHOT is not None and _BUNDLE is not None
+    snapshot = load_snapshot(Path(_SNAPSHOT).read_text(encoding="utf-8"))
+    catalogue = extract_catalogue(Path(_BUNDLE).read_bytes())
+    devices = snapshot.device_list["devices"]
+    maps = build_module_maps(devices, catalogue)
+    decoder = ActionDecoder(catalogue)
+    reached: set[str] = set()
+    undecoded = unchanged = 0
+    for entry, holder in zip(devices, maps.modules, strict=True):
+        if entry["protocol"] >= 25:
+            continue
+        blob = base64.b64decode(entry.get("conditions") or "")
+        for raw in split_container(blob).records:
+            record = decode_record(raw)
+            action = decoder.decode(record, holder)
+            if action.layout is None:
+                undecoded += 1
+                continue
+            reached.add(action.layout.key)
+            head = record.action_head + record.action_data
+            unchanged += encode_action(action) != head
+    assert undecoded == 0
+    assert unchanged == 0
+    # The capture also reaches the Jablotron zone layout for func 11, which is
+    # not marked proven.
+    assert reached == _R19 | {"JablotronZone/11"}
