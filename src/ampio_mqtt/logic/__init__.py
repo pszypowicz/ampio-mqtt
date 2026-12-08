@@ -2,7 +2,8 @@
 
 The package is synchronous, with no network access. The admin client
 captures the :class:`LogicSnapshot` it reads. :func:`extract_catalogue` reads
-Designer's function catalogue from the M-SERV web bundle.
+Designer's function catalogue from the M-SERV web bundle. :func:`decode` turns
+a snapshot and its catalogue into a :class:`LogicGraph`.
 """
 
 from ._cache import cached_catalogue, default_cache_dir, store_catalogue
@@ -22,6 +23,7 @@ from ._catalogue import (
     load_catalogue,
 )
 from ._extract import extract_catalogue
+from ._graph import GraphError, LogicGraph, decode, dump_graph, load_graph
 from ._snapshot import (
     SNAPSHOT_FORMAT,
     BundleRef,
@@ -43,6 +45,8 @@ __all__ = [
     "Catalogue",
     "CatalogueError",
     "FunctionEntry",
+    "GraphError",
+    "LogicGraph",
     "LogicSnapshot",
     "SnapshotError",
     "SnapshotObject",
@@ -50,11 +54,14 @@ __all__ = [
     "SubFunction",
     "TableLayout",
     "cached_catalogue",
+    "decode",
     "default_cache_dir",
     "dump_catalogue",
+    "dump_graph",
     "dump_snapshot",
     "extract_catalogue",
     "load_catalogue",
+    "load_graph",
     "load_snapshot",
     "store_catalogue",
 ]

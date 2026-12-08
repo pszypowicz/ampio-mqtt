@@ -1,22 +1,38 @@
-"""The logic graph: the masked forms, and one condition's parts as JSON."""
+"""The logic graph: the masked forms, one condition's parts as JSON, and the
+whole document decoded from a snapshot."""
 
 from __future__ import annotations
 
+import base64
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from dataclasses import replace
+from datetime import UTC, datetime
+from typing import Any
 
 import pytest
 
+from ampio_mqtt import AmpioError
 from ampio_mqtt.logic import (
     EXTRACTOR,
     ActionFallback,
     BroadcastLayout,
     Catalogue,
+    CatalogueError,
     FunctionEntry,
+    GraphError,
+    LogicGraph,
+    LogicSnapshot,
+    SnapshotObject,
     SpecialFunction,
+    SubFunction,
     TableLayout,
+    decode,
+    dump_graph,
+    load_graph,
 )
 from ampio_mqtt.logic._actions import Action, ActionDecoder
+from ampio_mqtt.logic._actions._decode import REGISTRY
 from ampio_mqtt.logic._actions._devices import Group12
 from ampio_mqtt.logic._actions._layout import (
     Context,
@@ -27,7 +43,7 @@ from ampio_mqtt.logic._actions._layout import (
     Registry,
     Scalar,
 )
-from ampio_mqtt.logic._catalogue import ENUM_NAMES
+from ampio_mqtt.logic._catalogue import ENUM_NAMES, action_fallback, broadcast_set
 from ampio_mqtt.logic._codec import (
     ConditionRecord,
     Int32Value,
@@ -36,6 +52,8 @@ from ampio_mqtt.logic._codec import (
     TypeValue,
     build_record,
     decode_record,
+    description_key,
+    encode_record,
 )
 from ampio_mqtt.logic._graph_conditions import (
     action_json,
@@ -45,7 +63,7 @@ from ampio_mqtt.logic._graph_conditions import (
     trigger_json,
     written_mac,
 )
-from ampio_mqtt.logic._legacy import Device, SupportedFunction
+from ampio_mqtt.logic._legacy import Device, SupportedFunction, module_members
 from ampio_mqtt.logic._mask import MASKED, key_hash, masked_items, masked_text
 from ampio_mqtt.logic._modulemap import ModuleMap, ModuleMaps
 from ampio_mqtt.logic._triggers import (
@@ -1120,3 +1138,1004 @@ def test_an_action_without_a_type_has_no_dispatch_type() -> None:
             "data": [1],
         },
     )
+
+
+# --- the whole graph: an invented catalogue and snapshot ----------------------
+
+SENDER, PANEL = 6, 23  # the event and PIN-panel special functions
+FLAG_DESC = 12  # the description type of a flag leaf
+SOURCE_FACTORY, HOLDER_FACTORY = 0xC0DE, 0xD00D
+KNX_SOURCE = 0x11010203
+SWITCH, FIRE, KEYPAD = 32, 0x90, 64  # the action destinations
+
+
+def graph_function(
+    name: str,
+    *,
+    trigger: str | None = None,
+    broadcasts: dict[int, BroadcastLayout] | None = None,
+    action: str | None = None,
+    destination: int | None = None,
+    subs: dict[int, SubFunction] | None = None,
+    desc_id: int | None = None,
+) -> SpecialFunction:
+    return SpecialFunction(
+        name=name,
+        rw=None,
+        visual_type=None,
+        trigger_type=trigger,
+        action_type=action,
+        action_dst_raw=destination,
+        fixed=bool(broadcasts),
+        generic=False,
+        broadcasts=broadcasts or {},
+        sub_functions=subs or {},
+        desc_id=desc_id,
+    )
+
+
+GRAPH_FUNCTIONS = {
+    FLAG: graph_function(
+        "FLAG_BITS",
+        trigger="bin",
+        broadcasts={128: BroadcastLayout(0, 32, "bin")},
+        action="bin",
+        destination=SWITCH,
+        desc_id=FLAG_DESC,
+    ),
+    SENDER: graph_function("EVENT_SENDER", action="event", destination=FIRE),
+    PANEL: graph_function(
+        "SATEL_TYPE",
+        action="Satel",
+        destination=KEYPAD,
+        subs={9: SubFunction("PIN_ENTRY", None, None, None)},
+    ),
+    LEVEL: graph_function("LEVEL_VALUES", trigger="TypeVal"),
+    TYPED: graph_function(
+        "TYPED_VALUES",
+        trigger="TypeVal",
+        broadcasts={133: BroadcastLayout(0, 256, "TypeVal")},
+    ),
+}
+
+
+def graph_enums() -> dict[str, dict[str, int]]:
+    """Every member the module maps, the resolvers and the action decoder
+    check, with invented values, and each function by its name."""
+    found: dict[str, dict[str, int]] = {name: {} for name in ENUM_NAMES}
+    members = (*module_members(), *trigger_members(), *REGISTRY.catalogue_members())
+    for number, (enum, member) in enumerate(members, start=5000):
+        found[enum].setdefault(member, number)
+    found["special_function"].update(
+        {sf.name: sf_id for sf_id, sf in GRAPH_FUNCTIONS.items()}
+    )
+    return found
+
+
+GRAPH_CATALOGUE = Catalogue(
+    bundle_sha256="ab" * 32,
+    extractor=EXTRACTOR,
+    designer_version=None,
+    special_functions=GRAPH_FUNCTIONS,
+    broadcast_tables={},
+    fixed_broadcasts=broadcast_set(GRAPH_FUNCTIONS, lambda sf: sf.fixed),
+    generic_broadcasts={},
+    action_ids={},
+    action_fallback=action_fallback(GRAPH_FUNCTIONS),
+    functions={},
+    function_labels={"SatelPin": {4: "Four", 7: "Seven"}},
+    enums=graph_enums(),
+)
+
+
+def b64(raw: bytes) -> str:
+    return base64.b64encode(raw).decode("ascii")
+
+
+ABSENT = object()  # a device field that the entry leaves out
+
+
+def device(
+    factory: object,
+    user: object,
+    *records: ConditionRecord | bytes,
+    label: str = "Module",
+    links: bytes = b"",
+    names: bytes = b"",
+    supported: Sequence[int] = (FLAG, 8),
+    **fields: object,
+) -> dict[str, object]:
+    """A device entry holding ``records``. A field given as ABSENT is left out."""
+    blob = b"".join(r if isinstance(r, bytes) else encode_record(r) for r in records)
+    row: dict[str, object] = {
+        "macProd": factory,
+        "macUser": user,
+        "typ": 7,
+        "pcb": 0,
+        "soft": 0,
+        "protocol": 24,
+        "name": b64(label.encode()),
+        "conditions": b64(blob),
+        "linkedConditions": b64(links),
+        "descriptions": b64(names),
+        "supportedFunctions": b64(bytes(supported)),
+        "conditionsMemSize": 1024,
+        **fields,
+    }
+    return {key: value for key, value in row.items() if value is not ABSENT}
+
+
+def described(io: int, text: str) -> bytes:
+    """One record of a descriptions field: the CAN name of a flag leaf."""
+    body = text.encode()
+    head = (len(body) + 10, FLAG_DESC, io, 0, 0)
+    return b"".join(value.to_bytes(2, "little") for value in head) + body
+
+
+def data_row(
+    row_id: object, key: str, value: Mapping[str, object] | str | None
+) -> dict[str, object]:
+    """A data table row. A mapping value is written as base64 JSON."""
+    if isinstance(value, Mapping):
+        value = b64(json.dumps(value).encode())
+    return {"id": row_id, "key": key, "type": 0, "value": value}
+
+
+def logic_snapshot(
+    devices: Sequence[object],
+    rows: Sequence[dict[str, object]] = (),
+    objects: Sequence[SnapshotObject] = (),
+) -> LogicSnapshot:
+    return LogicSnapshot(
+        captured_at=datetime(2026, 12, 8, 9, 30, tzinfo=UTC),
+        library="0.81.0",
+        server_version="4.1.2",
+        bundle=None,
+        device_list={"devices": list(devices)},
+        data={"List": list(rows), "Status": "OK", "Time": 1},
+        flag_conditions={"List": [], "Status": "OK", "Time": 1},
+        scenes={"List": []},
+        objects=tuple(objects),
+    )
+
+
+def record(
+    destination: int,
+    data: Sequence[int],
+    *,
+    trigger: int | None = SOURCE,
+    broadcast_type: int = 128,
+    function: int = 0,
+    terms: Sequence[TermSpec] = (TermSpec(0, 2, 0x01, 1),),
+    **fields: Any,
+) -> ConditionRecord:
+    """A record that acts when its trigger holds, by default the source's
+    flag 0 being set."""
+    return build_record(
+        trigger=trigger,
+        broadcast_type=broadcast_type,
+        function=function,
+        terms=terms,
+        destination=destination,
+        action_function=0,
+        action_data=bytes(data),
+        **fields,
+    )
+
+
+def fires(number: int, **fields: Any) -> ConditionRecord:
+    """A record that fires event ``number``."""
+    return record(FIRE, number.to_bytes(2, "little"), **fields)
+
+
+def switches(mask: int, **fields: Any) -> ConditionRecord:
+    """A record that switches the holder's flags in ``mask``."""
+    return record(SWITCH, (0, mask), **fields)
+
+
+def enters(digit: int, **fields: Any) -> ConditionRecord:
+    """A record that enters a PIN digit."""
+    return record(KEYPAD, (digit,), **fields)
+
+
+def hearing(number: int) -> dict[str, Any]:
+    """The fields of a trigger that hears event ``number``."""
+    return {"trigger": None, "function": 2, "terms": (term(0, 2, 0xFFFF, number),)}
+
+
+def key_of(found: ConditionRecord, table: bytes = b"") -> str:
+    return description_key(found, LinkTable(table))
+
+
+def holder_flag(io: int) -> str:
+    """The key of a flag leaf of the holder module."""
+    return f"leaf_0_3c4d_{FLAG}_0_{io}"
+
+
+def graph(snapshot: LogicSnapshot, *, reveal: bool = False) -> dict[str, Any]:
+    return dict(
+        decode(snapshot, GRAPH_CATALOGUE, library="0.81.0", reveal=reveal).document
+    )
+
+
+def gap(
+    module: str | None, ordinal: int | None, offset: int | None, reason: str
+) -> dict[str, object]:
+    """An unsupported entry."""
+    return {"module": module, "ordinal": ordinal, "offset": offset, "reason": reason}
+
+
+# --- the whole graph: a small graph, pinned -----------------------------------
+
+HALL = fires(300, id=1)
+LAMP = switches(0x01, **hearing(300))
+SMALL = logic_snapshot(
+    [
+        device(
+            SOURCE_FACTORY,
+            SOURCE,
+            label="Wej\u015bcie",
+            names=described(0, "Lamp") + described(1, "."),
+            supported=(FLAG, 2),
+        ),
+        device(HOLDER_FACTORY, HOLDER, HALL, LAMP, label="Holder", supported=(FLAG, 1)),
+    ],
+    [
+        data_row(1, key_of(HALL), {"created": 1767225600000, "description": "Hall"}),
+        data_row(2, "conditionGroup_1", {"description": "Ground floor"}),
+        data_row(3, "0|AAAA|AAAA", {"created": 1767225600123}),
+        data_row(4, "0|BBBB|BBBB", "%%%"),
+    ],
+    [SnapshotObject(64, "Lamp", "przekaznik", holder_flag(0))],
+)
+
+
+def small_graph() -> dict[str, Any]:
+    """The small graph, masked."""
+    return {
+        "schema": "ampio-logic-graph/1",
+        "library": "0.81.0",
+        "revealed": False,
+        "snapshot": {"captured_at": "2026-12-08T09:30:00Z", "server_version": "4.1.2"},
+        "catalogue": {"bundle_sha256": "ab" * 32, "extractor": EXTRACTOR},
+        "modules": [
+            {
+                "mac": "0xC0DE",
+                "user_mac": "0x1A2B",
+                "name": "Wej\u015bcie",
+                "type": 7,
+                "protocol": 24,
+                "decoded": True,
+                "map_refusal": None,
+                "user_mac_unique": True,
+                "condition_bytes": 0,
+                "condition_capacity": 1024,
+                "conditions": 0,
+                "links": 0,
+                "capabilities": {"3": 2},
+            },
+            {
+                "mac": "0xD00D",
+                "user_mac": "0x3C4D",
+                "name": "Holder",
+                "type": 7,
+                "protocol": 24,
+                "decoded": True,
+                "map_refusal": None,
+                "user_mac_unique": True,
+                "condition_bytes": HALL.length + LAMP.length,
+                "condition_capacity": 1024,
+                "conditions": 2,
+                "links": 0,
+                "capabilities": {"3": 1},
+            },
+        ],
+        "objects": {
+            "64": {"name": "Lamp", "kind": "przekaznik", "leaf": holder_flag(0)}
+        },
+        "leaves": {
+            flag(0): {
+                "module": "0xC0DE",
+                "function": "FLAG_BITS",
+                "sub_function": None,
+                "channel": 0,
+                "objects": [],
+                "can_name": "Lamp",
+            },
+            holder_flag(0): {
+                "module": "0xD00D",
+                "function": "FLAG_BITS",
+                "sub_function": None,
+                "channel": 0,
+                "objects": ["64"],
+                "can_name": None,
+            },
+        },
+        "groups": [{"id": 1, "name": "Ground floor", "parent": None}],
+        "conditions": [
+            {
+                "ref": "0xD00D#0",
+                "module": "0xD00D",
+                "ordinal": 0,
+                "key": key_hash(key_of(HALL)),
+                "id": 1,
+                "group": 1,
+                "description": "Hall",
+                "created": "*** (24 chars)",
+                "disabled": False,
+                "trigger": {
+                    "kind": "broadcast",
+                    "source": "0x1A2B",
+                    "known_source": True,
+                    "group": 0,
+                    "broadcast_type": 128,
+                    "extra_types": [],
+                    "function": "and1byte",
+                    "combine": "and",
+                    "terms": [{"byte": 2, "mask": 1, "op": "equal", "value": 1}],
+                    "predicates": [
+                        {
+                            "leaf": flag(0),
+                            "op": "equal",
+                            "value": 1,
+                            "unit": None,
+                            "term": 0,
+                            "via": "fixed",
+                            "byte": 2,
+                            "bit": 0,
+                        }
+                    ],
+                },
+                "middle": None,
+                "link": None,
+                "action": {
+                    "dispatch_type": "event",
+                    "type": "event",
+                    "layout": "event/any/u16le",
+                    "function_id": 0,
+                    "function": None,
+                    "sub_function_id": 0,
+                    "sub_function": None,
+                    "targets": [],
+                    "params": {},
+                    "arrays": {},
+                    "extra": "*** (0 items)",
+                    "event": 300,
+                    "unverified": False,
+                },
+                "duplicate_of": None,
+                "record": None,
+            },
+            {
+                "ref": "0xD00D#1",
+                "module": "0xD00D",
+                "ordinal": 1,
+                "key": key_hash(key_of(LAMP)),
+                "id": None,
+                "group": None,
+                "description": None,
+                "created": None,
+                "disabled": False,
+                "trigger": {"kind": "event", "event": 300},
+                "middle": None,
+                "link": None,
+                "action": {
+                    "dispatch_type": "bin",
+                    "type": "bin",
+                    "layout": "bin/0",
+                    "function_id": 0,
+                    "function": None,
+                    "sub_function_id": 0,
+                    "sub_function": None,
+                    "targets": [{"leaf": holder_flag(0)}],
+                    "params": {},
+                    "arrays": {},
+                    "extra": "*** (0 items)",
+                    "event": None,
+                    "unverified": False,
+                },
+                "duplicate_of": None,
+                "record": None,
+            },
+        ],
+        "events": {
+            "300": {
+                "fired_by": ["0xD00D#0"],
+                "heard_by": ["0xD00D#1"],
+                "integration": None,
+            }
+        },
+        "orphan_descriptions": [
+            {
+                "key": "***",
+                "created": "*** (24 chars)",
+                "description": None,
+                "shadowed": False,
+            }
+        ],
+        "integrations": [],
+        "scenes": [],
+        "unsupported": [
+            gap(None, None, None, "data row 3: the value is not base64 of UTF-8 text")
+        ],
+    }
+
+
+def pinned(document: Mapping[str, Any]) -> str:
+    return json.dumps(document, ensure_ascii=False, indent=2) + "\n"
+
+
+def test_a_small_graph_is_written_whole() -> None:
+    found = decode(SMALL, GRAPH_CATALOGUE, library="0.81.0")
+    assert dump_graph(found) == pinned(small_graph())
+
+
+def test_a_revealed_small_graph_keeps_the_keys_times_and_bytes() -> None:
+    expected = small_graph()
+    expected["revealed"] = True
+    first, second = expected["conditions"]
+    first.update(
+        key=key_of(HALL),
+        created="2026-01-01T00:00:00.000Z",
+        record=b64(encode_record(HALL)),
+    )
+    first["action"]["extra"] = []
+    second.update(key=key_of(LAMP), record=b64(encode_record(LAMP)))
+    second["action"]["extra"] = []
+    expected["orphan_descriptions"][0].update(
+        key="0|AAAA|AAAA", created="2026-01-01T00:00:00.123Z"
+    )
+    found = decode(SMALL, GRAPH_CATALOGUE, library="0.81.0", reveal=True)
+    assert dump_graph(found) == pinned(expected)
+
+
+def test_the_text_is_indented_unescaped_and_ends_with_a_newline() -> None:
+    text = dump_graph(decode(SMALL, GRAPH_CATALOGUE, library="0.81.0"))
+    assert text.startswith('{\n  "schema": "ampio-logic-graph/1",\n  "library": ')
+    assert '"name": "Wej\u015bcie"' in text
+    assert text.endswith("\n}\n")
+
+
+def test_a_graph_reads_back_from_its_text() -> None:
+    for reveal in (False, True):
+        found = decode(SMALL, GRAPH_CATALOGUE, library="0.81.0", reveal=reveal)
+        assert load_graph(dump_graph(found)) == found
+
+
+# --- the whole graph: load and dump -------------------------------------------
+
+
+def test_a_graph_error_is_a_library_error_and_a_value_error() -> None:
+    assert issubclass(GraphError, AmpioError)
+    assert issubclass(GraphError, ValueError)
+
+
+def test_load_keeps_a_key_it_does_not_know() -> None:
+    text = '{"schema": "ampio-logic-graph/1", "later": [1, 2]}'
+    assert load_graph(text).document == {
+        "schema": "ampio-logic-graph/1",
+        "later": [1, 2],
+    }
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        ("not json", "the graph is not JSON"),
+        ("[" * 200000, "the graph is not JSON"),
+        ("[]", "a logic graph is a JSON object"),
+        ('"text"', "a logic graph is a JSON object"),
+        ("{}", "unknown graph schema None"),
+        ('{"schema": "ampio-logic-graph/2"}', "unknown graph schema"),
+        ('{"schema": "ampio-logic-graph/1", "x": NaN}', "holds NaN"),
+        ('{"schema": "ampio-logic-graph/1", "x": [Infinity]}', "holds Infinity"),
+        ('{"schema": "ampio-logic-graph/1", "x": -Infinity}', "holds -Infinity"),
+    ],
+)
+def test_load_refuses_text_that_is_no_graph(text: str, message: str) -> None:
+    with pytest.raises(GraphError, match=message):
+        load_graph(text)
+
+
+def test_dump_refuses_a_number_json_lacks() -> None:
+    with pytest.raises(ValueError, match="JSON compliant"):
+        dump_graph(LogicGraph({"schema": "ampio-logic-graph/1", "x": float("nan")}))
+
+
+# --- the whole graph: device entries ------------------------------------------
+
+
+def test_only_an_object_with_a_fresh_integer_factory_mac_gives_a_module() -> None:
+    found = graph(
+        logic_snapshot(
+            [
+                "junk",
+                device(ABSENT, SOURCE),
+                device(SOURCE_FACTORY, SOURCE, names=described(0, "Lamp")),
+                device(SOURCE_FACTORY, OTHER, fires(1)),
+                device("0xC0DE", 0x7777, names=described(0, "Far")),
+            ],
+            objects=[SnapshotObject(1, "Far", "flaga", f"leaf_0_7777_{FLAG}_0_0")],
+        )
+    )
+    assert [module["mac"] for module in found["modules"]] == ["0xC0DE"]
+    assert found["modules"][0]["user_mac_unique"] is False
+    assert found["conditions"] == []
+    assert found["unsupported"] == [
+        gap(None, None, None, "device entry 0 is not an object"),
+        gap(None, None, None, "device entry 1 has no factory mac"),
+        gap(None, None, None, "device entry 3 repeats the factory mac 0xC0DE"),
+        gap(None, None, None, "device entry 4 has no factory mac"),
+    ]
+    # The leaf's user mac names an entry without a factory mac.
+    assert found["leaves"][f"leaf_0_7777_{FLAG}_0_0"]["module"] is None
+    assert found["leaves"][f"leaf_0_7777_{FLAG}_0_0"]["can_name"] is None
+
+
+def test_a_module_reports_each_field_it_cannot_read() -> None:
+    p25 = bytes([5, 1, 0, 0, 0])
+    found = graph(
+        logic_snapshot(
+            [
+                device(0xA1, 0xB1, p25, protocol=25),
+                device(0xA2, 0xB2, conditions="%%"),
+                device(0xA3, 0xB3, conditions=ABSENT),
+                device(
+                    0xA4,
+                    0xB4,
+                    fires(1),
+                    protocol=ABSENT,
+                    name="%%",
+                    linkedConditions=5,
+                    descriptions="%%",
+                ),
+                device(
+                    0xA5,
+                    ABSENT,
+                    fires(2),
+                    supportedFunctions=ABSENT,
+                    linkedConditions=ABSENT,
+                    descriptions=ABSENT,
+                    name=ABSENT,
+                    typ=ABSENT,
+                    conditionsMemSize=ABSENT,
+                ),
+            ]
+        )
+    )
+    fields = [
+        "mac",
+        "user_mac",
+        "name",
+        "type",
+        "protocol",
+        "decoded",
+        "map_refusal",
+        "condition_bytes",
+        "condition_capacity",
+        "conditions",
+        "links",
+        "capabilities",
+    ]
+    rows = [[module[field] for field in fields] for module in found["modules"]]
+    no_map = "the module map of protocol 25 and above is not supported"
+    no_protocol = "the device field 'protocol' is missing or not an integer"
+    no_user = "the device field 'macUser' is missing or not an integer"
+    length = fires(1).length
+    assert rows == [
+        ["0xA1", "0xB1", "Module", 7, 25, False, no_map, 5, 1024, 0, 0, {}],
+        ["0xA2", "0xB2", "Module", 7, 24, False, None, 0, 1024, 0, 0, {"3": 8}],
+        ["0xA3", "0xB3", "Module", 7, 24, False, None, 0, 1024, 0, 0, {"3": 8}],
+        ["0xA4", "0xB4", None, 7, None, True, no_protocol, length, 1024, 1, None, {}],
+        ["0xA5", None, None, None, 24, True, no_user, length, None, 1, 0, {}],
+    ]
+    assert found["unsupported"] == [
+        gap("0xA1", None, None, "protocol 25 condition container"),
+        gap("0xA2", None, None, "the conditions field is not base64"),
+        gap("0xA3", None, None, "the conditions field is missing"),
+        gap("0xA4", None, None, "the linkedConditions field is not base64"),
+        gap("0xA4", None, None, "the descriptions field is not base64"),
+    ]
+    # A module without a user mac reads its own table and decodes no action.
+    assert found["modules"][4]["user_mac_unique"] is True
+    assert found["conditions"][1]["action"]["reason"] == "the holder has no user mac"
+
+
+def test_capabilities_ascend_by_function_and_a_later_count_wins() -> None:
+    found = graph(logic_snapshot([device(0xA1, 0xB1, supported=(6, 1, FLAG, 8, 6, 2))]))
+    assert json.dumps(found["modules"][0]["capabilities"]) == '{"3": 8, "6": 2}'
+
+
+# --- the whole graph: records ---------------------------------------------------
+
+SHORT = bytes([2, 1])
+PAST_THE_TAIL = bytes([4, 3, 0x10, 0x40])  # a middle tail wider than the trigger
+CUT = bytes([5, 4, 0, 0x40, 0xF0])  # an escaped action head without its second byte
+HEADLESS = bytes([4, 4, 0, 0x40])  # the action offset is the record's end
+
+
+def test_a_record_that_does_not_decode_is_reported_and_the_walk_goes_on() -> None:
+    valid = encode_record(LAMP)
+    blob = SHORT + PAST_THE_TAIL + CUT + HEADLESS + valid
+    found = graph(
+        logic_snapshot(
+            [
+                device(HOLDER_FACTORY, HOLDER, blob + bytes([3, 0, 0])),
+                device(SOURCE_FACTORY, SOURCE, valid + b"\xff\x00"),
+            ]
+        )
+    )
+    assert [c["ref"] for c in found["conditions"]] == ["0xD00D#4", "0xC0DE#0"]
+    assert [m["conditions"] for m in found["modules"]] == [1, 1]
+    assert found["unsupported"] == [
+        gap("0xD00D", 0, 0, "short record: 2 bytes"),
+        gap("0xD00D", 1, 2, "trigger past the tail: tail width"),
+        gap("0xD00D", 2, 6, "cut action head"),
+        gap("0xD00D", 3, 11, "no action head: offset 4 in 4 bytes"),
+        gap(
+            "0xD00D",
+            None,
+            len(blob),
+            "the condition container stops at an invalid record",
+        ),
+    ]
+
+
+def test_a_malformed_link_table_resolves_its_whole_entries() -> None:
+    linked = switches(0x01, links=bytes([0, 1]))
+    found = graph(
+        logic_snapshot(
+            [
+                device(SOURCE_FACTORY, SOURCE),
+                device(
+                    HOLDER_FACTORY,
+                    HOLDER,
+                    linked,
+                    links=entry(SOURCE, 128, 2, 1) + b"\x00",
+                ),
+            ],
+            [data_row(1, key_of(linked), {"description": "Without links"})],
+        )
+    )
+    holder = found["modules"][1]
+    assert holder["links"] is None
+    assert found["unsupported"] == [
+        gap("0xD00D", None, None, "the link table is not a whole number of entries")
+    ]
+    (condition,) = found["conditions"]
+    # The key of a malformed table carries no link entries.
+    assert condition["description"] == "Without links"
+    members = condition["link"]["members"]
+    assert [member["index"] for member in members] == [0, 1]
+    assert members[0]["leaf"] == flag(1)
+    assert members[1] == {"index": 1, "dangling": True}
+    assert flag(1) in found["leaves"]
+
+
+def test_a_shared_user_mac_reads_three_entries_three_ways() -> None:
+    shared = 0x5555
+    linked = switches(
+        0x01, trigger=shared, links=bytes([0]), terms=(term(0, 2, 0x01, 1),)
+    )
+    first_table = entry(SOURCE, 128, 2, 1)
+    found = graph(
+        logic_snapshot(
+            [
+                device(SOURCE_FACTORY, SOURCE),
+                device(0xA0, shared, links=first_table, names=described(0, "First")),
+                device(
+                    0xB0,
+                    shared,
+                    linked,
+                    links=entry(SOURCE, 128, 2, 2),
+                    names=described(0, "Second"),
+                ),
+            ],
+            [data_row(1, key_of(linked, first_table), {"description": "First table"})],
+        )
+    )
+    assert [m["user_mac_unique"] for m in found["modules"]] == [True, False, False]
+    (condition,) = found["conditions"]
+    # The holder's own table gives its link members.
+    assert condition["link"]["members"][0]["leaf"] == flag(2)
+    # The first entry with the user mac gives the description key's table.
+    assert condition["description"] == "First table"
+    # The last entry with the user mac is the trigger's source module.
+    source_leaf = f"leaf_0_5555_{FLAG}_0_0"
+    assert condition["trigger"]["predicates"][0]["leaf"] == source_leaf
+    assert found["leaves"][source_leaf]["module"] == "0xB0"
+    assert found["leaves"][source_leaf]["can_name"] == "Second"
+
+
+# --- the whole graph: conditions, rows, groups, leaves and masking -----------
+
+HOLDER_LINKS = entry(SOURCE, 128, 2, 1) + entry(SOURCE, 128, 9, 0)
+RICH_RECORDS = (
+    fires(300, id=1025),
+    switches(0x05, **hearing(300)),
+    enters(4, id=3),
+    enters(4, id=3),
+    enters(7),
+    switches(
+        0x01,
+        terms=(term(2, 2, 0x03, 0x01),),
+        middle_function=1,
+        middle_seconds=2.5,
+    ),
+    switches(0x02, broadcast_type=99),
+    switches(0x02, links=bytes([0, 1, 2]), disabled=True),
+    switches(
+        0x04,
+        trigger=KNX_SOURCE,
+        broadcast_type=133,
+        function=6,
+        terms=(),
+        type_value=TypeValue(LEVEL, 2, 1, 0, 20),
+    ),
+    fires(301, trigger=None, function=2, terms=(term(1, 2, 0xFFFF, 5),)),
+)
+KNX_LEAF = f"leaf_5_11010203_{LEVEL}_0_2"
+PIN_LEAF = f"leaf_0_3c4d_{PANEL}_9_0"
+RICH = logic_snapshot(
+    [
+        device(SOURCE_FACTORY, SOURCE),
+        device(
+            HOLDER_FACTORY,
+            HOLDER,
+            *RICH_RECORDS,
+            links=HOLDER_LINKS,
+            names=described(0, "Holder lamp") + described(2, "."),
+        ),
+        device(0xE0, ABSENT, enters(4)),
+        device(0xF0, 0x6666, enters(4)),
+    ],
+    [
+        data_row(
+            1,
+            key_of(RICH_RECORDS[0]),
+            {"created": 1767225600000, "description": "Hall"},
+        ),
+        data_row(2, "conditionGroup_1", {"description": "Ground floor"}),
+        data_row(3, "conditionGroup_1025", {"description": "Hall corner"}),
+        data_row(4, "conditionGroup_2", {"description": "Spare"}),
+        data_row(
+            5, key_of(RICH_RECORDS[4]), {"created": 1767225600001, "description": "old"}
+        ),
+        data_row(6, key_of(enters(9)), {"created": 1767225600002}),
+        data_row(7, key_of(RICH_RECORDS[4]), {"description": "new"}),
+        data_row(8, key_of(RICH_RECORDS[2]) + "_tmp", {}),
+        data_row("x", "0|q", None),
+    ],
+    [
+        SnapshotObject(10, "Lamp B", "przekaznik", holder_flag(0)),
+        SnapshotObject(9, "Lamp A", "przekaznik", holder_flag(0)),
+        SnapshotObject(70, "Bad", "flaga", "not a leaf"),
+        SnapshotObject(71, "Odd", "flaga", "leaf_0_1a2b_99_0_0"),
+        SnapshotObject(72, "Far", "flaga", f"leaf_0_7777_{FLAG}_0_0"),
+        SnapshotObject(73, "Radio", "flaga", f"leaf_2_1a2b_{FLAG}_0_0"),
+    ],
+)
+MASKED_RICH = graph(RICH)
+REVEALED_RICH = graph(RICH, reveal=True)
+
+
+def conditions_by_ref(document: Mapping[str, Any]) -> dict[str, Any]:
+    return {condition["ref"]: condition for condition in document["conditions"]}
+
+
+def test_conditions_follow_module_order_then_ordinal() -> None:
+    refs = [condition["ref"] for condition in MASKED_RICH["conditions"]]
+    holder = [f"0xD00D#{ordinal}" for ordinal in range(len(RICH_RECORDS))]
+    assert refs == [*holder, "0xE0#0", "0xF0#0"]
+
+
+def test_a_secret_condition_masks_its_key_and_still_finds_its_duplicate() -> None:
+    masked = conditions_by_ref(MASKED_RICH)
+    revealed = conditions_by_ref(REVEALED_RICH)
+    pins = ["0xD00D#2", "0xD00D#3", "0xD00D#4", "0xF0#0"]
+    assert [masked[ref]["key"] for ref in pins] == ["***"] * 4
+    assert [masked[ref]["duplicate_of"] for ref in pins] == [
+        None,
+        "0xD00D#2",
+        None,
+        None,
+    ]
+    assert revealed["0xD00D#3"]["key"] == revealed["0xD00D#2"]["key"]
+    assert revealed["0xD00D#4"]["key"] != revealed["0xD00D#2"]["key"]
+    assert [revealed[ref]["duplicate_of"] for ref in pins] == [
+        None,
+        "0xD00D#2",
+        None,
+        None,
+    ]
+    action = masked["0xD00D#2"]["action"]
+    assert (action["function_id"], action["function"]) == ("***", "*** (4 chars)")
+    # Without a user mac the action does not decode, so it is not secret.
+    assert masked["0xE0#0"]["key"] == key_hash(key_of(enters(4)))
+
+
+def test_a_description_row_is_found_by_key_and_the_later_row_wins() -> None:
+    masked = conditions_by_ref(MASKED_RICH)
+    assert masked["0xD00D#0"]["description"] == "Hall"
+    assert masked["0xD00D#0"]["created"] == "*** (24 chars)"
+    assert masked["0xD00D#4"]["description"] == "new"
+    assert masked["0xD00D#4"]["created"] is None
+    assert conditions_by_ref(REVEALED_RICH)["0xD00D#0"]["created"] == (
+        "2026-01-01T00:00:00.000Z"
+    )
+
+
+def test_orphan_and_shadowed_rows_follow_the_reply_order() -> None:
+    assert MASKED_RICH["orphan_descriptions"] == [
+        {
+            "key": "***",
+            "created": "*** (24 chars)",
+            "description": "old",
+            "shadowed": True,
+        },
+        {
+            "key": "***",
+            "created": "*** (24 chars)",
+            "description": None,
+            "shadowed": False,
+        },
+        {"key": "***", "created": None, "description": None, "shadowed": False},
+    ]
+    revealed = REVEALED_RICH["orphan_descriptions"]
+    assert [row["key"] for row in revealed] == [
+        key_of(RICH_RECORDS[4]),
+        key_of(enters(9)),
+        key_of(RICH_RECORDS[2]) + "_tmp",
+    ]
+    assert revealed[0]["created"] == "2026-01-01T00:00:00.001Z"
+
+
+def test_groups_list_each_row_and_each_group_a_condition_uses() -> None:
+    assert MASKED_RICH["groups"] == [
+        {"id": 1, "name": "Ground floor", "parent": None},
+        {"id": 2, "name": "Spare", "parent": None},
+        {"id": 3, "name": None, "parent": None},
+        {"id": 1025, "name": "Hall corner", "parent": 1},
+    ]
+    masked = conditions_by_ref(MASKED_RICH)
+    assert (masked["0xD00D#0"]["id"], masked["0xD00D#0"]["group"]) == (1025, 1)
+
+
+def test_events_list_the_refs_that_fire_and_hear_each_number() -> None:
+    assert MASKED_RICH["events"] == {
+        "300": {
+            "fired_by": ["0xD00D#0"],
+            "heard_by": ["0xD00D#1"],
+            "integration": None,
+        },
+        "301": {"fired_by": ["0xD00D#9"], "heard_by": [], "integration": None},
+    }
+
+
+def test_leaves_gather_every_named_leaf_and_every_object_leaf() -> None:
+    assert list(MASKED_RICH["leaves"]) == sorted(
+        [
+            flag(0),
+            flag(1),
+            holder_flag(0),
+            holder_flag(1),
+            holder_flag(2),
+            KNX_LEAF,
+            PIN_LEAF,
+            f"leaf_0_6666_{PANEL}_9_0",
+            "leaf_0_1a2b_99_0_0",
+            f"leaf_0_7777_{FLAG}_0_0",
+            f"leaf_2_1a2b_{FLAG}_0_0",
+        ]
+    )
+    leaves = MASKED_RICH["leaves"]
+    assert leaves[holder_flag(0)] == {
+        "module": "0xD00D",
+        "function": "FLAG_BITS",
+        "sub_function": None,
+        "channel": 0,
+        "objects": ["9", "10"],
+        "can_name": "Holder lamp",
+    }
+    assert leaves[holder_flag(2)]["can_name"] is None
+    assert leaves[PIN_LEAF] == {
+        "module": "0xD00D",
+        "function": "SATEL_TYPE",
+        "sub_function": "PIN_ENTRY",
+        "channel": 0,
+        "objects": [],
+        "can_name": None,
+    }
+    assert leaves[KNX_LEAF] == {
+        "module": None,
+        "function": "LEVEL_VALUES",
+        "sub_function": None,
+        "channel": 2,
+        "objects": [],
+        "can_name": None,
+    }
+    assert leaves["leaf_0_1a2b_99_0_0"]["function"] is None
+    assert leaves["leaf_0_1a2b_99_0_0"]["sub_function"] is None
+    assert leaves["leaf_0_1a2b_99_0_0"]["module"] == "0xC0DE"
+    assert leaves[f"leaf_0_7777_{FLAG}_0_0"]["module"] is None
+    assert leaves[f"leaf_2_1a2b_{FLAG}_0_0"]["module"] is None
+
+
+def test_an_object_with_a_bad_leaf_stays_and_is_reported() -> None:
+    assert list(MASKED_RICH["objects"]) == ["9", "10", "70", "71", "72", "73"]
+    assert MASKED_RICH["objects"]["70"] == {
+        "name": "Bad",
+        "kind": "flaga",
+        "leaf": "not a leaf",
+    }
+    assert MASKED_RICH["unsupported"] == [
+        gap(None, None, None, "object 70 has a leaf that is not a leaf key"),
+        gap(None, None, None, "data row 8: the id is not an integer"),
+    ]
+
+
+def test_a_knx_source_names_leaves_in_the_knx_group() -> None:
+    trigger = conditions_by_ref(MASKED_RICH)["0xD00D#8"]["trigger"]
+    assert (trigger["source"], trigger["known_source"], trigger["group"]) == (
+        "0x11010203",
+        False,
+        5,
+    )
+    assert trigger["predicates"][0]["leaf"] == KNX_LEAF
+
+
+def test_each_state_and_member_form_reaches_the_graph() -> None:
+    masked = conditions_by_ref(MASKED_RICH)
+    assert masked["0xD00D#5"]["trigger"]["predicates"][0]["raw"] is True
+    assert masked["0xD00D#5"]["middle"]["function"] == "aboveTime"
+    assert masked["0xD00D#6"]["trigger"]["predicates"][0]["unresolved"] is True
+    linked = masked["0xD00D#7"]
+    assert linked["disabled"] is True
+    members = linked["link"]["members"]
+    assert [member["index"] for member in members] == [0, 1, 2]
+    assert members[0]["leaf"] == flag(1)
+    assert members[1]["unresolved"] is True
+    assert members[2] == {"index": 2, "dangling": True}
+    assert masked["0xD00D#9"]["trigger"]["event"] is None
+
+
+def test_the_masked_graph_holds_no_key_record_bytes_or_created_time() -> None:
+    text = dump_graph(LogicGraph(MASKED_RICH))
+    revealed = [*REVEALED_RICH["conditions"], *REVEALED_RICH["orphan_descriptions"]]
+    secrets = [
+        value
+        for item in revealed
+        for value in (item["key"], item["created"], item.get("record"))
+        if value is not None
+    ]
+    assert len(secrets) > len(revealed)
+    assert all(secret not in text for secret in secrets)
+    assert "0|" not in text
+    assert all(c["record"] is None for c in MASKED_RICH["conditions"])
+
+
+def catalogue_without(member: tuple[str, str]) -> Catalogue:
+    enums = {
+        found: {key: value for key, value in values.items() if (found, key) != member}
+        for found, values in GRAPH_CATALOGUE.enums.items()
+    }
+    return replace(GRAPH_CATALOGUE, enums=enums)
+
+
+@pytest.mark.parametrize(
+    "member",
+    [
+        min(set(module_members())),
+        min(set(trigger_members()) - set(module_members())),
+        min(
+            set(REGISTRY.catalogue_members())
+            - set(module_members())
+            - set(trigger_members())
+        ),
+    ],
+)
+def test_a_catalogue_without_a_member_the_decoders_use_is_refused(
+    member: tuple[str, str],
+) -> None:
+    with pytest.raises(CatalogueError, match="lacks the members"):
+        decode(SMALL, catalogue_without(member), library="0.81.0")

@@ -131,14 +131,19 @@ class LogicSnapshot:
         _check_utf8([self.library, self.server_version], "the snapshot")
 
 
+def captured_text(captured_at: datetime) -> str:
+    """A capture time as the JSON form writes it: UTC, whole seconds, ``Z``."""
+    return (
+        captured_at.astimezone(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
+    )
+
+
 def dump_snapshot(snapshot: LogicSnapshot) -> str:
     """The snapshot as JSON text in the ``ampio-logic-snapshot/1`` format."""
     bundle = snapshot.bundle
     document = {
         "format": SNAPSHOT_FORMAT,
-        "captured_at": snapshot.captured_at.astimezone(UTC)
-        .isoformat(timespec="seconds")
-        .replace("+00:00", "Z"),
+        "captured_at": captured_text(snapshot.captured_at),
         "library": snapshot.library,
         "server_version": snapshot.server_version,
         "bundle": None
