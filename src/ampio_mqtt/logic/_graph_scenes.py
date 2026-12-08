@@ -3,9 +3,10 @@
 A row gives one entry: its name, ident, room, position, actions and schedules.
 Each action string reads as its object, verb and args, or keeps its text when
 it does not parse. Unless revealed, every arg that is not a number, every arm
-and disarm arg, each unparsed action and the schedules are masked. A row with
-a field of the wrong type gives an unsupported entry instead, which never
-quotes the row. The ``userName`` and ``Infos`` fields are not read.
+and disarm arg, each verb the graph does not know, each unparsed action and
+the schedules are masked. A row with a field of the wrong type gives an
+unsupported entry instead, which never quotes the row. The ``userName`` and
+``Infos`` fields are not read.
 """
 
 from __future__ import annotations
@@ -47,6 +48,8 @@ _NUMERIC_VERBS = frozenset(
 )
 # The verbs whose args are an alarm PIN.
 _PIN_VERBS = frozenset({"arm", "disarm"})
+# The verbs the graph writes in the clear.
+_KNOWN_VERBS = _NUMERIC_VERBS | _PIN_VERBS | {"setText", "setHeatingMode"}
 _PREFIX = "set/"
 _OBJECT_ID = re.compile(r"[0-9]+")
 _DECIMAL = re.compile(r"-?[0-9]+")
@@ -69,20 +72,17 @@ def _list(value: object) -> bool:
     return isinstance(value, list)
 
 
-def _flag(value: object) -> bool:
-    return value is None or (is_kind(value, int) and value in (0, 1))
-
-
-def _delay(value: object) -> bool:
-    return value is None or is_kind(value, int)
-
-
-def _time(value: object) -> bool:
+def _null_or_number(value: object) -> bool:
+    """Whether ``value`` is null or a finite number, where a bool is not one."""
     return (
         value is None
         or is_kind(value, int)
         or (isinstance(value, float) and math.isfinite(value))
     )
+
+
+def _flag(value: object) -> bool:
+    return isinstance(value, bool) or _null_or_number(value)
 
 
 # Each field of a row the section reads, in the table's order, with its test
@@ -92,18 +92,22 @@ _COLUMNS: tuple[tuple[str, _Test, str], ...] = (
     ("parentId", _integer, "an integer"),
     ("sceneName", _string, "a string"),
     ("sceneIdent", _string, "a string"),
-    ("active", _flag, "0 or 1"),
+    ("active", _flag, "a number or a bool"),
     ("lp", _integer, "an integer"),
     ("Actions", _list, "a list"),
     ("Schedules", _list, "a list"),
 )
 # The fields of each list's items, likewise.
 _ITEMS: tuple[tuple[str, tuple[tuple[str, _Test, str], ...]], ...] = (
-    ("Actions", (("action", _string, "a string"), ("delay", _delay, "an integer"))),
+    (
+        "Actions",
+        (("action", _string, "a string"), ("delay", _null_or_number, "a number")),
+    ),
     (
         "Schedules",
         tuple(
-            (name, _time, "a number") for name in ("day", "hour", "minute", "action")
+            (name, _null_or_number, "a number")
+            for name in ("day", "hour", "minute", "action")
         ),
     ),
 )
@@ -145,7 +149,7 @@ def _arg(verb: str, arg: str, reveal: bool) -> int | str:
     return arg if reveal else masked_text(arg)
 
 
-def _action(text: str, delay: int | None, reveal: bool) -> JsonObject:
+def _action(text: str, delay: float | None, reveal: bool) -> JsonObject:
     """An action string ``set/<object id>/<verb>[/<arg>...]`` as its parts, or
     its unresolved form when it does not parse."""
     if not text.startswith(_PREFIX):
@@ -158,7 +162,7 @@ def _action(text: str, delay: int | None, reveal: bool) -> JsonObject:
     verb, *args = rest
     return {
         "object": object_id.lstrip("0") or "0",
-        "verb": verb,
+        "verb": verb if reveal or verb in _KNOWN_VERBS else masked_text(verb),
         "args": [_arg(verb, arg, reveal) for arg in args],
         "delay": delay,
     }
@@ -190,7 +194,7 @@ def read_scenes(
                 "id": row["id"],
                 "name": row["sceneName"],
                 "ident": row["sceneIdent"] or None,
-                "active": None if active is None else active == 1,
+                "active": None if active is None else active != 0,
                 "room": None if room == -1 else room,
                 "position": row["lp"],
                 "actions": [

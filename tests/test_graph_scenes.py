@@ -205,6 +205,12 @@ def test_a_revealed_schedule_is_a_copy_of_the_row() -> None:
         ({"active": None}, {"active": None}),
         ({"active": 1}, {"active": True}),
         ({"active": 0}, {"active": False}),
+        ({"active": 2}, {"active": True}),
+        ({"active": -1}, {"active": True}),
+        ({"active": 0.0}, {"active": False}),
+        ({"active": 0.5}, {"active": True}),
+        ({"active": True}, {"active": True}),
+        ({"active": False}, {"active": False}),
         ({"name": ""}, {"name": ""}),
         ({"position": -3}, {"position": -3}),
         ({"row_id": 0}, {"id": 0}),
@@ -275,7 +281,15 @@ def test_an_action_reads_its_object_verb_and_number_args(
 
 @pytest.mark.parametrize(
     ("delay", "expected"),
-    [(ABSENT, None), (None, None), (0, 0), (1500, 1500), (-1, -1)],
+    [
+        (ABSENT, None),
+        (None, None),
+        (0, 0),
+        (1500, 1500),
+        (-1, -1),
+        (1.5, 1.5),
+        (1000.0, 1000.0),
+    ],
 )
 def test_a_delay_is_the_stored_number_or_null(delay: object, expected: object) -> None:
     for reveal in (False, True):
@@ -401,13 +415,38 @@ def test_each_arg_reads_by_its_verb(
     same_form(action_of(text, reveal=True)["args"], revealed)
 
 
-def test_a_verb_with_no_args_masks_nothing() -> None:
-    for verb in ("arm", "setText", "openGate"):
-        for reveal in (False, True):
-            same_form(
-                action_of(f"set/83/{verb}", reveal=reveal),
-                {"object": "83", "verb": verb, "args": [], "delay": 0},
-            )
+# Every verb the graph writes in the clear.
+KNOWN_VERBS = (*NUMERIC_VERBS, "setText", "setHeatingMode", "arm", "disarm")
+
+
+@pytest.mark.parametrize("verb", KNOWN_VERBS)
+def test_a_known_verb_is_written_in_the_clear(verb: str) -> None:
+    for reveal in (False, True):
+        same_form(
+            action_of(f"set/83/{verb}", reveal=reveal),
+            {"object": "83", "verb": verb, "args": [], "delay": 0},
+        )
+
+
+@pytest.mark.parametrize(
+    ("verb", "masked"),
+    [
+        ("openGate", "*** (8 chars)"),
+        ("setvalue", "*** (8 chars)"),
+        ("Arm", "*** (3 chars)"),
+        ("turnOn ", "*** (7 chars)"),
+        ("hunter2", "*** (7 chars)"),
+    ],
+)
+def test_an_unknown_verb_is_masked_unless_revealed(verb: str, masked: str) -> None:
+    same_form(
+        action_of(f"set/83/{verb}/1"),
+        {"object": "83", "verb": masked, "args": ["*** (1 chars)"], "delay": 0},
+    )
+    same_form(
+        action_of(f"set/83/{verb}/1", reveal=True),
+        {"object": "83", "verb": verb, "args": ["1"], "delay": 0},
+    )
 
 
 def test_a_decimal_past_the_digit_limit_stays_a_string() -> None:
@@ -464,11 +503,10 @@ def test_the_schedules_are_masked_by_count_and_revealed_as_stored(
         ({"name": ABSENT}, "the sceneName field is not a string"),
         ({"ident": 5}, "the sceneIdent field is not a string"),
         ({"ident": None}, "the sceneIdent field is not a string"),
-        ({"active": 2}, "the active field is not 0 or 1"),
-        ({"active": -1}, "the active field is not 0 or 1"),
-        ({"active": True}, "the active field is not 0 or 1"),
-        ({"active": 1.0}, "the active field is not 0 or 1"),
-        ({"active": "1"}, "the active field is not 0 or 1"),
+        ({"active": "1"}, "the active field is not a number or a bool"),
+        ({"active": []}, "the active field is not a number or a bool"),
+        ({"active": float("nan")}, "the active field is not a number or a bool"),
+        ({"active": float("-inf")}, "the active field is not a number or a bool"),
         ({"position": None}, "the lp field is not an integer"),
         ({"position": 2.5}, "the lp field is not an integer"),
         ({"actions": None}, "the Actions field is not a list"),
@@ -489,19 +527,19 @@ def test_the_schedules_are_masked_by_count_and_revealed_as_stored(
         ),
         (
             {"actions": [step("set/12/turnOn", "0")]},
-            "the delay field of Actions item 0 is not an integer",
-        ),
-        (
-            {"actions": [step("set/12/turnOn", 1.5)]},
-            "the delay field of Actions item 0 is not an integer",
-        ),
-        (
-            {"actions": [step("set/12/turnOn", 1000.0)]},
-            "the delay field of Actions item 0 is not an integer",
+            "the delay field of Actions item 0 is not a number",
         ),
         (
             {"actions": [step("set/12/turnOn", False)]},
-            "the delay field of Actions item 0 is not an integer",
+            "the delay field of Actions item 0 is not a number",
+        ),
+        (
+            {"actions": [step("set/12/turnOn", float("nan"))]},
+            "the delay field of Actions item 0 is not a number",
+        ),
+        (
+            {"actions": [step("set/12/turnOn", float("inf"))]},
+            "the delay field of Actions item 0 is not a number",
         ),
         ({"schedules": None}, "the Schedules field is not a list"),
         ({"schedules": ABSENT}, "the Schedules field is not a list"),
@@ -523,7 +561,10 @@ def test_the_schedules_are_masked_by_count_and_revealed_as_stored(
             "the action field of Schedules item 0 is not a number",
         ),
         ({"row_id": None, "name": 5}, "the id field is not an integer"),
-        ({"active": 2, "actions": None}, "the active field is not 0 or 1"),
+        (
+            {"active": "2", "actions": None},
+            "the active field is not a number or a bool",
+        ),
         (
             {"actions": [step(5)], "schedules": [5]},
             "the action field of Actions item 0 is not a string",
@@ -550,7 +591,7 @@ def test_a_bad_row_is_never_quoted() -> None:
     )
     entries, reasons = read(bad, reveal=True)
     assert entries == []
-    assert reasons == ["scene row 0: the active field is not 0 or 1"]
+    assert reasons == ["scene row 0: the active field is not a number or a bool"]
     assert all(
         part not in reasons[0] for part in ("8642", "Secret", "hidden", "yes", "9")
     )
@@ -578,11 +619,11 @@ def test_a_repeated_id_is_reported_and_the_first_row_wins() -> None:
 
 def test_a_refused_row_holds_no_id() -> None:
     entries, reasons = read(
-        scene(row_id=2, name="Bad", active=2),
+        scene(row_id=2, name="Bad", active="2"),
         scene(row_id=2, name="Good"),
     )
     assert [entry["name"] for entry in entries] == ["Good"]
-    assert reasons == ["scene row 0: the active field is not 0 or 1"]
+    assert reasons == ["scene row 0: the active field is not a number or a bool"]
 
 
 def test_a_section_without_rows_is_empty() -> None:
