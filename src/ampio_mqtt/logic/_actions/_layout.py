@@ -343,6 +343,30 @@ type Selector = Callable[[int, bytes, Context], Layout | str]
 
 
 @dataclass(frozen=True, slots=True)
+class Variants:
+    """Layouts picked by the first data byte, and the layout for any other
+    byte or no byte."""
+
+    layouts: Mapping[int, Layout]
+    other: Layout
+
+    def pick(self, data: bytes) -> Layout:
+        return self.layouts.get(data[0], self.other) if data else self.other
+
+
+def by_func(kind: str, table: Mapping[int, Layout | Variants]) -> Selector:
+    """A selector that picks by the func nibble, then by a variant byte."""
+
+    def select(func: int, data: bytes, context: Context) -> Layout | str:
+        choice = table.get(func)
+        if choice is None:
+            return f"no {kind} layout for func {func}"
+        return choice.pick(data) if isinstance(choice, Variants) else choice
+
+    return select
+
+
+@dataclass(frozen=True, slots=True)
 class Registry:
     """Selectors by dispatch type, and the catalogue members their layouts name."""
 

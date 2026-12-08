@@ -15,6 +15,7 @@ from .._legacy import check_names
 from .._modulemap import ModuleAction, ModuleMap
 from ._action import Action, action_head
 from ._core import CORE
+from ._devices import DEVICES
 from ._layout import (
     ActionError,
     Context,
@@ -25,7 +26,7 @@ from ._layout import (
 )
 
 # Every dispatch type with a parser. The family tasks add their registries.
-REGISTRY = merged(CORE)
+REGISTRY = merged(CORE, DEVICES)
 
 
 def decode_data(

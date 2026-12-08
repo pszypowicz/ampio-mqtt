@@ -7,9 +7,6 @@ takes the bytes that the fixed fields after it leave.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from dataclasses import dataclass
-
 from .._legacy import VIRTUAL_IN_OUT
 from ._layout import (
     Constant,
@@ -22,6 +19,8 @@ from ._layout import (
     Scalar,
     Segment,
     Selector,
+    Variants,
+    by_func,
 )
 
 # A bin mask names the outputs of this special function and of VIRTUAL_IN_OUT
@@ -52,30 +51,6 @@ def _seconds(name: str, width: int = 3, divisor: int = 100) -> Scalar:
 
 
 _INTERVAL = _seconds("interval_s", 1)
-
-
-@dataclass(frozen=True, slots=True)
-class _Variants:
-    """Layouts picked by the first data byte, and the layout for any other
-    byte or no byte."""
-
-    layouts: Mapping[int, Layout]
-    other: Layout
-
-    def pick(self, data: bytes) -> Layout:
-        return self.layouts.get(data[0], self.other) if data else self.other
-
-
-def _by_func(kind: str, table: Mapping[int, Layout | _Variants]) -> Selector:
-    """A selector that picks by the func nibble, then by a variant byte."""
-
-    def select(func: int, data: bytes, context: Context) -> Layout | str:
-        choice = table.get(func)
-        if choice is None:
-            return f"no {kind} layout for func {func}"
-        return choice.pick(data) if isinstance(choice, _Variants) else choice
-
-    return select
 
 
 # --- bin, BinSimple ---------------------------------------------------------
@@ -110,7 +85,7 @@ def _bin_layouts(kind: str, sub: int) -> dict[int, Layout]:
 
 def _bin_selector(kind: str) -> Selector:
     """The selector of bin or BinSimple, which share their segments."""
-    by_sub = {sub: _by_func(kind, _bin_layouts(kind, sub)) for sub in (0, 2)}
+    by_sub = {sub: by_func(kind, _bin_layouts(kind, sub)) for sub in (0, 2)}
 
     def select(func: int, data: bytes, context: Context) -> Layout | str:
         names = context.names.special_function
@@ -123,7 +98,7 @@ def _bin_selector(kind: str) -> Selector:
 # --- u8, i16 ----------------------------------------------------------------
 
 
-def _value_table(kind: str, width: int, signed: bool) -> dict[int, Layout | _Variants]:
+def _value_table(kind: str, width: int, signed: bool) -> dict[int, Layout | Variants]:
     """The u8 or i16 layouts by func, for values of ``width`` bytes."""
 
     def level(name: str) -> Scalar:
@@ -187,7 +162,7 @@ def _value_table(kind: str, width: int, signed: bool) -> dict[int, Layout | _Var
             ),
             4,
         ),
-        11: _Variants(
+        11: Variants(
             {
                 0: _layout(f"{kind}/11/0", (Constant(0), *source, mask), 5, 0),
                 1: _layout(
@@ -202,7 +177,7 @@ def _value_table(kind: str, width: int, signed: bool) -> dict[int, Layout | _Var
     }
 
 
-_I16_BY_FUNC = _by_func("i16", _value_table("i16", 2, signed=True))
+_I16_BY_FUNC = by_func("i16", _value_table("i16", 2, signed=True))
 
 
 def _i16(func: int, data: bytes, context: Context) -> Layout | str:
@@ -238,7 +213,7 @@ _RGBW_RANGE: tuple[Segment, ...] = (
     Scalar("step_size"),
     _INTERVAL,
 )
-_RGBW: dict[int, Layout | _Variants] = {
+_RGBW: dict[int, Layout | Variants] = {
     6: _layout("rgbw/6", (_SUB, Scalar("step_size"), _RGBW_MASK, *_channels("")), 0),
     0: _layout("rgbw/0", _RGBW_TIME, 1),
     1: _layout("rgbw/1", (*_RGBW_TIME, Scalar("cycle_count")), 2),
@@ -271,8 +246,8 @@ _WW_MIN_MAX = _layout(
     ),
     1,
 )
-_WW: dict[int, Layout | _Variants] = {
-    0: _Variants(
+_WW: dict[int, Layout | Variants] = {
+    0: Variants(
         {
             0: _layout("WW/0/0", (Constant(0), _WW_MASK, *_POWER), 0, 0),
             1: _layout("WW/0/1", (Constant(1), _WW_MASK, *_COLDNESS), 0, 1),
@@ -292,7 +267,7 @@ _WW: dict[int, Layout | _Variants] = {
         },
         _layout("WW/0/other", (_SUB, _WW_MASK), 0),
     ),
-    1: _Variants(
+    1: Variants(
         {
             0: _WW_MAX,
             3: _WW_MAX,
@@ -324,10 +299,10 @@ CORE = Registry(
     {
         "bin": _bin_selector("bin"),
         "BinSimple": _bin_selector("BinSimple"),
-        "u8": _by_func("u8", _value_table("u8", 1, signed=False)),
+        "u8": by_func("u8", _value_table("u8", 1, signed=False)),
         "i16": _i16,
-        "rgbw": _by_func("rgbw", _RGBW),
-        "WW": _by_func("WW", _WW),
+        "rgbw": by_func("rgbw", _RGBW),
+        "WW": by_func("WW", _WW),
         "event": _event,
     },
     tuple(
