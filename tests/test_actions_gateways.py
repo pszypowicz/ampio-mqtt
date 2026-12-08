@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
+from conftest import check_layout
 
 from ampio_mqtt.logic._actions import Action, ActionDecoder, encode_action
 from ampio_mqtt.logic._actions._action import action_head
@@ -19,7 +20,6 @@ from ampio_mqtt.logic._actions._layout import (
     Layout,
     Leaf,
     Mask,
-    Registry,
     Scalar,
 )
 from ampio_mqtt.logic._extract import extract_catalogue
@@ -60,7 +60,7 @@ class _Vector:
     func: int
     data: str  # hex
     semantic: str | None = None  # the semantic type; None when it is ``kind``
-    key: str | None = None  # None when undecoded
+    layout: str | None = None  # the layout key; None when undecoded
     function_id: int | None = None
     sub_function_id: int | None = None
     targets: tuple[str, ...] = ()
@@ -90,7 +90,7 @@ _VECTORS: dict[str, _Vector] = {
         func=0,
         data="05",
         semantic="ModbusOrders",
-        key="ModbusOrders/0",
+        layout="ModbusOrders/0",
         function_id=0,
         sub_function_id=0,
         targets=_ORDERS,
@@ -103,7 +103,7 @@ _VECTORS: dict[str, _Vector] = {
         func=0,
         data="05 06 07",
         semantic="ModbusOrders",
-        key="ModbusOrders/0",
+        layout="ModbusOrders/0",
         function_id=0,
         sub_function_id=0,
         targets=_ORDERS,
@@ -117,7 +117,7 @@ _VECTORS: dict[str, _Vector] = {
         func=1,
         data="01 01 0A 03 C8 00",
         semantic="ModbusReg",
-        key="ModbusReg/1/rewrite",
+        layout="ModbusReg/1/rewrite",
         function_id=1,
         sub_function_id=1,
         targets=_REGISTER,
@@ -130,7 +130,7 @@ _VECTORS: dict[str, _Vector] = {
         func=1,
         data="00 00 AA BB FF CC 02 00 01 00 00 00 00 00 FF FF 07 10 00",
         semantic="ModbusReg",
-        key="ModbusReg/1/advanced",
+        layout="ModbusReg/1/advanced",
         function_id=0,
         sub_function_id=0,
         targets=_REGISTER,
@@ -176,7 +176,7 @@ _VECTORS: dict[str, _Vector] = {
         func=0,
         data="C8",
         semantic="ModbusOrders",
-        key="ModbusOrders/0",
+        layout="ModbusOrders/0",
         function_id=0,
         sub_function_id=0,
         targets=_ORDERS,
@@ -197,7 +197,7 @@ _VECTORS: dict[str, _Vector] = {
         func=1,
         data="00 01 80 FF 34 92",
         semantic="ModbusReg",
-        key="ModbusReg/1/rewrite",
+        layout="ModbusReg/1/rewrite",
         function_id=0,
         sub_function_id=1,
         targets=_REGISTER,
@@ -218,7 +218,7 @@ _VECTORS: dict[str, _Vector] = {
         func=1,
         data="01 00 11 22 82 33 34 92 56 A1 78 B3 9A C5 BC D7 E1 DE F0",
         semantic="ModbusReg",
-        key="ModbusReg/1/advanced",
+        layout="ModbusReg/1/advanced",
         function_id=1,
         sub_function_id=0,
         targets=_REGISTER,
@@ -272,7 +272,7 @@ _VECTORS: dict[str, _Vector] = {
         sf=71,
         func=0,
         data="03 41 42 43",
-        key="Rs232IntSys/0",
+        layout="Rs232IntSys/0",
         function_id=0,
         sub_function_id=0,
         targets=("leaf_0_1234_71_0_0",),
@@ -286,7 +286,7 @@ _VECTORS: dict[str, _Vector] = {
         sf=71,
         func=0,
         data="02 0D 0A 99",
-        key="Rs232IntSys/0",
+        layout="Rs232IntSys/0",
         function_id=0,
         sub_function_id=0,
         targets=("leaf_0_1234_71_0_0",),
@@ -325,7 +325,7 @@ _VECTORS: dict[str, _Vector] = {
         sf=71,
         func=0,
         data="00",
-        key="Rs232IntSys/0",
+        layout="Rs232IntSys/0",
         function_id=0,
         sub_function_id=0,
         targets=("leaf_0_1234_71_0_0",),
@@ -339,7 +339,7 @@ _VECTORS: dict[str, _Vector] = {
         sf=71,
         func=0,
         data="80 " + "41 " * 128,
-        key="Rs232IntSys/0",
+        layout="Rs232IntSys/0",
         function_id=0,
         sub_function_id=0,
         targets=("leaf_0_1234_71_0_0",),
@@ -355,7 +355,7 @@ _VECTORS: dict[str, _Vector] = {
         func=0,
         data="05",
         semantic="SatelPin",
-        key="SatelPin/0",
+        layout="SatelPin/0",
         function_id=5,
         targets=("leaf_0_1234_79_9_0",),
         secret=True,
@@ -367,7 +367,7 @@ _VECTORS: dict[str, _Vector] = {
         func=0,
         data="0C 03 00 00 00",
         semantic="SatelZone",
-        key="SatelZone/0/12",  # betterleaks:allow
+        layout="SatelZone/0/12",
         function_id=1,
         targets=("leaf_0_1234_79_8_0", "leaf_0_1234_79_8_1"),
     ),
@@ -378,7 +378,7 @@ _VECTORS: dict[str, _Vector] = {
         func=1,
         data="01 A2 04 00 01 00 00 EE",
         semantic="SatelZone",
-        key="SatelZone/1/1-162",
+        layout="SatelZone/1/1-162",
         function_id=17,
         targets=("leaf_0_1234_79_8_8",),
         extra="EE",
@@ -390,7 +390,7 @@ _VECTORS: dict[str, _Vector] = {
         func=1,
         data="01 89 02 00 80",
         semantic="SatelOutput",
-        key="SatelOutput/1/1-137",
+        layout="SatelOutput/1/1-137",
         function_id=1,
         targets=("leaf_0_1234_79_2_15",),
         params={"mask_length": 2},
@@ -434,7 +434,7 @@ _VECTORS: dict[str, _Vector] = {
         func=0,
         data="0A EE",
         semantic="SatelPin",
-        key="SatelPin/0",
+        layout="SatelPin/0",
         function_id=10,
         targets=("leaf_0_1234_79_9_0",),
         secret=True,
@@ -447,7 +447,7 @@ _VECTORS: dict[str, _Vector] = {
         func=0,
         data="0B 01 00 00 00",
         semantic="SatelZone",
-        key="SatelZone/0/11",
+        layout="SatelZone/0/11",
         function_id=0,
         targets=("leaf_0_1234_79_8_0",),
     ),
@@ -458,7 +458,7 @@ _VECTORS: dict[str, _Vector] = {
         func=0,
         data="0D 00 01 00 00",
         semantic="SatelZone",
-        key="SatelZone/0/13",  # betterleaks:allow
+        layout="SatelZone/0/13",
         function_id=2,
         targets=("leaf_0_1234_79_8_8",),
     ),
@@ -469,7 +469,7 @@ _VECTORS: dict[str, _Vector] = {
         func=0,
         data="0E 00 00 01 00",
         semantic="SatelZone",
-        key="SatelZone/0/14",  # betterleaks:allow
+        layout="SatelZone/0/14",
         function_id=3,
         targets=("leaf_0_1234_79_8_16",),
     ),
@@ -480,7 +480,7 @@ _VECTORS: dict[str, _Vector] = {
         func=0,
         data="0F 00 00 00 80",
         semantic="SatelZone",
-        key="SatelZone/0/15",  # betterleaks:allow
+        layout="SatelZone/0/15",
         function_id=4,
         targets=("leaf_0_1234_79_8_31",),
     ),
@@ -491,7 +491,7 @@ _VECTORS: dict[str, _Vector] = {
         func=0,
         data="10 FF 00 00 00",
         semantic="SatelZone",
-        key="SatelZone/0/16",  # betterleaks:allow
+        layout="SatelZone/0/16",
         function_id=5,
         targets=tuple(f"leaf_0_1234_79_8_{io}" for io in range(8)),
     ),
@@ -502,7 +502,7 @@ _VECTORS: dict[str, _Vector] = {
         func=0,
         data="11 00 00 00 00 77",
         semantic="SatelZone",
-        key="SatelZone/0/17",  # betterleaks:allow
+        layout="SatelZone/0/17",
         function_id=6,
         extra="77",
     ),
@@ -513,7 +513,7 @@ _VECTORS: dict[str, _Vector] = {
         func=1,
         data="01 80 04 01 00 00 00",
         semantic="SatelZone",
-        key="SatelZone/1/1-128",
+        layout="SatelZone/1/1-128",
         function_id=7,
         targets=("leaf_0_1234_79_8_0",),
     ),
@@ -524,7 +524,7 @@ _VECTORS: dict[str, _Vector] = {
         func=1,
         data="01 81 04 02 00 00 00",
         semantic="SatelZone",
-        key="SatelZone/1/1-129",
+        layout="SatelZone/1/1-129",
         function_id=8,
         targets=("leaf_0_1234_79_8_1",),
     ),
@@ -535,7 +535,7 @@ _VECTORS: dict[str, _Vector] = {
         func=1,
         data="01 82 04 04 00 00 00",
         semantic="SatelZone",
-        key="SatelZone/1/1-130",
+        layout="SatelZone/1/1-130",
         function_id=9,
         targets=("leaf_0_1234_79_8_2",),
     ),
@@ -546,7 +546,7 @@ _VECTORS: dict[str, _Vector] = {
         func=1,
         data="01 83 04 08 00 00 00",
         semantic="SatelZone",
-        key="SatelZone/1/1-131",
+        layout="SatelZone/1/1-131",
         function_id=10,
         targets=("leaf_0_1234_79_8_3",),
     ),
@@ -557,7 +557,7 @@ _VECTORS: dict[str, _Vector] = {
         func=1,
         data="00 A0 04 10 00 00 00",
         semantic="SatelZone",
-        key="SatelZone/1/0-160",
+        layout="SatelZone/1/0-160",
         function_id=11,
         targets=("leaf_0_1234_79_8_4",),
     ),
@@ -568,7 +568,7 @@ _VECTORS: dict[str, _Vector] = {
         func=1,
         data="00 A1 04 20 00 00 00",
         semantic="SatelZone",
-        key="SatelZone/1/0-161",
+        layout="SatelZone/1/0-161",
         function_id=12,
         targets=("leaf_0_1234_79_8_5",),
     ),
@@ -579,7 +579,7 @@ _VECTORS: dict[str, _Vector] = {
         func=1,
         data="00 A2 04 40 00 00 00",
         semantic="SatelZone",
-        key="SatelZone/1/0-162",
+        layout="SatelZone/1/0-162",
         function_id=13,
         targets=("leaf_0_1234_79_8_6",),
     ),
@@ -590,7 +590,7 @@ _VECTORS: dict[str, _Vector] = {
         func=1,
         data="00 A3 04 80 00 00 00",
         semantic="SatelZone",
-        key="SatelZone/1/0-163",
+        layout="SatelZone/1/0-163",
         function_id=14,
         targets=("leaf_0_1234_79_8_7",),
     ),
@@ -601,7 +601,7 @@ _VECTORS: dict[str, _Vector] = {
         func=1,
         data="01 A0 04 00 00 00 01",
         semantic="SatelZone",
-        key="SatelZone/1/1-160",
+        layout="SatelZone/1/1-160",
         function_id=15,
         targets=("leaf_0_1234_79_8_24",),
     ),
@@ -612,7 +612,7 @@ _VECTORS: dict[str, _Vector] = {
         func=1,
         data="01 A1 04 00 00 00 02",
         semantic="SatelZone",
-        key="SatelZone/1/1-161",
+        layout="SatelZone/1/1-161",
         function_id=16,
         targets=("leaf_0_1234_79_8_25",),
     ),
@@ -623,7 +623,7 @@ _VECTORS: dict[str, _Vector] = {
         func=1,
         data="01 A3 04 00 00 00 04",
         semantic="SatelZone",
-        key="SatelZone/1/1-163",
+        layout="SatelZone/1/1-163",
         function_id=18,
         targets=("leaf_0_1234_79_8_26",),
     ),
@@ -642,7 +642,7 @@ _VECTORS: dict[str, _Vector] = {
         func=1,
         data="01 88 01 05",
         semantic="SatelOutput",
-        key="SatelOutput/1/1-136",
+        layout="SatelOutput/1/1-136",
         function_id=0,
         targets=("leaf_0_1234_79_2_0", "leaf_0_1234_79_2_2"),
         params={"mask_length": 1},
@@ -654,7 +654,7 @@ _VECTORS: dict[str, _Vector] = {
         func=1,
         data="01 91 00",
         semantic="SatelOutput",
-        key="SatelOutput/1/1-145",
+        layout="SatelOutput/1/1-145",
         function_id=2,
         params={"mask_length": 0},
     ),
@@ -665,7 +665,7 @@ _VECTORS: dict[str, _Vector] = {
         func=1,
         data="01 91 80 " + "00 " * 127 + "80",
         semantic="SatelOutput",
-        key="SatelOutput/1/1-145",
+        layout="SatelOutput/1/1-145",
         function_id=2,
         targets=("leaf_0_1234_79_2_1023",),
         params={"mask_length": 128},
@@ -702,7 +702,7 @@ _VECTORS: dict[str, _Vector] = {
         func=0,
         data="07",
         semantic="JablotronPin",
-        key="JablotronPin/0",  # betterleaks:allow
+        layout="JablotronPin/0",
         function_id=7,
         sub_function_id=0,
         targets=("leaf_0_1234_296_5_0",),
@@ -715,7 +715,7 @@ _VECTORS: dict[str, _Vector] = {
         func=0,
         data="0C 05 00 00 00",
         semantic="JablotronZone",
-        key="JablotronZone/12",  # betterleaks:allow
+        layout="JablotronZone/12",
         function_id=1,
         sub_function_id=0,
         targets=("leaf_0_1234_296_6_0", "leaf_0_1234_296_6_2"),
@@ -727,7 +727,7 @@ _VECTORS: dict[str, _Vector] = {
         func=0,
         data="0B 00 00 01",
         semantic="JablotronZone",
-        key="JablotronZone/11",
+        layout="JablotronZone/11",
         function_id=0,
         sub_function_id=0,
         targets=("leaf_0_1234_296_6_16",),
@@ -739,7 +739,7 @@ _VECTORS: dict[str, _Vector] = {
         func=0,
         data="0C",
         semantic="JablotronZone",
-        key="JablotronZone/12",  # betterleaks:allow
+        layout="JablotronZone/12",
         function_id=1,
         sub_function_id=0,
     ),
@@ -750,7 +750,7 @@ _VECTORS: dict[str, _Vector] = {
         func=0,
         data="0E 05 AA",
         semantic="JablotronOutput",
-        key="JablotronOutput/14",
+        layout="JablotronOutput/14",
         function_id=1,
         sub_function_id=0,
         targets=("leaf_0_1234_296_7_5",),
@@ -787,7 +787,7 @@ _VECTORS: dict[str, _Vector] = {
         func=0,
         data="0A 55",
         semantic="JablotronPin",
-        key="JablotronPin/0",  # betterleaks:allow
+        layout="JablotronPin/0",
         function_id=10,
         sub_function_id=0,
         targets=("leaf_0_1234_296_5_0",),
@@ -801,7 +801,7 @@ _VECTORS: dict[str, _Vector] = {
         func=0,
         data="0D FF",
         semantic="JablotronOutput",
-        key="JablotronOutput/13",
+        layout="JablotronOutput/13",
         function_id=0,
         sub_function_id=0,
         targets=("leaf_0_1234_296_7_255",),
@@ -821,7 +821,7 @@ _VECTORS: dict[str, _Vector] = {
         sf=92,
         func=0,
         data="04 03 05 00 FF",
-        key="ZWave/0",
+        layout="ZWave/0",
         function_id=0,
         sub_function_id=0,
         targets=("leaf_0_1234_92_0_0",),
@@ -835,7 +835,7 @@ _VECTORS: dict[str, _Vector] = {
         sf=92,
         func=0,
         data="02 03 05 77",
-        key="ZWave/0",
+        layout="ZWave/0",
         function_id=0,
         sub_function_id=0,
         targets=("leaf_0_1234_92_0_0",),
@@ -850,7 +850,7 @@ _VECTORS: dict[str, _Vector] = {
         sf=92,
         func=0,
         data="00",
-        key="ZWave/0",
+        layout="ZWave/0",
         function_id=0,
         sub_function_id=0,
         targets=("leaf_0_1234_92_0_0",),
@@ -888,7 +888,7 @@ _VECTORS: dict[str, _Vector] = {
         sf=92,
         func=0,
         data="80 " + "03 " * 128,
-        key="ZWave/0",
+        layout="ZWave/0",
         function_id=0,
         sub_function_id=0,
         targets=("leaf_0_1234_92_0_0",),
@@ -903,7 +903,7 @@ _VECTORS: dict[str, _Vector] = {
         sf=17,
         func=0,
         data="05 01 01",
-        key="LoRa/0",
+        layout="LoRa/0",
         function_id=0,
         sub_function_id=0,
         targets=("leaf_0_1234_17_0_0",),
@@ -916,7 +916,7 @@ _VECTORS: dict[str, _Vector] = {
         sf=17,
         func=7,
         data="",
-        key="LoRa/7",
+        layout="LoRa/7",
         function_id=7,
         sub_function_id=0,
         targets=("leaf_0_1234_17_0_0",),
@@ -929,7 +929,7 @@ _VECTORS: dict[str, _Vector] = {
         sf=17,
         func=15,
         data="FF",
-        key="LoRa/15",
+        layout="LoRa/15",
         function_id=15,
         sub_function_id=0,
         targets=("leaf_0_1234_17_0_0",),
@@ -943,7 +943,7 @@ _VECTORS: dict[str, _Vector] = {
             sf=17,
             func=func,
             data="0A 02",
-            key=f"LoRa/{func}",
+            layout=f"LoRa/{func}",
             function_id=func,
             sub_function_id=0,
             targets=("leaf_0_1234_17_0_0",),
@@ -959,7 +959,7 @@ _VECTORS: dict[str, _Vector] = {
         sf=16,
         func=0,
         data="03",
-        key="IR/0",
+        layout="IR/0",
         function_id=0,
         sub_function_id=0,
         targets=("leaf_0_1234_16_0_0",),
@@ -971,7 +971,7 @@ _VECTORS: dict[str, _Vector] = {
         sf=16,
         func=5,
         data="03 04",
-        key="IR/5",
+        layout="IR/5",
         function_id=5,
         sub_function_id=0,
         targets=("leaf_0_1234_16_0_0",),
@@ -984,7 +984,7 @@ _VECTORS: dict[str, _Vector] = {
         sf=16,
         func=0,
         data="FF",
-        key="IR/0",
+        layout="IR/0",
         function_id=0,
         sub_function_id=0,
         targets=("leaf_0_1234_16_0_0",),
@@ -1005,7 +1005,7 @@ _VECTORS: dict[str, _Vector] = {
             sf=16,
             func=func,
             data="2A",
-            key=f"IR/{func}",
+            layout=f"IR/{func}",
             function_id=func,
             sub_function_id=0,
             targets=("leaf_0_1234_16_0_0",),
@@ -1020,7 +1020,7 @@ _VECTORS: dict[str, _Vector] = {
         sf=277,
         func=0,
         data="00 01 14",
-        key="MampAmp/0/1",
+        layout="MampAmp/0/1",
         function_id=0,
         sub_function_id=1,
         targets=_AMPLIFIER,
@@ -1032,7 +1032,7 @@ _VECTORS: dict[str, _Vector] = {
         sf=277,
         func=0,
         data="07 04 AA",
-        key="MampAmp/0/4",
+        layout="MampAmp/0/4",
         function_id=0,
         sub_function_id=4,
         targets=_AMPLIFIER,
@@ -1044,7 +1044,7 @@ _VECTORS: dict[str, _Vector] = {
         sf=277,
         func=4,
         data="01 01 00 37 05 1D",
-        key="MampAmp/4",
+        layout="MampAmp/4",
         function_id=1,
         sub_function_id=1,
         targets=_AMPLIFIER,
@@ -1088,7 +1088,7 @@ _VECTORS: dict[str, _Vector] = {
         sf=277,
         func=0,
         data="00 00 02",
-        key="MampAmp/0/0",
+        layout="MampAmp/0/0",
         function_id=0,
         sub_function_id=0,
         targets=_AMPLIFIER,
@@ -1100,7 +1100,7 @@ _VECTORS: dict[str, _Vector] = {
         sf=277,
         func=0,
         data="00 02 1E",
-        key="MampAmp/0/2",
+        layout="MampAmp/0/2",
         function_id=0,
         sub_function_id=2,
         targets=_AMPLIFIER,
@@ -1112,7 +1112,7 @@ _VECTORS: dict[str, _Vector] = {
         sf=277,
         func=0,
         data="00 03 28",
-        key="MampAmp/0/3",
+        layout="MampAmp/0/3",
         function_id=0,
         sub_function_id=3,
         targets=_AMPLIFIER,
@@ -1124,7 +1124,7 @@ _VECTORS: dict[str, _Vector] = {
         sf=277,
         func=0,
         data="00 05",
-        key="MampAmp/0/5",
+        layout="MampAmp/0/5",
         function_id=0,
         sub_function_id=5,
         targets=_AMPLIFIER,
@@ -1135,7 +1135,7 @@ _VECTORS: dict[str, _Vector] = {
         sf=277,
         func=0,
         data="FF 00 80",
-        key="MampAmp/0/0",
+        layout="MampAmp/0/0",
         function_id=0,
         sub_function_id=0,
         targets=_AMPLIFIER,
@@ -1147,7 +1147,7 @@ _VECTORS: dict[str, _Vector] = {
         sf=277,
         func=0,
         data="80 01 FF",
-        key="MampAmp/0/1",
+        layout="MampAmp/0/1",
         function_id=0,
         sub_function_id=1,
         targets=_AMPLIFIER,
@@ -1159,7 +1159,7 @@ _VECTORS: dict[str, _Vector] = {
         sf=277,
         func=4,
         data="81 01 FF C8 80 FF",
-        key="MampAmp/4",
+        layout="MampAmp/4",
         function_id=1,
         sub_function_id=129,
         targets=_AMPLIFIER,
@@ -1196,7 +1196,7 @@ _VECTORS: dict[str, _Vector] = {
         sf=278,
         func=0,
         data="00 00 03",
-        key="MampTuner/0/0",
+        layout="MampTuner/0/0",
         function_id=0,
         sub_function_id=0,
         targets=_TUNER,
@@ -1208,7 +1208,7 @@ _VECTORS: dict[str, _Vector] = {
         sf=278,
         func=0,
         data="05 01",
-        key="MampTuner/0/1",
+        layout="MampTuner/0/1",
         function_id=0,
         sub_function_id=1,
         targets=_TUNER,
@@ -1219,7 +1219,7 @@ _VECTORS: dict[str, _Vector] = {
         sf=278,
         func=0,
         data="00 03 09",
-        key="MampTuner/0/3",
+        layout="MampTuner/0/3",
         function_id=0,
         sub_function_id=3,
         targets=_TUNER,
@@ -1255,7 +1255,7 @@ _VECTORS: dict[str, _Vector] = {
         sf=278,
         func=0,
         data="00 02",
-        key="MampTuner/0/2",
+        layout="MampTuner/0/2",
         function_id=0,
         sub_function_id=2,
         targets=_TUNER,
@@ -1266,7 +1266,7 @@ _VECTORS: dict[str, _Vector] = {
         sf=278,
         func=0,
         data="00 04",
-        key="MampTuner/0/4",
+        layout="MampTuner/0/4",
         function_id=0,
         sub_function_id=4,
         targets=_TUNER,
@@ -1277,7 +1277,7 @@ _VECTORS: dict[str, _Vector] = {
         sf=278,
         func=0,
         data="FF 00 FF",
-        key="MampTuner/0/0",
+        layout="MampTuner/0/0",
         function_id=0,
         sub_function_id=0,
         targets=_TUNER,
@@ -1298,7 +1298,7 @@ _VECTORS: dict[str, _Vector] = {
         sf=295,
         func=0,
         data="03 01 2C",
-        key="MP3/0/3",
+        layout="MP3/0/3",
         function_id=2,
         sub_function_id=0,
         targets=_PLAYER,
@@ -1310,7 +1310,7 @@ _VECTORS: dict[str, _Vector] = {
         sf=295,
         func=0,
         data="16 00 00",
-        key="MP3/0/22",
+        layout="MP3/0/22",
         function_id=17,
         sub_function_id=0,
         targets=_PLAYER,
@@ -1321,7 +1321,7 @@ _VECTORS: dict[str, _Vector] = {
         sf=295,
         func=0,
         data="01 AA BB CC",
-        key="MP3/0/1",
+        layout="MP3/0/1",
         function_id=0,
         sub_function_id=0,
         targets=_PLAYER,
@@ -1357,7 +1357,7 @@ _VECTORS: dict[str, _Vector] = {
         sf=295,
         func=0,
         data="02 00 00",
-        key="MP3/0/2",
+        layout="MP3/0/2",
         function_id=1,
         sub_function_id=0,
         targets=_PLAYER,
@@ -1368,7 +1368,7 @@ _VECTORS: dict[str, _Vector] = {
         sf=295,
         func=0,
         data="03 80 01",
-        key="MP3/0/3",
+        layout="MP3/0/3",
         function_id=2,
         sub_function_id=0,
         targets=_PLAYER,
@@ -1389,7 +1389,7 @@ _VECTORS: dict[str, _Vector] = {
         sf=91,
         func=0,
         data="00 0A 01 00 01 00 01 00 3C",
-        key="KNX/0",
+        layout="KNX/0",
         function_id=0,
         sub_function_id=0,
         targets=("leaf_0_1234_91_0_0",),
@@ -1406,7 +1406,7 @@ _VECTORS: dict[str, _Vector] = {
         sf=91,
         func=0,
         data="05 0A 01 80 00 00 01 00 00 EE",
-        key="KNX/0",
+        layout="KNX/0",
         function_id=0,
         sub_function_id=5,
         targets=("leaf_0_1234_91_0_0",),
@@ -1440,7 +1440,7 @@ _VECTORS: dict[str, _Vector] = {
         sf=91,
         func=0,
         data="FF 8A 01 80 02 90 03 FF FE",
-        key="KNX/0",
+        layout="KNX/0",
         function_id=0,
         sub_function_id=255,
         targets=("leaf_0_1234_91_0_0",),
@@ -1532,30 +1532,12 @@ def _decode(vector: _Vector) -> Action:
     return decode_data(vector.kind, vector.dst, vector.func, data, context, GATEWAYS)
 
 
-def _check_layout(layout: Layout, registry: Registry) -> None:
-    """The static rules every layout keeps."""
-    widths = [segment.width for segment in layout.segments]
-    rests = [i for i, w in enumerate(widths) if w is None]
-    assert len(rests) <= 1, layout.key
-    if rests:
-        assert all(isinstance(w, int) for w in widths[rests[0] + 1 :]), layout.key
-    named = [s.name for s in layout.segments if s.name is not None]
-    assert len(named) == len(set(named)), layout.key
-    for index, width in enumerate(widths):
-        if isinstance(width, str):
-            assert width in {s.name for s in layout.segments[:index]}, layout.key
-    for source in (layout.function, layout.sub_function):
-        if isinstance(source, str):
-            assert source in named, layout.key
-    for index, segment in enumerate(layout.segments):
-        if isinstance(segment, Mask) and segment.io_field is not None:
-            earlier = {s.name for s in layout.segments[:index]}
-            assert segment.io_field in earlier, layout.key
-    assert layout.type in {*registry.selectors, *registry.semantic}, layout.key
+def _decoded() -> list[tuple[Action, Layout]]:
+    return [(a, a.layout) for a in map(_decode, _VECTORS.values()) if a.layout]
 
 
 def _layouts() -> list[Layout]:
-    return [a.layout for a in map(_decode, _VECTORS.values()) if a.layout]
+    return [layout for _, layout in _decoded()]
 
 
 @pytest.mark.parametrize("name", list(_VECTORS))
@@ -1564,7 +1546,7 @@ def test_a_vector_decodes_and_round_trips(name: str) -> None:
     action = _decode(vector)
     data = bytes.fromhex(vector.data)
     assert action.type == (vector.semantic or vector.kind)
-    assert (None if action.layout is None else action.layout.key) == vector.key
+    assert (None if action.layout is None else action.layout.key) == vector.layout
     assert action.function_id == vector.function_id
     assert action.sub_function_id == vector.sub_function_id
     assert action.targets == vector.targets
@@ -1573,7 +1555,7 @@ def test_a_vector_decodes_and_round_trips(name: str) -> None:
     assert action.arrays == arrays
     assert action.reason == vector.reason
     assert action.secret is vector.secret
-    if vector.key is None:
+    if vector.layout is None:
         assert action.extra == data
         assert action.opaque == frozenset({"data"})
     else:
@@ -1584,11 +1566,11 @@ def test_a_vector_decodes_and_round_trips(name: str) -> None:
 
 
 def test_the_vectors_reach_every_layout_key() -> None:
-    layouts = _layouts()
-    assert {layout.key for layout in layouts} == _KEYS
-    for layout in layouts:
+    decoded = _decoded()
+    assert {layout.key for _, layout in decoded} == _KEYS
+    for action, layout in decoded:
         assert layout.proven == (layout.key in _PROVEN), layout.key
-        _check_layout(layout, GATEWAYS)
+        check_layout(action, GATEWAYS)
 
 
 def test_every_constant_reads_its_value() -> None:

@@ -10,6 +10,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from conftest import check_layout
 
 from ampio_mqtt.logic import load_snapshot
 from ampio_mqtt.logic._actions import (
@@ -17,6 +18,10 @@ from ampio_mqtt.logic._actions import (
     ActionDecoder,
     ActionError,
     Group,
+    _core,
+    _devices,
+    _gateways,
+    _panels,
     encode_action,
 )
 from ampio_mqtt.logic._actions._action import action_head
@@ -781,28 +786,6 @@ def test_an_action_hashes_and_its_repr_names_no_catalogue_member() -> None:
 # --- the round-trip sweep -------------------------------------------------
 
 
-def _check_layout(layout: Layout, registry: Registry) -> None:
-    """The static rules every layout keeps."""
-    widths = [segment.width for segment in layout.segments]
-    rests = [i for i, w in enumerate(widths) if w is None]
-    assert len(rests) <= 1, layout.key
-    if rests:
-        assert all(isinstance(w, int) for w in widths[rests[0] + 1 :]), layout.key
-    named = [s.name for s in layout.segments if s.name is not None]
-    assert len(named) == len(set(named)), layout.key
-    for index, width in enumerate(widths):
-        if isinstance(width, str):
-            assert width in {s.name for s in layout.segments[:index]}, layout.key
-    for source in (layout.function, layout.sub_function):
-        if isinstance(source, str):
-            assert source in named, layout.key
-    for index, segment in enumerate(layout.segments):
-        if isinstance(segment, Mask) and segment.io_field is not None:
-            earlier = {s.name for s in layout.segments[:index]}
-            assert segment.io_field in earlier, layout.key
-    assert layout.type in {*registry.selectors, *registry.semantic}, layout.key
-
-
 _LENGTHS = [*range(41), 63, 64, 127, 128, 254, 255, 256, 260]
 
 
@@ -832,7 +815,7 @@ def _sweep(
             action = decode_data(kind, 32, func, data, context, registry)
             assert encode_action(action, registry) == bytes([32 | func]) + data
             if action.layout is not None:
-                _check_layout(action.layout, registry)
+                check_layout(action, registry)
                 values = zip(action.layout.segments, action.values, strict=True)
                 for segment, value in values:
                     if isinstance(segment, Constant):
@@ -933,7 +916,7 @@ def test_the_registry_holds_exactly_the_registered_dispatch_types() -> None:
 _NO_PARSER: frozenset[str] = frozenset()
 
 # The layout keys a record on the reference install decodes to.
-_R19 = {
+_PROVEN_KEYS = {
     "bin/0",
     "bin/1",
     "u8/0",
@@ -947,6 +930,10 @@ _R19 = {
     "BackLightRGWB/0",
     "lightPercentNoLcd/0",
 }
+
+# The layout keys that a record on the reference install decodes to without a
+# function label.
+_UNLABELED: frozenset[str] = frozenset()
 
 # One invented vector per proven key: dispatch type, destination, special
 # function, func nibble and data.
@@ -972,8 +959,12 @@ _PROVEN_VECTORS = {
 }
 
 
-def test_the_registry_holds_the_thirty_two_dispatch_types() -> None:
-    assert len(REGISTRY.selectors) == 32
+def test_the_families_add_up_to_the_registry() -> None:
+    proven = _core._PROVEN | _devices._PROVEN | _panels._PROVEN | _gateways._PROVEN
+    assert proven == _PROVEN_KEYS
+    # No family's dispatch type shadows another's.
+    families = (_core.CORE, _devices.DEVICES, _panels.PANELS, _gateways.GATEWAYS)
+    assert sum(len(f.selectors) for f in families) == len(REGISTRY.selectors)
 
 
 def test_every_proven_layout_key_decodes_from_an_invented_vector() -> None:
@@ -990,7 +981,7 @@ def test_every_proven_layout_key_decodes_from_an_invented_vector() -> None:
         {},
         {},
     )
-    assert set(_PROVEN_VECTORS) == _R19
+    assert set(_PROVEN_VECTORS) == _PROVEN_KEYS
     for key, (kind, dst, sf, func, data) in _PROVEN_VECTORS.items():
         context = Context(_MAC, sf, None, names)
         action = decode_data(kind, dst, func, bytes.fromhex(data), context, REGISTRY)
@@ -1027,6 +1018,8 @@ def test_a_real_capture_decodes_whole() -> None:
     maps = build_module_maps(devices, catalogue)
     decoder = ActionDecoder(catalogue)
     reached: set[str] = set()
+    unlabeled: set[str] = set()
+    events: set[tuple[int | None, bool, bool]] = set()
     undecoded = unchanged = 0
     for entry, holder in zip(devices, maps.modules, strict=True):
         if entry["protocol"] >= 25:
@@ -1039,8 +1032,16 @@ def test_a_real_capture_decodes_whole() -> None:
                 undecoded += 1
                 continue
             reached.add(action.layout.key)
+            if action.function is None:
+                unlabeled.add(action.layout.key)
+            if action.type == "event":
+                labeled = action.function is not None
+                events.add((action.function_id, action.sub_function is None, labeled))
             head = record.action_head + record.action_data
             unchanged += encode_action(action) != head
     assert undecoded == 0
     assert unchanged == 0
-    assert reached == _R19
+    assert reached == _PROVEN_KEYS
+    # An event action is function 0, which has a label and no sub-function.
+    assert events == {(0, True, True)}
+    assert unlabeled == _UNLABELED

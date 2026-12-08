@@ -1,4 +1,5 @@
-"""Shared test kit: the fake broker, client helpers, and payload builders.
+"""Shared test kit: the fake broker, client helpers, payload builders, and
+the static check of an action layout.
 
 The suite talks to the library through two sanctioned doors only:
 
@@ -22,6 +23,8 @@ from paho.mqtt.packettypes import PacketTypes
 from paho.mqtt.reasoncodes import ReasonCode
 
 from ampio_mqtt import AmpioAdminClient, AmpioClient
+from ampio_mqtt.logic._actions import Action
+from ampio_mqtt.logic._actions._layout import Mask, Registry
 
 USER = "u"
 ADMIN_USER = "admin"
@@ -353,3 +356,33 @@ def info(**fields: object) -> str:
     pseudo-id; a standard-account test passes its own.
     """
     return json.dumps({"Results": {"mac": 1, "userId": -1, **fields}})
+
+
+def check_layout(action: Action, registry: Registry) -> None:
+    """The static rules that a decoded action's layout keeps. The param and
+    array names that its views show are unique, as are its field names."""
+    layout, context = action.layout, action.context
+    assert layout is not None and context is not None
+    widths = [segment.width for segment in layout.segments]
+    rests = [i for i, w in enumerate(widths) if w is None]
+    assert len(rests) <= 1, layout.key
+    if rests:
+        assert all(isinstance(w, int) for w in widths[rests[0] + 1 :]), layout.key
+    named = [s.name for s in layout.segments if s.name is not None]
+    assert len(named) == len(set(named)), layout.key
+    for index, width in enumerate(widths):
+        if isinstance(width, str):
+            assert width in {s.name for s in layout.segments[:index]}, layout.key
+    for source in (layout.function, layout.sub_function):
+        if isinstance(source, str):
+            assert source in named, layout.key
+    for index, segment in enumerate(layout.segments):
+        if isinstance(segment, Mask) and segment.io_field is not None:
+            earlier = {s.name for s in layout.segments[:index]}
+            assert segment.io_field in earlier, layout.key
+    assert layout.type in {*registry.selectors, *registry.semantic}, layout.key
+    fields = action.fields
+    pairs = zip(layout.segments, action.values, strict=True)
+    views = [segment.view(value, context, fields) for segment, value in pairs]
+    shown = [name for view in views for name in (*view.params, *view.arrays)]
+    assert len(shown) == len(set(shown)), layout.key

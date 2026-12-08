@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
+from conftest import check_layout
 
 from ampio_mqtt.logic._actions import Action, ActionDecoder
 from ampio_mqtt.logic._actions._decode import REGISTRY, decode_data
@@ -16,8 +17,6 @@ from ampio_mqtt.logic._actions._layout import (
     Constant,
     Context,
     Layout,
-    Mask,
-    Registry,
     Scalar,
     write_layout,
 )
@@ -38,7 +37,7 @@ class _Vector:
     dst: int  # the special function id
     func: int  # the whole func byte
     data: str  # hex
-    key: str | None = None  # None when undecoded
+    layout: str | None = None  # the layout key; None when undecoded
     function_id: int | None = None
     sub_function_id: int | None = None
     targets: tuple[str, ...] = ()
@@ -55,7 +54,7 @@ _VECTORS: dict[str, _Vector] = {
         dst=129,
         func=0x00,
         data="00 03 02 55 56",
-        key="BinP25/0",
+        layout="BinP25/0",
         function_id=0,
         sub_function_id=2,
         targets=("leaf_0_1234_129_0_3",),
@@ -65,7 +64,7 @@ _VECTORS: dict[str, _Vector] = {
         dst=137,
         func=0x21,
         data="00 00 01 10 27",
-        key="BinP25/1",
+        layout="BinP25/1",
         function_id=1,
         sub_function_id=1,
         targets=("leaf_0_1234_137_2_0",),
@@ -75,7 +74,7 @@ _VECTORS: dict[str, _Vector] = {
         dst=139,
         func=0x00,
         data="00 01 01 55 56 0A 00",
-        key="BinP25/0",
+        layout="BinP25/0",
         function_id=0,
         sub_function_id=1,
         targets=("leaf_0_1234_139_0_1",),
@@ -107,7 +106,7 @@ _VECTORS: dict[str, _Vector] = {
         dst=142,
         func=0x22,
         data="00 01 00 55 56",
-        key="BinP25/2",
+        layout="BinP25/2",
         function_id=2,
         sub_function_id=0,
         targets=("leaf_0_1234_142_2_1",),
@@ -117,7 +116,7 @@ _VECTORS: dict[str, _Vector] = {
         dst=139,
         func=0x03,
         data="00 07 01 55 56",
-        key="BinP25/3",
+        layout="BinP25/3",
         function_id=3,
         sub_function_id=1,
         targets=("leaf_0_1234_139_0_7",),
@@ -128,7 +127,7 @@ _VECTORS: dict[str, _Vector] = {
         dst=200,
         func=0x00,
         data="00 00 05 01",
-        key="WorkingMode/0",
+        layout="WorkingMode/0",
         function_id=0,
         sub_function_id=0,
         targets=("leaf_0_1234_200_0_0",),
@@ -139,7 +138,7 @@ _VECTORS: dict[str, _Vector] = {
         dst=200,
         func=0x00,
         data="02 00 FF 0A 01",
-        key="WorkingMode/0",
+        layout="WorkingMode/0",
         function_id=0,
         sub_function_id=0,
         targets=("leaf_0_1234_200_0_2",),
@@ -173,7 +172,7 @@ _VECTORS: dict[str, _Vector] = {
         dst=147,
         func=0x00,
         data="00 01 00 06 32",
-        key="BuzzerP25/0",
+        layout="BuzzerP25/0",
         function_id=0,
         sub_function_id=0,
         targets=("leaf_0_1234_147_0_1",),
@@ -184,7 +183,7 @@ _VECTORS: dict[str, _Vector] = {
         dst=147,
         func=0x01,
         data="00 00 00 06 32 00 0C 64 00 05",
-        key="BuzzerP25/1",
+        layout="BuzzerP25/1",
         function_id=1,
         sub_function_id=0,
         targets=("leaf_0_1234_147_0_0",),
@@ -201,7 +200,7 @@ _VECTORS: dict[str, _Vector] = {
         dst=147,
         func=0x00,
         data="00 01 00 06 1D",
-        key="BuzzerP25/0",
+        layout="BuzzerP25/0",
         function_id=0,
         sub_function_id=0,
         targets=("leaf_0_1234_147_0_1",),
@@ -212,7 +211,7 @@ _VECTORS: dict[str, _Vector] = {
         dst=147,
         func=0x00,
         data="00 01 00 06 32 FF",
-        key="BuzzerP25/0",
+        layout="BuzzerP25/0",
         function_id=0,
         sub_function_id=0,
         targets=("leaf_0_1234_147_0_1",),
@@ -245,7 +244,7 @@ _VECTORS: dict[str, _Vector] = {
         dst=147,
         func=0x01,
         data="00 02 00 06 2B 01 0C 0D 02 05",
-        key="BuzzerP25/1",
+        layout="BuzzerP25/1",
         function_id=1,
         sub_function_id=0,
         targets=("leaf_0_1234_147_0_2",),
@@ -263,7 +262,7 @@ _VECTORS: dict[str, _Vector] = {
         dst=150,
         func=0x00,
         data="00 00 00 64 32",
-        key="BacklightBAmpioLCD/0",
+        layout="BacklightBAmpioLCD/0",
         function_id=0,
         sub_function_id=0,
         targets=("leaf_0_1234_150_0_0",),
@@ -274,7 +273,7 @@ _VECTORS: dict[str, _Vector] = {
         dst=150,
         func=0x00,
         data="00 03 00 65 65",
-        key="BacklightBAmpioLCD/0",
+        layout="BacklightBAmpioLCD/0",
         function_id=0,
         sub_function_id=0,
         targets=("leaf_0_1234_150_0_3",),
@@ -285,7 +284,7 @@ _VECTORS: dict[str, _Vector] = {
         dst=150,
         func=0x00,
         data="00 00 00 64 32 FF",
-        key="BacklightBAmpioLCD/0",
+        layout="BacklightBAmpioLCD/0",
         function_id=0,
         sub_function_id=0,
         targets=("leaf_0_1234_150_0_0",),
@@ -319,7 +318,7 @@ _VECTORS: dict[str, _Vector] = {
         dst=142,
         func=0x40,
         data="00 00 00 03",
-        key="U8EnumP25/0",
+        layout="U8EnumP25/0",
         function_id=0,
         sub_function_id=0,
         targets=("leaf_0_1234_142_4_0",),
@@ -330,7 +329,7 @@ _VECTORS: dict[str, _Vector] = {
         dst=142,
         func=0x41,
         data="00 00 01 00",
-        key="U8EnumP25/1",
+        layout="U8EnumP25/1",
         function_id=1,
         sub_function_id=1,
         targets=("leaf_0_1234_142_4_0",),
@@ -341,7 +340,7 @@ _VECTORS: dict[str, _Vector] = {
         dst=142,
         func=0x40,
         data="00 00 00 02 09",
-        key="U8EnumP25/0",
+        layout="U8EnumP25/0",
         function_id=0,
         sub_function_id=0,
         targets=("leaf_0_1234_142_4_0",),
@@ -393,30 +392,8 @@ def _decode(vector: _Vector) -> Action:
     return decode_data(vector.kind, vector.dst, vector.func, data, context, P25)
 
 
-def _layouts() -> list[Layout]:
-    return [a.layout for a in map(_decode, _VECTORS.values()) if a.layout]
-
-
-def _check_layout(layout: Layout, registry: Registry) -> None:
-    """The static rules every layout keeps."""
-    widths = [segment.width for segment in layout.segments]
-    rests = [i for i, w in enumerate(widths) if w is None]
-    assert len(rests) <= 1, layout.key
-    if rests:
-        assert all(isinstance(w, int) for w in widths[rests[0] + 1 :]), layout.key
-    named = [s.name for s in layout.segments if s.name is not None]
-    assert len(named) == len(set(named)), layout.key
-    for index, width in enumerate(widths):
-        if isinstance(width, str):
-            assert width in {s.name for s in layout.segments[:index]}, layout.key
-    for source in (layout.function, layout.sub_function):
-        if isinstance(source, str):
-            assert source in named, layout.key
-    for index, segment in enumerate(layout.segments):
-        if isinstance(segment, Mask) and segment.io_field is not None:
-            earlier = {s.name for s in layout.segments[:index]}
-            assert segment.io_field in earlier, layout.key
-    assert layout.type in {*registry.selectors, *registry.semantic}, layout.key
+def _decoded() -> list[tuple[Action, Layout]]:
+    return [(a, a.layout) for a in map(_decode, _VECTORS.values()) if a.layout]
 
 
 @pytest.mark.parametrize("name", list(_VECTORS))
@@ -425,7 +402,7 @@ def test_a_vector_decodes_and_round_trips(name: str) -> None:
     action = _decode(vector)
     data = bytes.fromhex(vector.data)
     assert action.type == vector.kind
-    assert (None if action.layout is None else action.layout.key) == vector.key
+    assert (None if action.layout is None else action.layout.key) == vector.layout
     assert action.function_id == vector.function_id
     assert action.sub_function_id == vector.sub_function_id
     assert action.targets == vector.targets
@@ -444,11 +421,11 @@ def test_a_vector_decodes_and_round_trips(name: str) -> None:
 
 
 def test_the_vectors_reach_every_layout_key() -> None:
-    layouts = _layouts()
-    assert {layout.key for layout in layouts} == _KEYS
-    for layout in layouts:
+    decoded = _decoded()
+    assert {layout.key for _, layout in decoded} == _KEYS
+    for action, layout in decoded:
         assert layout.proven is False, layout.key
-        _check_layout(layout, P25)
+        check_layout(action, P25)
 
 
 def test_every_scalar_reads_unsigned() -> None:
@@ -599,7 +576,7 @@ def test_the_sweep_round_trips(kind: str) -> None:
                 assert action.extra == data
                 continue
             layout = action.layout
-            _check_layout(layout, P25)
+            check_layout(action, P25)
             assert layout.proven is False, layout.key
             for segment, value in zip(layout.segments, action.values, strict=True):
                 if isinstance(segment, Constant):
