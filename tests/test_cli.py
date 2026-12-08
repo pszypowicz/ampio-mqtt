@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
 import dataclasses
 import functools
 import hashlib
@@ -51,14 +52,23 @@ from ampio_mqtt.logic import (
     SnapshotObject,
     cached_bundle,
     cached_catalogue,
+    check,
+    decode,
     default_cache_dir,
     dump_catalogue,
+    dump_findings,
+    dump_graph,
+    dump_snapshot,
     extract_catalogue,
     load_catalogue,
+    load_graph,
     load_snapshot,
     store_bundle,
     store_catalogue,
 )
+from ampio_mqtt.logic._actions._decode import REGISTRY
+from ampio_mqtt.logic._legacy import module_members
+from ampio_mqtt.logic._triggers import trigger_members
 
 _ENV = {
     "AMPIO_HOST": "env-host",
@@ -629,7 +639,16 @@ def test_logic_needs_a_subcommand() -> None:
     assert exc.value.code == 2
 
 
-@pytest.mark.parametrize("path", [(), ("catalogue",), ("snapshot",)])
+@pytest.mark.parametrize(
+    "path",
+    [
+        (),
+        ("catalogue",),
+        ("snapshot",),
+        ("decode", "--snapshot", "s.json"),
+        ("check", "--graph", "g.json"),
+    ],
+)
 def test_every_logic_parser_shows_examples(path: tuple[str, ...]) -> None:
     parser = _logic_args(*path).command_parser if path else _logic_parser()
     assert "examples:" in parser.format_help()
@@ -1492,3 +1511,519 @@ def test_a_cache_entry_that_cannot_be_read_exits_4(
         f"logic decode: cannot use the cache entry for this bundle in {tmp_path}: "
     )
     assert err.count("\n") == 1
+
+
+# --- logic decode ----------------------------------------------------------
+
+
+def _decodable(catalogue: Catalogue) -> Catalogue:
+    """``catalogue`` with every member the decoders check, at invented values."""
+    enums = {name: dict(members) for name, members in catalogue.enums.items()}
+    members = (*module_members(), *trigger_members(), *REGISTRY.catalogue_members())
+    for number, (enum, member) in enumerate(members, start=5000):
+        enums[enum].setdefault(member, number)
+    return dataclasses.replace(catalogue, enums=enums)
+
+
+_LACKING = extract_catalogue(_MINI)  # lacks members the decoders check
+_DECODABLE = _decodable(_LACKING)
+_DESCRIPTION = {"created": 1765000000000, "description": "Hall"}
+_LOGIC = dataclasses.replace(
+    _CAPTURED,
+    bundle=_REF,
+    # Two modules with one user mac give an error finding.
+    device_list={
+        "devices": [
+            {"macProd": 1, "macUser": 7, "conditions": "AA=="},
+            {"macProd": 2, "macUser": 7, "conditions": "AA=="},
+        ]
+    },
+    # A description row that matches no condition, with a key and a time to mask.
+    data={
+        "List": [
+            {
+                "id": 2,
+                "key": "0|0x7|AA",
+                "type": 0,
+                "value": base64.b64encode(json.dumps(_DESCRIPTION).encode()).decode(),
+            }
+        ]
+    },
+)
+
+
+def _decode_args(*argv: str) -> argparse.Namespace:
+    return _logic_args("decode", *argv)
+
+
+def _check_args(*argv: str) -> argparse.Namespace:
+    return _logic_args("check", *argv)
+
+
+def _snapshot_file(directory: Path, snapshot: LogicSnapshot = _LOGIC) -> Path:
+    path = directory / "snapshot.json"
+    path.write_text(dump_snapshot(snapshot), encoding="utf-8")
+    return path
+
+
+def _catalogue_file(directory: Path, catalogue: Catalogue = _DECODABLE) -> Path:
+    path = directory / "catalogue.json"
+    path.write_text(dump_catalogue(catalogue), encoding="utf-8")
+    return path
+
+
+def _graph_text(snapshot: LogicSnapshot = _LOGIC, *, reveal: bool = False) -> str:
+    return dump_graph(decode(snapshot, _DECODABLE, library=__version__, reveal=reveal))
+
+
+@pytest.fixture
+def old_out(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """An existing ``--out`` file, alone in its directory."""
+    out = tmp_path_factory.mktemp("work") / "out.json"
+    out.write_text("old\n", encoding="utf-8")
+    return out
+
+
+def _unchanged(out: Path) -> bool:
+    """Whether ``out`` still holds its old text and no temporary file is left."""
+    return _names(out.parent) == [out.name] and out.read_text(encoding="utf-8") == (
+        "old\n"
+    )
+
+
+def test_logic_decode_defaults() -> None:
+    a = _decode_args("--snapshot", "s.json")
+    assert (a.snapshot, a.catalogue, a.reveal, a.out, a.cache_dir) == (
+        "s.json",
+        None,
+        False,
+        None,
+        None,
+    )
+
+
+def test_logic_check_defaults() -> None:
+    a = _check_args("--graph", "g.json")
+    assert (a.graph, a.out) == ("g.json", None)
+
+
+@pytest.mark.parametrize(
+    ("command", "flag"), [("decode", "--snapshot"), ("check", "--graph")]
+)
+def test_logic_decode_and_check_need_their_input_file(
+    capsys: pytest.CaptureFixture[str], command: str, flag: str
+) -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(["logic", command])
+    assert exc.value.code == 2
+    assert flag in capsys.readouterr().err
+
+
+def test_logic_decode_writes_the_graph_with_the_cached_catalogue(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store_catalogue(tmp_path, _DECODABLE)
+    monkeypatch.setattr(_logic, "extract_catalogue", _forbidden)
+    snapshot = _snapshot_file(tmp_path)
+    args = _decode_args("--snapshot", str(snapshot), "--cache-dir", str(tmp_path))
+    assert _logic.run_decode(args, {}) == 0
+    captured = capsys.readouterr()
+    assert (captured.out, captured.err) == (_graph_text(), "")
+    assert load_graph(captured.out).document["library"] == __version__
+
+
+def test_logic_decode_reads_the_default_cache(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    environ = {"XDG_CACHE_HOME": str(tmp_path)}
+    store_catalogue(default_cache_dir(environ), _DECODABLE)
+    args = _decode_args("--snapshot", str(_snapshot_file(tmp_path)))
+    assert _logic.run_decode(args, environ) == 0
+    assert capsys.readouterr().out == _graph_text()
+
+
+@pytest.mark.parametrize("reveal", [False, True], ids=["masked", "revealed"])
+def test_logic_decode_masks_by_default_and_reveal_writes_verbatim(
+    tmp_path: Path, reveal: bool
+) -> None:
+    store_catalogue(tmp_path, _DECODABLE)
+    out = tmp_path / "graph.json"
+    argv = ["--snapshot", str(_snapshot_file(tmp_path)), "--cache-dir", str(tmp_path)]
+    if reveal:
+        argv.append("--reveal")
+    assert _logic.run_decode(_decode_args(*argv, "--out", str(out)), {}) == 0
+    text = out.read_text(encoding="utf-8")
+    assert text == _graph_text(reveal=reveal)
+    document = load_graph(text).document
+    (orphan,) = document["orphan_descriptions"]
+    found = (
+        document["revealed"],
+        document["snapshot"]["captured_at"],
+        orphan["key"],
+        orphan["created"],
+    )
+    if reveal:
+        assert found == (
+            True,
+            "2026-11-19T10:00:00Z",
+            "0|0x7|AA",
+            "2025-12-06T05:46:40.000Z",
+        )
+    else:
+        assert found == (False, "*** (20 chars)", "***", "*** (24 chars)")
+
+
+def test_logic_decode_replaces_the_out_file_whole_with_an_owner_only_one(
+    tmp_path: Path,
+) -> None:
+    store_catalogue(tmp_path, _DECODABLE)
+    work = tmp_path / "work"
+    work.mkdir()
+    out = work / "graph.json"
+    out.write_text("old\n" * 100_000, encoding="utf-8")
+    out.chmod(0o644)
+    args = _decode_args(
+        "--snapshot",
+        str(_snapshot_file(tmp_path)),
+        "--cache-dir",
+        str(tmp_path),
+        "--out",
+        str(out),
+    )
+    assert _logic.run_decode(args, {}) == 0
+    assert out.read_text(encoding="utf-8") == _graph_text()
+    assert stat.S_IMODE(out.stat().st_mode) == 0o600
+    assert _names(work) == ["graph.json"]
+
+
+def test_logic_decode_writes_utf8_bytes_to_stdout_under_an_ascii_locale(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store_catalogue(tmp_path, _DECODABLE)
+    raw = io.BytesIO()
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(raw, encoding="ascii"))
+    snapshot = _snapshot_file(tmp_path)
+    args = _decode_args("--snapshot", str(snapshot), "--cache-dir", str(tmp_path))
+    assert _logic.run_decode(args, {}) == 0
+    assert "\u0141azienka".encode() in raw.getvalue()
+    assert raw.getvalue() == _graph_text().encode("utf-8")
+
+
+@pytest.mark.parametrize("bundle", [_REF, None], ids=["matching", "no-bundle"])
+def test_logic_decode_takes_a_supplied_catalogue(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    bundle: BundleRef | None,
+) -> None:
+    monkeypatch.setattr(_logic, "extract_catalogue", _forbidden)
+    snapshot = dataclasses.replace(_LOGIC, bundle=bundle)
+    cache = tmp_path / "cache"
+    args = _decode_args(
+        "--snapshot",
+        str(_snapshot_file(tmp_path, snapshot)),
+        "--catalogue",
+        str(_catalogue_file(tmp_path)),
+        "--cache-dir",
+        str(cache),
+    )
+    assert _logic.run_decode(args, {}) == 0
+    assert capsys.readouterr().out == _graph_text(snapshot)
+    assert not cache.exists()
+
+
+def test_logic_decode_exits_3_for_a_cached_bundle_that_changed_shape(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], old_out: Path
+) -> None:
+    cache = tmp_path / "cache"
+    store_bundle(cache, _CHANGED)
+    changed = BundleRef(asset="index-Changed.js", sha256=_CHANGED_SHA256)
+    snapshot = _snapshot_file(tmp_path, dataclasses.replace(_LOGIC, bundle=changed))
+    args = _decode_args(
+        "--snapshot", str(snapshot), "--cache-dir", str(cache), "--out", str(old_out)
+    )
+    assert _logic.run_decode(args, {}) == EXIT_CATALOGUE
+    err = capsys.readouterr().err
+    assert err.startswith("logic decode: ")
+    assert err.count("\n") == 1
+    assert _unchanged(old_out)
+
+
+@pytest.mark.parametrize("source", ["cached-bundle", "cached-catalogue", "supplied"])
+def test_logic_decode_exits_3_for_a_catalogue_that_lacks_a_member(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], old_out: Path, source: str
+) -> None:
+    cache = tmp_path / "cache"
+    argv = ["--snapshot", str(_snapshot_file(tmp_path)), "--cache-dir", str(cache)]
+    if source == "cached-bundle":
+        store_bundle(cache, _MINI)
+    elif source == "cached-catalogue":
+        store_catalogue(cache, _LACKING)
+    else:
+        argv += ["--catalogue", str(_catalogue_file(tmp_path, _LACKING))]
+    args = _decode_args(*argv, "--out", str(old_out))
+    assert _logic.run_decode(args, {}) == EXIT_CATALOGUE
+    err = capsys.readouterr().err
+    assert err.startswith("logic decode: the catalogue lacks the members ")
+    assert err.count("\n") == 1
+    assert _unchanged(old_out)
+    if source == "cached-bundle":
+        assert cached_catalogue(cache, _MINI_SHA256) == _LACKING
+
+
+@pytest.mark.parametrize(
+    ("bundle", "catalogue", "message"),
+    [
+        (
+            _REF,
+            lambda: b"not json",
+            "cannot use --catalogue {catalogue!r}: the catalogue is not JSON",
+        ),
+        (
+            _REF,
+            _other_extractor,
+            (
+                f"cannot use --catalogue {{catalogue!r}}: the catalogue was read by "
+                f"extractor {EXTRACTOR + 1}, and this library reads extractor "
+                f"{EXTRACTOR}"
+            ),
+        ),
+        (
+            _REF,
+            lambda: dump_catalogue(
+                dataclasses.replace(_DECODABLE, bundle_sha256="0" * 64)
+            ).encode("utf-8"),
+            "the catalogue was read from another bundle",
+        ),
+        (None, None, "the snapshot names no bundle, so pass --catalogue"),
+        (_REF, None, "no catalogue matches the snapshot's bundle"),
+    ],
+    ids=["malformed", "other-extractor", "another-bundle", "no-bundle", "not-cached"],
+)
+def test_logic_decode_exits_4_for_each_catalogue_refusal(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    old_out: Path,
+    bundle: BundleRef | None,
+    catalogue: Callable[[], bytes] | None,
+    message: str,
+) -> None:
+    snapshot = _snapshot_file(tmp_path, dataclasses.replace(_LOGIC, bundle=bundle))
+    argv = ["--snapshot", str(snapshot), "--cache-dir", str(tmp_path / "cache")]
+    path = tmp_path / "catalogue.json"
+    if catalogue is not None:
+        path.write_bytes(catalogue())
+        argv += ["--catalogue", str(path)]
+    args = _decode_args(*argv, "--out", str(old_out))
+    assert _logic.run_decode(args, {}) == EXIT_INPUT
+    assert capsys.readouterr().err == (
+        f"logic decode: {message.format(catalogue=str(path))}\n"
+    )
+    assert _unchanged(old_out)
+
+
+@pytest.mark.parametrize(
+    ("content", "message"),
+    [
+        (None, "cannot read --snapshot {path!r}: No such file or directory"),
+        (lambda: b"\xff{}", "--snapshot {path!r} is not UTF-8 text"),
+        (
+            lambda: b"not json",
+            "cannot use --snapshot {path!r}: the snapshot is not JSON",
+        ),
+        (
+            lambda: dump_catalogue(_DECODABLE).encode("utf-8"),
+            (
+                "cannot use --snapshot {path!r}: unknown snapshot format None, "
+                "expected 'ampio-logic-snapshot/1'"
+            ),
+        ),
+    ],
+    ids=["missing", "not-utf8", "not-json", "not-a-snapshot"],
+)
+def test_logic_decode_exits_4_for_a_snapshot_it_cannot_use(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    old_out: Path,
+    content: Callable[[], bytes] | None,
+    message: str,
+) -> None:
+    monkeypatch.setattr(_logic, "select_catalogue", _forbidden)
+    path = tmp_path / "snapshot.json"
+    if content is not None:
+        path.write_bytes(content())
+    args = _decode_args(
+        "--snapshot",
+        str(path),
+        "--cache-dir",
+        str(tmp_path / "cache"),
+        "--out",
+        str(old_out),
+    )
+    assert _logic.run_decode(args, {}) == EXIT_INPUT
+    assert capsys.readouterr().err == (
+        f"logic decode: {message.format(path=str(path))}\n"
+    )
+    assert _unchanged(old_out)
+
+
+@pytest.mark.parametrize(
+    ("command", "flag"), [("decode", "--snapshot"), ("check", "--graph")]
+)
+def test_logic_decode_and_check_refuse_an_unopenable_out_before_reading_input(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    command: str,
+    flag: str,
+) -> None:
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
+    missing = tmp_path / "missing.json"
+    out = tmp_path / "missing-dir" / "out.json"
+    with pytest.raises(SystemExit) as exc:
+        main(["logic", command, flag, str(missing), "--out", str(out)])
+    assert exc.value.code == 2
+    last = capsys.readouterr().err.splitlines()[-1]
+    assert last.startswith(f"ampio-mqtt logic {command}: error: cannot open --out ")
+    assert _names(tmp_path) == []
+
+
+def test_logic_decode_main_passes_the_process_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[Mapping[str, str]] = []
+
+    def run(_args: argparse.Namespace, environ: Mapping[str, str]) -> int:
+        seen.append(environ)
+        return 0
+
+    monkeypatch.setattr(_logic, "run_decode", run)
+    assert main(["logic", "decode", "--snapshot", "s.json"]) == 0
+    (environ,) = seen
+    assert environ is os.environ
+
+
+# --- logic check -----------------------------------------------------------
+
+
+def _graph_file(directory: Path, text: str | bytes | None = None) -> Path:
+    path = directory / "graph.json"
+    found = _graph_text() if text is None else text
+    path.write_bytes(found.encode("utf-8") if isinstance(found, str) else found)
+    return path
+
+
+def _findings_text(graph_text: str, *, revealed: bool) -> str:
+    findings = check(load_graph(graph_text))
+    return dump_findings(findings, library=__version__, revealed=revealed)
+
+
+@pytest.mark.parametrize("reveal", [False, True], ids=["masked", "revealed"])
+def test_logic_check_writes_the_findings_and_exits_0(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], reveal: bool
+) -> None:
+    text = _graph_text(reveal=reveal)
+    args = _check_args("--graph", str(_graph_file(tmp_path, text)))
+    assert _logic.run_check(args) == 0
+    captured = capsys.readouterr()
+    assert (captured.out, captured.err) == (
+        _findings_text(text, revealed=reveal),
+        "",
+    )
+    document = json.loads(captured.out)
+    assert (document["library"], document["graph"]) == (
+        __version__,
+        {"revealed": reveal},
+    )
+    assert "error" in {finding["severity"] for finding in document["findings"]}
+
+
+def test_logic_check_replaces_the_out_file_whole_with_an_owner_only_one(
+    tmp_path: Path,
+) -> None:
+    work = tmp_path / "work"
+    work.mkdir()
+    out = work / "findings.json"
+    out.write_text("old\n" * 100_000, encoding="utf-8")
+    out.chmod(0o644)
+    args = _check_args("--graph", str(_graph_file(tmp_path)), "--out", str(out))
+    assert _logic.run_check(args) == 0
+    assert out.read_text(encoding="utf-8") == _findings_text(
+        _graph_text(), revealed=False
+    )
+    assert stat.S_IMODE(out.stat().st_mode) == 0o600
+    assert _names(work) == ["findings.json"]
+
+
+def test_logic_check_runs_from_the_command_line(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["logic", "check", "--graph", str(_graph_file(tmp_path))]) == 0
+    assert capsys.readouterr().out == _findings_text(_graph_text(), revealed=False)
+
+
+def _graph_without(name: str) -> bytes:
+    document = json.loads(_graph_text())
+    del document[name]
+    return json.dumps(document).encode("utf-8")
+
+
+def _graph_with(name: str, value: object) -> bytes:
+    document = json.loads(_graph_text())
+    document[name] = value
+    return json.dumps(document).encode("utf-8")
+
+
+@pytest.mark.parametrize(
+    ("content", "message"),
+    [
+        (None, "cannot read --graph {path!r}: No such file or directory"),
+        (lambda: b"\xff{}", "--graph {path!r} is not UTF-8 text"),
+        (lambda: b"not json", "cannot use --graph {path!r}: the graph is not JSON"),
+        (
+            lambda: dump_snapshot(_LOGIC).encode("utf-8"),
+            (
+                "cannot use --graph {path!r}: unknown graph schema None, "
+                "expected 'ampio-logic-graph/1'"
+            ),
+        ),
+        (
+            lambda: _graph_with("modules", "x"),
+            "cannot use --graph {path!r}: the graph's modules is not a list",
+        ),
+        (
+            lambda: _graph_without("revealed"),
+            "cannot use --graph {path!r}: the graph's revealed is not a bool",
+        ),
+        (
+            lambda: _graph_with("revealed", 1),
+            "cannot use --graph {path!r}: the graph's revealed is not a bool",
+        ),
+    ],
+    ids=[
+        "missing",
+        "not-utf8",
+        "not-json",
+        "not-a-graph",
+        "unusable-field",
+        "no-revealed",
+        "revealed-not-a-bool",
+    ],
+)
+def test_logic_check_exits_4_for_a_graph_it_cannot_use(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    old_out: Path,
+    content: Callable[[], bytes] | None,
+    message: str,
+) -> None:
+    path = tmp_path / "graph.json"
+    if content is not None:
+        path.write_bytes(content())
+    args = _check_args("--graph", str(path), "--out", str(old_out))
+    assert _logic.run_check(args) == EXIT_INPUT
+    assert capsys.readouterr().err == (
+        f"logic check: {message.format(path=str(path))}\n"
+    )
+    assert _unchanged(old_out)

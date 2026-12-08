@@ -23,7 +23,8 @@ A consumer that only runs the command line can pin a floor, for example
 A command that connects to the broker reads these settings. Its own table lists
 the flags it takes. `logic snapshot` connects as the administrator account, so
 it takes no account setting. `logic catalogue` does not connect to the broker.
-It reads only the host. A flag wins over its environment variable.
+It reads only the host. `logic decode` and `logic check` read only files, so
+they take no setting. A flag wins over its environment variable.
 
 | Setting  | Flag               | Environment                    |
 | -------- | ------------------ | ------------------------------ |
@@ -88,17 +89,19 @@ JSON, undo the escapes. `--max-payload` counts the characters of this text.
 
 The `logic` commands read the logic that an installer builds in Ampio Designer.
 `logic catalogue` writes the function catalogue of the Designer web bundle.
-`logic snapshot` captures the logic from the M-SERV.
+`logic snapshot` captures the logic from the M-SERV. `logic decode` decodes a
+snapshot into the logic graph. `logic check` checks a graph and writes its
+findings.
 
 Each command writes JSON to standard output as UTF-8. To write the JSON to a
-file, give `--out`. Before the command reads a bundle or connects to the broker,
-it creates a temporary file in the directory of that path. If the path is empty
-or names a directory, or the command cannot create the file, it stops with exit
-code `2`. If it cannot write the file or move it to the path, it also stops with
-exit code `2`. When the command completes, it moves the temporary file to the
-path. The new file has mode `0600`, so only its owner can read and write it. If
-the command fails or Ctrl-C stops it, the command removes the temporary file.
-The file at the path then does not change.
+file, give `--out`. Before the command reads an input file, downloads a bundle
+or connects to the broker, it creates a temporary file in the directory of that
+path. If the path is empty or names a directory, or the command cannot create
+the file, it stops with exit code `2`. If it cannot write the file or move it to
+the path, it also stops with exit code `2`. When the command completes, it moves
+the temporary file to the path. The new file has mode `0600`, so only its owner
+can read and write it. If the command fails or Ctrl-C stops it, the command
+removes the temporary file. The file at the path then does not change.
 
 ## `ampio-mqtt logic catalogue`
 
@@ -158,6 +161,79 @@ The snapshot holds the integration secrets verbatim, so keep the file private.
 | `--password-stdin` | off                                                                          | Read the password from standard input.                             |
 | `--out`            | none                                                                         | Write the snapshot to this file.                                   |
 | `--cache-dir`      | `$XDG_CACHE_HOME/ampio-mqtt/catalogue`, else `~/.cache/ampio-mqtt/catalogue` | Directory of the catalogue cache.                                  |
+
+## `ampio-mqtt logic decode`
+
+`logic decode` decodes a logic snapshot into the logic graph. The command does
+not connect to the broker.
+
+The command uses the catalogue of the bundle that the snapshot names. It finds
+the catalogue in the cache that `logic catalogue` and `logic snapshot` fill. The
+SHA-256 hash of the bundle identifies the cache entry. If the cache has only the
+bundle, the command extracts the catalogue and keeps it in the cache. If the
+command cannot write the cache, it prints a warning on standard error. The
+command then continues.
+
+To use a catalogue file, give `--catalogue`. The command then does not use the
+cache. If the snapshot names a bundle, the catalogue must come from that bundle.
+If the snapshot names no bundle, you must give `--catalogue`.
+
+If this release cannot extract the catalogue from the cached bundle, the command
+stops with exit code `3`. If the catalogue does not have a name that the decoder
+uses, the command also stops with exit code `3`. If the command cannot use the
+snapshot, the `--catalogue` file or the cache entry, it stops with exit code
+`4`. If no catalogue matches the snapshot, it also stops with exit code `4`.
+
+By default, the graph masks the values that can hold secrets or show when an
+installer edited the logic. A masked value shows as `***`, with the length of a
+text or a list. The graph does not mask names and descriptions. To write the
+masked values verbatim, give `--reveal`. A revealed graph holds the integration
+secrets, so keep the file private.
+
+The graph JSON has the schema `ampio-logic-graph/1`.
+
+| Flag          | Default                                                                      | Meaning                                                                     |
+| ------------- | ---------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| `--snapshot`  | required                                                                     | Read the snapshot from this file.                                           |
+| `--catalogue` | none                                                                         | Read the catalogue from this file. The command then does not use the cache. |
+| `--reveal`    | off                                                                          | Write the masked values verbatim.                                           |
+| `--out`       | none                                                                         | Write the graph to this file.                                               |
+| `--cache-dir` | `$XDG_CACHE_HOME/ampio-mqtt/catalogue`, else `~/.cache/ampio-mqtt/catalogue` | Directory of the catalogue cache.                                           |
+
+For example:
+
+```sh
+ampio-mqtt logic decode --snapshot snapshot.json --out graph.json
+ampio-mqtt logic decode --snapshot snapshot.json --catalogue catalogue.json
+```
+
+## `ampio-mqtt logic check`
+
+`logic check` checks a logic graph and writes its findings. The command does not
+connect to the broker. It reads the graph that `logic decode` writes.
+
+Some checks apply the same rules as Designer. The other checks find structural
+faults. Each finding tells if Designer applies the same rule. The finding
+messages do not quote masked values, names or descriptions. The findings also
+tell if the graph was revealed.
+
+A finding does not change the exit code. If the command completes, the exit code
+is `0`, also when the findings include errors. If the command cannot use the
+`--graph` file, it stops with exit code `4`.
+
+The findings JSON has the schema `ampio-logic-findings/1`.
+
+| Flag      | Default  | Meaning                          |
+| --------- | -------- | -------------------------------- |
+| `--graph` | required | Read the graph from this file.   |
+| `--out`   | none     | Write the findings to this file. |
+
+For example:
+
+```sh
+ampio-mqtt logic check --graph graph.json
+ampio-mqtt logic check --graph graph.json --out findings.json
+```
 
 ## Exit codes
 

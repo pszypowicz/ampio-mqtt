@@ -1,9 +1,10 @@
-"""ampio-mqtt logic: Designer's function catalogue and the logic snapshot.
+"""ampio-mqtt logic: read, decode and check the logic built in Designer.
 
 ``logic catalogue`` writes the function catalogue of a Designer web bundle,
-and ``logic snapshot`` captures the Designer logic from the live M-SERV. Both
-write JSON to stdout as UTF-8, or replace the ``--out`` file whole when they
-complete.
+and ``logic snapshot`` captures the Designer logic from the live M-SERV.
+``logic decode`` decodes a snapshot into the logic graph, and ``logic check``
+writes the findings of a graph. Each command writes JSON to stdout as UTF-8,
+or replaces the ``--out`` file whole when it completes.
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ import tempfile
 from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 
-from ampio_mqtt import AmpioAdminClient, AmpioError
+from ampio_mqtt import AmpioAdminClient, AmpioError, __version__
 from ampio_mqtt.cli._bundle import BundleFetchError, FetchedBundle, fetch_bundle
 from ampio_mqtt.cli._common import (
     CACHE_ENV,
@@ -37,25 +38,37 @@ from ampio_mqtt.logic import (
     BundleRef,
     Catalogue,
     CatalogueError,
+    GraphError,
     LogicSnapshot,
+    SnapshotError,
     cached_bundle,
     cached_catalogue,
+    check,
+    decode,
     default_cache_dir,
     dump_catalogue,
+    dump_findings,
+    dump_graph,
     dump_snapshot,
     extract_catalogue,
     load_catalogue,
+    load_graph,
+    load_snapshot,
     store_bundle,
     store_catalogue,
 )
 
 _CATALOGUE = "logic catalogue"
 _SNAPSHOT = "logic snapshot"
+_DECODE = "logic decode"
+_CHECK = "logic check"
 
 _LOGIC_EXAMPLES = """\
 examples:
   ampio-mqtt logic catalogue --host 192.0.2.10 --out catalogue.json
   ampio-mqtt logic snapshot --host 192.0.2.10 --out snapshot.json
+  ampio-mqtt logic decode --snapshot snapshot.json --out graph.json
+  ampio-mqtt logic check --graph graph.json --out findings.json
 """
 
 _CATALOGUE_EXAMPLES = """\
@@ -71,6 +84,19 @@ examples:
   printf '%s\\n' "$ADMIN_PASSWORD" | \\
       ampio-mqtt logic snapshot --password-stdin --out snapshot.json
   ampio-mqtt logic snapshot --host 192.0.2.10 --cache-dir ./cache
+"""
+
+_DECODE_EXAMPLES = """\
+examples:
+  ampio-mqtt logic decode --snapshot snapshot.json --out graph.json
+  ampio-mqtt logic decode --snapshot snapshot.json --catalogue catalogue.json
+  ampio-mqtt logic decode --snapshot snapshot.json --reveal --out graph.json
+"""
+
+_CHECK_EXAMPLES = """\
+examples:
+  ampio-mqtt logic check --graph graph.json
+  ampio-mqtt logic check --graph graph.json --out findings.json
 """
 
 
@@ -89,6 +115,8 @@ def add_parser(commands: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     )
     _add_catalogue(logic)
     _add_snapshot(logic)
+    _add_decode(logic)
+    _add_check(logic)
 
 
 def _add_catalogue(
@@ -151,6 +179,72 @@ def _add_snapshot(
     parser.set_defaults(handler=snapshot_main, command_parser=parser)
 
 
+def _add_decode(
+    commands: argparse._SubParsersAction[argparse.ArgumentParser],
+) -> None:
+    parser = commands.add_parser(
+        "decode",
+        help="Decode a logic snapshot into the logic graph",
+        description="Decode a logic snapshot into the logic graph, with the "
+        "catalogue of the bundle\nthe snapshot was captured under. The graph "
+        "masks secrets and edit times unless\n--reveal is given.",
+        epilog=_DECODE_EXAMPLES,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        allow_abbrev=False,
+    )
+    parser.add_argument(
+        "--snapshot",
+        metavar="FILE",
+        required=True,
+        help="Read the snapshot from this file",
+    )
+    parser.add_argument(
+        "--catalogue",
+        metavar="FILE",
+        help="Read the catalogue from this file instead of the cache",
+    )
+    parser.add_argument(
+        "--reveal",
+        action="store_true",
+        help="Write the masked values verbatim, integration secrets included",
+    )
+    parser.add_argument(
+        "--out",
+        metavar="FILE",
+        help="Write the graph to this file, readable by its owner only, "
+        "instead of stdout",
+    )
+    _add_cache_dir(parser)
+    parser.set_defaults(handler=decode_main, command_parser=parser)
+
+
+def _add_check(
+    commands: argparse._SubParsersAction[argparse.ArgumentParser],
+) -> None:
+    parser = commands.add_parser(
+        "check",
+        help="Check a logic graph and write its findings",
+        description="Check a logic graph against Designer's rules and for "
+        "structural faults, and\nwrite the findings. A finding does not change "
+        "the exit code.",
+        epilog=_CHECK_EXAMPLES,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        allow_abbrev=False,
+    )
+    parser.add_argument(
+        "--graph",
+        metavar="FILE",
+        required=True,
+        help="Read the graph from this file",
+    )
+    parser.add_argument(
+        "--out",
+        metavar="FILE",
+        help="Write the findings to this file instead of stdout",
+    )
+    parser.set_defaults(handler=check_main, command_parser=parser)
+
+
 def _add_cache_dir(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--cache-dir",
@@ -169,6 +263,16 @@ def snapshot_main(args: argparse.Namespace) -> int:
     """Resolve the connection and run ``logic snapshot``."""
     conn = connection(args, sys.stdin, os.environ, username=False)
     return run_snapshot(args, conn, os.environ)
+
+
+def decode_main(args: argparse.Namespace) -> int:
+    """Run ``logic decode`` with the process environment."""
+    return run_decode(args, os.environ)
+
+
+def check_main(args: argparse.Namespace) -> int:
+    """Run ``logic check``."""
+    return run_check(args)
 
 
 def _warn(command: str, message: str) -> None:
@@ -361,18 +465,26 @@ def select_catalogue(
     return extracted
 
 
+def _read_text(command: str, flag: str, path: str) -> str | int:
+    """The UTF-8 text of the ``flag`` file at ``path``, or the exit code of a
+    failure."""
+    try:
+        return Path(path).read_bytes().decode("utf-8")
+    except OSError as err:
+        return _failed(
+            command, f"cannot read {flag} {path!r}: {err.strerror}", EXIT_INPUT
+        )
+    except UnicodeDecodeError:
+        return _failed(command, f"{flag} {path!r} is not UTF-8 text", EXIT_INPUT)
+
+
 def _supplied_catalogue(
     command: str, bundle: BundleRef | None, path: str
 ) -> Catalogue | int:
     """The ``--catalogue`` file at ``path``, or the exit code of a failure."""
-    try:
-        text = Path(path).read_bytes().decode("utf-8")
-    except OSError as err:
-        return _failed(
-            command, f"cannot read --catalogue {path!r}: {err.strerror}", EXIT_INPUT
-        )
-    except UnicodeDecodeError:
-        return _failed(command, f"--catalogue {path!r} is not UTF-8 text", EXIT_INPUT)
+    text = _read_text(command, "--catalogue", path)
+    if isinstance(text, int):
+        return text
     try:
         catalogue = load_catalogue(text)
     except CatalogueError as err:
@@ -382,6 +494,53 @@ def _supplied_catalogue(
             command, "the catalogue was read from another bundle", EXIT_INPUT
         )
     return catalogue
+
+
+def run_decode(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
+    """Write the graph of one snapshot, decoded with its catalogue."""
+    cache_dir = _cache_dir(args, environ)
+    with _output(args.out) as write:
+        text = _read_text(_DECODE, "--snapshot", args.snapshot)
+        if isinstance(text, int):
+            return text
+        try:
+            snapshot = load_snapshot(text)
+        except SnapshotError as err:
+            return _failed(
+                _DECODE, f"cannot use --snapshot {args.snapshot!r}: {err}", EXIT_INPUT
+            )
+        catalogue = select_catalogue(
+            _DECODE, snapshot.bundle, args.catalogue, cache_dir
+        )
+        if isinstance(catalogue, int):
+            return catalogue
+        try:
+            graph = decode(snapshot, catalogue, library=__version__, reveal=args.reveal)
+        except CatalogueError as err:
+            return _failed(_DECODE, str(err), EXIT_CATALOGUE)
+        write(dump_graph(graph))
+    return EXIT_OK
+
+
+def run_check(args: argparse.Namespace) -> int:
+    """Write the findings of one graph. A finding does not change the exit code."""
+    with _output(args.out) as write:
+        text = _read_text(_CHECK, "--graph", args.graph)
+        if isinstance(text, int):
+            return text
+        refused = f"cannot use --graph {args.graph!r}"
+        try:
+            graph = load_graph(text)
+            findings = check(graph)
+        except GraphError as err:
+            return _failed(_CHECK, f"{refused}: {err}", EXIT_INPUT)
+        revealed = graph.document.get("revealed")
+        if not isinstance(revealed, bool):
+            return _failed(
+                _CHECK, f"{refused}: the graph's revealed is not a bool", EXIT_INPUT
+            )
+        write(dump_findings(findings, library=__version__, revealed=revealed))
+    return EXIT_OK
 
 
 def _admin_client(conn: Connection) -> AmpioAdminClient:

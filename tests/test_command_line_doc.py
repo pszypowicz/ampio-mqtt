@@ -185,6 +185,13 @@ _GOLDEN: dict[tuple[tuple[str, ...], tuple[str, ...]], Shape] = {
     ),
     (("logic", "snapshot"), ("--out",)): (_STORE, None, None, None, False),
     (("logic", "snapshot"), ("--cache-dir",)): (_STORE, None, None, None, False),
+    (("logic", "decode"), ("--snapshot",)): (_STORE, None, None, None, True),
+    (("logic", "decode"), ("--catalogue",)): (_STORE, None, None, None, False),
+    (("logic", "decode"), ("--reveal",)): ("_StoreTrueAction", None, 0, None, False),
+    (("logic", "decode"), ("--out",)): (_STORE, None, None, None, False),
+    (("logic", "decode"), ("--cache-dir",)): (_STORE, None, None, None, False),
+    (("logic", "check"), ("--graph",)): (_STORE, None, None, None, True),
+    (("logic", "check"), ("--out",)): (_STORE, None, None, None, False),
 }
 
 
