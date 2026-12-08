@@ -59,6 +59,16 @@ def _is_description_key(key: str) -> bool:
     return key.startswith("0|")
 
 
+def _holds_lone_surrogate(body: object) -> bool:
+    """Whether UTF-8 cannot write ``body``'s JSON text, because a JSON escape
+    gave a lone surrogate."""
+    try:
+        json.dumps(body, ensure_ascii=False).encode("utf-8")
+    except UnicodeEncodeError:
+        return True
+    return False
+
+
 def _read_value(value: object) -> tuple[int | None, str | None, str | None]:
     """Return ``(created, description, refusal)`` for a row's value."""
     if value is None:
@@ -75,6 +85,8 @@ def _read_value(value: object) -> tuple[int | None, str | None, str | None]:
         return None, None, "the value is not a JSON object"
     if not isinstance(body, dict):
         return None, None, "the value is not a JSON object"
+    if _holds_lone_surrogate(body):
+        return None, None, "the value holds a lone surrogate"
     created = body.get("created")
     if "created" in body:
         if not isinstance(created, int) or isinstance(created, bool):

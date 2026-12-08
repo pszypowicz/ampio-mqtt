@@ -33,7 +33,7 @@ LINKS_NOT_WHOLE = "the link table is not a whole number of entries"
 DESCRIPTIONS_NOT_BASE64 = "the descriptions field is not base64"
 
 
-def decoded(value: object) -> bytes | None:
+def base64_bytes(value: object) -> bytes | None:
     """The bytes of a base64 string, or None for any other value."""
     if not isinstance(value, str):
         return None
@@ -48,7 +48,7 @@ def link_table(row: Mapping[str, Any]) -> LinkTable | None:
     field is not base64."""
     if "linkedConditions" not in row:
         return LinkTable(b"")
-    raw = decoded(row["linkedConditions"])
+    raw = base64_bytes(row["linkedConditions"])
     return None if raw is None else LinkTable(raw)
 
 
@@ -104,7 +104,7 @@ class DeviceEntries:
             return None
         user = module.user_mac
         protocol = _integer(row, "protocol")
-        blob = decoded(row.get("conditions"))
+        blob = base64_bytes(row.get("conditions"))
         undecoded = _undecoded(protocol, row, blob)
         table = link_table(row)
         entries = None if table is None else table.entries
@@ -129,7 +129,7 @@ class DeviceEntries:
             self._report(mac, None, None, LINKS_NOT_BASE64)
         elif entries is None:
             self._report(mac, None, None, LINKS_NOT_WHOLE)
-        if "descriptions" in row and decoded(row["descriptions"]) is None:
+        if "descriptions" in row and base64_bytes(row["descriptions"]) is None:
             self._report(mac, None, None, DESCRIPTIONS_NOT_BASE64)
         key_table = table if user is None else self._key_table(user)
         blob = None if undecoded is not None else blob
@@ -154,16 +154,24 @@ class DeviceEntries:
         address = parse_leaf_key(key)
         source = self.maps.source(address.mac) if address.group == CAN_GROUP else None
         module = name = None
-        if source is not None and source.factory_mac is not None:
-            module = written_mac(source.factory_mac)
-            name = can_name(self._module_names(source.index), self._catalogue, address)
+        # Only the entry that gives a module item names it. An entry that
+        # repeats a factory mac gives no item, so its leaves name no module.
+        if (
+            source is not None
+            and (factory := source.factory_mac) is not None
+            and self.maps.by_factory_mac[factory] is source
+        ):
+            module = written_mac(factory)
+            names = self._module_names(source.index)
+            name = can_name(names, self._catalogue, address)
+        member = self._members.get(address.sf_id)
         function = self._catalogue.special_functions.get(address.sf_id)
-        sub = (
-            None if function is None else function.sub_functions.get(address.sub_sf_id)
-        )
+        sub = None
+        if member is not None and function is not None:
+            sub = function.sub_functions.get(address.sub_sf_id)
         return {
             "module": module,
-            "function": self._members.get(address.sf_id),
+            "function": member,
             "sub_function": None if sub is None else sub.name,
             "channel": address.io,
             "objects": list(objects),
@@ -175,7 +183,7 @@ class DeviceEntries:
         missing or not base64 gives none."""
         names = self._names.get(index)
         if names is None:
-            raw = decoded(self._rows[index].get("descriptions"))
+            raw = base64_bytes(self._rows[index].get("descriptions"))
             names = {} if raw is None else module_names(raw)
             self._names[index] = names
         return names
@@ -189,7 +197,7 @@ def _integer(row: Mapping[str, Any], key: str) -> int | None:
 def _name(row: Mapping[str, Any]) -> str | None:
     """The entry's name field read as UTF-8 with replacement, or None when it
     is not base64."""
-    raw = decoded(row.get("name"))
+    raw = base64_bytes(row.get("name"))
     return None if raw is None else raw.decode("utf-8", errors="replace")
 
 

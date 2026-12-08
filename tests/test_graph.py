@@ -63,8 +63,14 @@ from ampio_mqtt.logic._graph_conditions import (
     trigger_json,
     written_mac,
 )
-from ampio_mqtt.logic._legacy import Device, SupportedFunction, module_members
-from ampio_mqtt.logic._mask import MASKED, key_hash, masked_items, masked_text
+from ampio_mqtt.logic._legacy import (
+    OUT_BIN,
+    VIRTUAL_IN_OUT,
+    Device,
+    SupportedFunction,
+    module_members,
+)
+from ampio_mqtt.logic._mask import MASKED, masked_items, masked_text
 from ampio_mqtt.logic._modulemap import ModuleMap, ModuleMaps
 from ampio_mqtt.logic._triggers import (
     NOT_IN_TREE,
@@ -97,12 +103,6 @@ def test_a_masked_string_keeps_only_its_length() -> None:
 def test_a_masked_list_keeps_only_its_length() -> None:
     assert masked_items(b"\x01\x02\x03") == "*** (3 items)"
     assert masked_items([]) == "*** (0 items)"
-
-
-def test_a_key_hash_is_the_first_16_hex_of_its_sha256() -> None:
-    assert key_hash("") == "sha256:e3b0c44298fc1c14"
-    assert key_hash("0|AA==|AQ==") == key_hash("0|AA==|AQ==")
-    assert key_hash("0|AA==|AQ==") != key_hash("0|AA==|Ag==")
 
 
 def test_a_mac_is_written_as_upper_case_hex() -> None:
@@ -1181,6 +1181,7 @@ GRAPH_FUNCTIONS = {
         broadcasts={128: BroadcastLayout(0, 32, "bin")},
         action="bin",
         destination=SWITCH,
+        subs={5: SubFunction("FLAG_EXTRA", None, None, None)},
         desc_id=FLAG_DESC,
     ),
     SENDER: graph_function("EVENT_SENDER", action="event", destination=FIRE),
@@ -1209,6 +1210,9 @@ def graph_enums() -> dict[str, dict[str, int]]:
     found["special_function"].update(
         {sf.name: sf_id for sf_id, sf in GRAPH_FUNCTIONS.items()}
     )
+    # A stored supported-function id is one byte, so the completion's own
+    # functions get byte values.
+    found["special_function"].update({OUT_BIN: 1, VIRTUAL_IN_OUT: 2})
     return found
 
 
@@ -1457,7 +1461,7 @@ def small_graph() -> dict[str, Any]:
                 "ref": "0xD00D#0",
                 "module": "0xD00D",
                 "ordinal": 0,
-                "key": key_hash(key_of(HALL)),
+                "key": "***",
                 "id": 1,
                 "group": 1,
                 "description": "Hall",
@@ -1510,7 +1514,7 @@ def small_graph() -> dict[str, Any]:
                 "ref": "0xD00D#1",
                 "module": "0xD00D",
                 "ordinal": 1,
-                "key": key_hash(key_of(LAMP)),
+                "key": "***",
                 "id": None,
                 "group": None,
                 "description": None,
@@ -1618,6 +1622,11 @@ def test_load_keeps_a_key_it_does_not_know() -> None:
     }
 
 
+def test_load_reads_a_finite_float() -> None:
+    text = '{"schema": "ampio-logic-graph/1", "x": 2.5}'
+    assert load_graph(text).document["x"] == 2.5
+
+
 @pytest.mark.parametrize(
     ("text", "message"),
     [
@@ -1630,6 +1639,8 @@ def test_load_keeps_a_key_it_does_not_know() -> None:
         ('{"schema": "ampio-logic-graph/1", "x": NaN}', "holds NaN"),
         ('{"schema": "ampio-logic-graph/1", "x": [Infinity]}', "holds Infinity"),
         ('{"schema": "ampio-logic-graph/1", "x": -Infinity}', "holds -Infinity"),
+        ('{"schema": "ampio-logic-graph/1", "x": 1e400}', "holds 1e400"),
+        ('{"schema": "ampio-logic-graph/1", "x": [-1.5e999]}', "holds -1.5e999"),
     ],
 )
 def test_load_refuses_text_that_is_no_graph(text: str, message: str) -> None:
@@ -1652,10 +1663,13 @@ def test_only_an_object_with_a_fresh_integer_factory_mac_gives_a_module() -> Non
                 "junk",
                 device(ABSENT, SOURCE),
                 device(SOURCE_FACTORY, SOURCE, names=described(0, "Lamp")),
-                device(SOURCE_FACTORY, OTHER, fires(1)),
+                device(SOURCE_FACTORY, OTHER, fires(1), names=described(0, "Hidden")),
                 device("0xC0DE", 0x7777, names=described(0, "Far")),
             ],
-            objects=[SnapshotObject(1, "Far", "flaga", f"leaf_0_7777_{FLAG}_0_0")],
+            objects=[
+                SnapshotObject(1, "Far", "flaga", f"leaf_0_7777_{FLAG}_0_0"),
+                SnapshotObject(2, "Hidden", "flaga", f"leaf_0_2b3c_{FLAG}_0_0"),
+            ],
         )
     )
     assert [module["mac"] for module in found["modules"]] == ["0xC0DE"]
@@ -1667,9 +1681,11 @@ def test_only_an_object_with_a_fresh_integer_factory_mac_gives_a_module() -> Non
         gap(None, None, None, "device entry 3 repeats the factory mac 0xC0DE"),
         gap(None, None, None, "device entry 4 has no factory mac"),
     ]
-    # The leaf's user mac names an entry without a factory mac.
-    assert found["leaves"][f"leaf_0_7777_{FLAG}_0_0"]["module"] is None
-    assert found["leaves"][f"leaf_0_7777_{FLAG}_0_0"]["can_name"] is None
+    # A leaf whose user mac names an entry without a module item names no
+    # module, and takes no CAN name from that entry.
+    for leaf in (f"leaf_0_7777_{FLAG}_0_0", f"leaf_0_2b3c_{FLAG}_0_0"):
+        assert found["leaves"][leaf]["module"] is None
+        assert found["leaves"][leaf]["can_name"] is None
 
 
 def test_a_module_reports_each_field_it_cannot_read() -> None:
@@ -1739,6 +1755,12 @@ def test_a_module_reports_each_field_it_cannot_read() -> None:
     # A module without a user mac reads its own table and decodes no action.
     assert found["modules"][4]["user_mac_unique"] is True
     assert found["conditions"][1]["action"]["reason"] == "the holder has no user mac"
+
+
+def test_capabilities_are_the_completed_supported_functions() -> None:
+    # An output count makes the completion add the virtual in/out entry.
+    found = graph(logic_snapshot([device(0xA1, 0xB1, supported=(1, 4))]))
+    assert found["modules"][0]["capabilities"] == {"1": 4, "2": 0}
 
 
 def test_capabilities_ascend_by_function_and_a_later_count_wins() -> None:
@@ -1929,11 +1951,21 @@ def test_conditions_follow_module_order_then_ordinal() -> None:
     assert refs == [*holder, "0xE0#0", "0xF0#0"]
 
 
+def test_every_masked_key_reads_masked() -> None:
+    keys = {condition["key"] for condition in MASKED_RICH["conditions"]}
+    assert keys == {"***"}
+    # Without a user mac a PIN action does not decode, and its key is masked
+    # all the same.
+    masked = conditions_by_ref(MASKED_RICH)
+    assert masked["0xE0#0"]["action"]["reason"] == "the holder has no user mac"
+    revealed = conditions_by_ref(REVEALED_RICH)
+    assert revealed["0xE0#0"]["key"] == key_of(enters(4))
+
+
 def test_a_secret_condition_masks_its_key_and_still_finds_its_duplicate() -> None:
     masked = conditions_by_ref(MASKED_RICH)
     revealed = conditions_by_ref(REVEALED_RICH)
     pins = ["0xD00D#2", "0xD00D#3", "0xD00D#4", "0xF0#0"]
-    assert [masked[ref]["key"] for ref in pins] == ["***"] * 4
     assert [masked[ref]["duplicate_of"] for ref in pins] == [
         None,
         "0xD00D#2",
@@ -1950,8 +1982,15 @@ def test_a_secret_condition_masks_its_key_and_still_finds_its_duplicate() -> Non
     ]
     action = masked["0xD00D#2"]["action"]
     assert (action["function_id"], action["function"]) == ("***", "*** (4 chars)")
-    # Without a user mac the action does not decode, so it is not secret.
-    assert masked["0xE0#0"]["key"] == key_hash(key_of(enters(4)))
+
+
+def test_each_later_equal_condition_names_the_first() -> None:
+    found = graph(logic_snapshot([device(HOLDER_FACTORY, HOLDER, *[fires(5)] * 3)]))
+    assert [c["duplicate_of"] for c in found["conditions"]] == [
+        None,
+        "0xD00D#0",
+        "0xD00D#0",
+    ]
 
 
 def test_a_description_row_is_found_by_key_and_the_later_row_wins() -> None:
@@ -2139,3 +2178,43 @@ def test_a_catalogue_without_a_member_the_decoders_use_is_refused(
 ) -> None:
     with pytest.raises(CatalogueError, match="lacks the members"):
         decode(SMALL, catalogue_without(member), library="0.81.0")
+
+
+def test_a_group_a_nested_group_sits_in_is_listed_without_a_row() -> None:
+    found = graph(logic_snapshot([device(HOLDER_FACTORY, HOLDER, fires(1, id=1026))]))
+    assert found["groups"] == [
+        {"id": 2, "name": None, "parent": None},
+        {"id": 1026, "name": None, "parent": 2},
+    ]
+
+
+SUB_LEAF = f"leaf_0_1a2b_{FLAG}_5_0"
+
+
+def sub_function_snapshot() -> LogicSnapshot:
+    """A function leaf and a sub-function leaf on one io, with one CAN name
+    record of the function's description type."""
+    return logic_snapshot(
+        [device(SOURCE_FACTORY, SOURCE, names=described(0, "Lamp"))],
+        objects=[
+            SnapshotObject(1, "Lamp", "flaga", flag(0)),
+            SnapshotObject(2, "Extra", "flaga", SUB_LEAF),
+        ],
+    )
+
+
+def test_a_sub_function_without_a_description_type_has_no_can_name() -> None:
+    leaves = graph(sub_function_snapshot())["leaves"]
+    assert leaves[flag(0)]["can_name"] == "Lamp"
+    assert leaves[SUB_LEAF]["can_name"] is None
+    assert (leaves[SUB_LEAF]["function"], leaves[SUB_LEAF]["sub_function"]) == (
+        "FLAG_BITS",
+        "FLAG_EXTRA",
+    )
+
+
+def test_a_function_the_enum_lacks_names_no_sub_function() -> None:
+    catalogue = catalogue_without(("special_function", "FLAG_BITS"))
+    found = decode(sub_function_snapshot(), catalogue, library="0.81.0")
+    leaf = found.document["leaves"][SUB_LEAF]
+    assert (leaf["function"], leaf["sub_function"]) == (None, None)

@@ -10,8 +10,9 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, NoReturn
 
 from ..errors import AmpioError
@@ -35,7 +36,7 @@ from ._graph_conditions import (
 )
 from ._graph_modules import DeviceEntries, ModuleEntry
 from ._leaves import LeafKeyError, parse_leaf_key
-from ._mask import MASKED, key_hash, masked_text
+from ._mask import MASKED, masked_text
 from ._snapshot import LogicSnapshot, captured_text
 from ._triggers import (
     BroadcastTrigger,
@@ -76,15 +77,23 @@ def _no_constant(name: str) -> NoReturn:
     raise GraphError(f"the graph holds {name}, which JSON lacks")
 
 
+def _finite(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value):
+        raise GraphError(f"the graph holds {text}, which no finite float holds")
+    return value
+
+
 def load_graph(text: str) -> LogicGraph:
     """Read a graph from its JSON text.
 
-    Raises :class:`GraphError` when the text is not JSON, holds NaN or an
-    infinity, is not an object, or names a schema other than
-    ``ampio-logic-graph/1``. A key this release does not know is kept.
+    Raises :class:`GraphError` when the text is not JSON, holds NaN, an
+    infinity or a number too large for a float, is not an object, or names a
+    schema other than ``ampio-logic-graph/1``. A key this release does not
+    know is kept.
     """
     try:
-        document = json.loads(text, parse_constant=_no_constant)
+        document = json.loads(text, parse_constant=_no_constant, parse_float=_finite)
     except GraphError:
         raise
     except (ValueError, RecursionError) as err:
@@ -106,12 +115,20 @@ def decode(
 ) -> LogicGraph:
     """The logic of ``snapshot``, decoded with ``catalogue``, as a graph.
 
-    ``library`` is the decoding library's version. Unless ``reveal``, the
-    description keys, the record bytes, the created times and the action
-    payloads are masked. Raises :class:`CatalogueError` when the catalogue
+    ``library`` is the decoding library's version. Unless ``reveal``, every
+    description key reads ``***``, and the record bytes, the created times and
+    the action payloads are masked. Raises :class:`CatalogueError` when the catalogue
     lacks a member name the decoders use.
     """
     return LogicGraph(_Decoder(snapshot, catalogue, reveal).document(library))
+
+
+@dataclass(frozen=True, slots=True)
+class _EventRefs:
+    """The conditions that fire one event number, and those that hear it."""
+
+    fired_by: list[str] = field(default_factory=list)
+    heard_by: list[str] = field(default_factory=list)
 
 
 class _Decoder:
@@ -133,7 +150,7 @@ class _Decoder:
         self._leaves: set[str] = set()
         self._used_keys: set[str] = set()
         self._groups: set[int] = set()
-        self._events: dict[int, tuple[list[str], list[str]]] = {}
+        self._events: dict[int, _EventRefs] = {}
 
     def document(self, library: str) -> JsonObject:
         modules: list[JsonObject] = []
@@ -165,8 +182,12 @@ class _Decoder:
             "groups": self._group_list(),
             "conditions": self._conditions,
             "events": {
-                str(number): {"fired_by": fired, "heard_by": heard, "integration": None}
-                for number, (fired, heard) in sorted(self._events.items())
+                str(number): {
+                    "fired_by": refs.fired_by,
+                    "heard_by": refs.heard_by,
+                    "integration": None,
+                }
+                for number, refs in sorted(self._events.items())
             },
             "orphan_descriptions": self._orphans(),
             "integrations": [],
@@ -222,7 +243,7 @@ class _Decoder:
             "ref": ref,
             "module": entry.mac,
             "ordinal": ordinal,
-            "key": self._key(key, action.secret),
+            "key": key if self._reveal else MASKED,
             "id": record.id,
             "group": record.group,
             "description": None if row is None else row.description,
@@ -248,7 +269,7 @@ class _Decoder:
         names."""
         if isinstance(trigger, EventTrigger):
             if trigger.number is not None:
-                self._event(trigger.number)[1].append(ref)
+                self._event(trigger.number).heard_by.append(ref)
         else:
             for state in trigger.states:
                 if isinstance(state, Predicate):
@@ -260,18 +281,12 @@ class _Decoder:
                 self._leaves.add(member.state.leaf)
         self._leaves.update(t for t in action.targets if isinstance(t, str))
         if action.event is not None:
-            self._event(action.event)[0].append(ref)
+            self._event(action.event).fired_by.append(ref)
         if record.id is not None:
             self._groups.update((record.id, record.id & 1023))
 
-    def _event(self, number: int) -> tuple[list[str], list[str]]:
-        """The refs that fire ``number``, and the refs that hear it."""
-        return self._events.setdefault(number, ([], []))
-
-    def _key(self, key: str, secret: bool) -> str:
-        if self._reveal:
-            return key
-        return MASKED if secret else key_hash(key)
+    def _event(self, number: int) -> _EventRefs:
+        return self._events.setdefault(number, _EventRefs())
 
     def _created(self, created: int | None) -> str | None:
         if created is None:

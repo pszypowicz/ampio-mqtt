@@ -131,6 +131,8 @@ def test_refused_rows_keep_the_rest(row: Any, reason: str) -> None:
         (_value(created=10**20), "created is out of range"),
         (_value(description=5), "the description is not a string"),
         (_value(description=None), "the description is not a string"),
+        (_value(description="a\ud800"), "the value holds a lone surrogate"),
+        (_value(created=1, note="\udc00"), "the value holds a lone surrogate"),
     ],
 )
 def test_value_refusals(value: Any, reason: str) -> None:
@@ -139,3 +141,9 @@ def test_value_refusals(value: Any, reason: str) -> None:
         assert table.refused == ((0, reason),)
         assert table.descriptions == {}
         assert table.groups == {}
+
+
+def test_an_escaped_surrogate_pair_reads_as_its_character() -> None:
+    table = _read(_row("0|a", _value(description="\U0001f600")))
+    assert table.refused == ()
+    assert table.descriptions["0|a"].description == "\U0001f600"
