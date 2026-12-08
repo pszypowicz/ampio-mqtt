@@ -267,9 +267,9 @@ def _bounded(place: _Place, layout: Layout) -> _Place:
     return bounded
 
 
-def _halves(low: int, high: int, layout: Layout) -> _Place:
+def _halves(low: int, high: int) -> _Place:
     """One bit per io: sub-function ``low`` in bytes 2-4 and ``high`` in bytes
-    5-7, each counted from io 0 and bounded by the layout's end."""
+    5-7, each counted from io 0."""
 
     def place(byte: int, bit: int) -> tuple[int, int] | None:
         if 2 <= byte <= 4:
@@ -278,12 +278,14 @@ def _halves(low: int, high: int, layout: Layout) -> _Place:
             return high, (byte - 5) * 8 + bit
         return None
 
-    return _bounded(place, layout)
+    return place
 
 
 def _in_out_place(names: Names, layout: Layout) -> _Place:
-    """Inputs in bytes 2-4 and outputs in bytes 5-7."""
-    return _halves(names.sub_function(INPUTS), names.sub_function(OUTPUTS), layout)
+    """Inputs in bytes 2-4 and outputs in bytes 5-7, each up to the layout's
+    end."""
+    place = _halves(names.sub_function(INPUTS), names.sub_function(OUTPUTS))
+    return _bounded(place, layout)
 
 
 def _bin_place(layout: Layout) -> _Place:
@@ -472,10 +474,11 @@ _MASK_INPUT: Member = ("sub_function_screen_mask", "BinInput")
 
 
 def _screen_mask_term(scope: _Scope, index: int, term: Term) -> list[State]:
-    """Inputs in bytes 2-4 and screens in bytes 5-7, one bit each."""
+    """Inputs in bytes 2-4 and screens in bytes 5-7, one bit each. The layout's
+    io count does not bound them."""
     names = scope.names
-    inputs, screens = (names.sub_function(m) for m in (_MASK_INPUT, _MASK_SCREEN))
-    return _split(scope, index, term, _halves(inputs, screens, scope.layout))
+    place = _halves(names.sub_function(_MASK_INPUT), names.sub_function(_MASK_SCREEN))
+    return _split(scope, index, term, place)
 
 
 _CELSIUS = "\u00b0C"
@@ -798,29 +801,27 @@ _SCREEN_INPUT: Member = ("sub_function_screen", "BinInput")
 
 def _screen_number_term(scope: _Scope, index: int, term: Term) -> list[State]:
     """Byte 2 holds the active screen's number, which names a screen leaf.
-    Bytes 4-7 hold one bit per input. Both count from the layout's io offset
-    up to its end."""
-    names, layout = scope.names, scope.layout
+    Bytes 4-7 hold one bit per input. Both count from the layout's io offset,
+    and the layout's io count does not bound them."""
+    names, offset = scope.names, scope.layout.io_offset
     if term.byte_number == 2:
-        io = layout.io_offset + term.value
         if (
             term.mask != 0xFF
             or term.operator not in (_EQUAL, _NOT_EQUAL)
             or term.value & ~term.mask
-            or io >= layout.end
         ):
             return [scope.unresolved(index, NO_SCREEN, 2)]
         active = int(term.operator == _EQUAL)
-        screen = names.sub_function(_SCREEN)
+        screen, io = names.sub_function(_SCREEN), offset + term.value
         return [scope.predicate(index, screen, io, "equal", active, None, byte=2)]
     inputs = names.sub_function(_SCREEN_INPUT)
 
     def place(byte: int, bit: int) -> tuple[int, int] | None:
         if 4 <= byte <= _LAST_DATA_BYTE:
-            return inputs, layout.io_offset + (byte - 4) * 8 + bit
+            return inputs, offset + (byte - 4) * 8 + bit
         return None
 
-    return _split(scope, index, term, _bounded(place, layout))
+    return _split(scope, index, term, place)
 
 
 _REMOTE_SHORT: Member = ("sub_function_remote", "Short")
@@ -831,10 +832,11 @@ _REMOTE_NUMBER_TERM = _by_byte({4: (_REMOTE_NUMBER, _same)}, wide=False)
 
 def _remote_term(scope: _Scope, index: int, term: Term) -> list[State]:
     """Byte 2 holds the short presses and byte 3 the long ones, one bit per
-    button from the layout's io offset. Byte 4 holds the remote's number."""
+    button from the layout's io offset, which the layout's io count does not
+    bound. Byte 4 holds the remote's number."""
     if term.byte_number == 4:
         return _REMOTE_NUMBER_TERM(scope, index, term)
-    names, layout = scope.names, scope.layout
+    names, offset = scope.names, scope.layout.io_offset
     buttons = {
         2: names.sub_function(_REMOTE_SHORT),
         3: names.sub_function(_REMOTE_LONG),
@@ -842,9 +844,9 @@ def _remote_term(scope: _Scope, index: int, term: Term) -> list[State]:
 
     def place(byte: int, bit: int) -> tuple[int, int] | None:
         sub_sf_id = buttons.get(byte)
-        return None if sub_sf_id is None else (sub_sf_id, layout.io_offset + bit)
+        return None if sub_sf_id is None else (sub_sf_id, offset + bit)
 
-    return _split(scope, index, term, _bounded(place, layout))
+    return _split(scope, index, term, place)
 
 
 _WW_POWER: Member = ("sub_function_warm_white", "WwPower")

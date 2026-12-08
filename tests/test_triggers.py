@@ -748,7 +748,7 @@ def test_the_module_map_decides_a_shared_type() -> None:
 
 
 def test_the_screen_mask_reads_inputs_in_bytes_2_to_4_and_screens_after() -> None:
-    mapped = ModuleLayout(MASK, 0, 0, 24, "ScMaskInMask", None, None)
+    mapped = ModuleLayout(MASK, 0, 0, 1, "ScMaskInMask", None, None)
     source = module(supported=[fn(MASK, 1, (1, 6), (2, 10))], broadcasts={15: mapped})
     record = broadcast(15, term(0, 3, 0x01, 1), term(0, 5, 0x04, 0x04))
     assert states(record, source) == (
@@ -1516,8 +1516,8 @@ DEVICE_MODULE = module(
         109: on(ROLLER, 0, 16, "u8"),
         110: on(ROLLER, 1, 8, "rolBin", 24),
         76: on(GESTURE, 3, 5, "Gest"),
-        11: on(SCREEN, 0, 0, "scNoInMask", 32),
-        59: on(REMOTE, 0, 0, "Rke", 8),
+        11: on(SCREEN, 0, 0, "scNoInMask", 1),
+        59: on(REMOTE, 0, 0, "Rke", 1),
         98: on(WARM_WHITE, 0, 0, "WW"),
         99: on(WARM_WHITE, 0, 3, "WW"),
         75: on(GESTURE, 0, 0, "Gest"),
@@ -2065,9 +2065,6 @@ WORD_END_3 = layout_of(TEMPERATURE, 0, 1, 2, "temperature")
 PAIRS_END_7 = layout_of(ROLLER, 1, 2, 5, "rolBin")
 WW_END_3 = layout_of(WARM_WHITE, 0, 1, 2, "WW")
 IN_OUT_END_8 = layout_of(VIRTUAL, 0, 0, 8, "binInOut")
-MASK_END_8 = layout_of(MASK, 0, 0, 8, "ScMaskInMask")
-SCREEN_END_3 = layout_of(SCREEN, 0, 0, 3, "scNoInMask")
-REMOTE_END_4 = layout_of(REMOTE, 0, 0, 4, "Rke")
 
 
 @pytest.mark.parametrize(
@@ -2130,46 +2127,6 @@ REMOTE_END_4 = layout_of(REMOTE, 0, 0, 4, "Rke")
         ),
         (IN_OUT_END_8, term(0, 6, 0x01, 0x01), 0, BITS, outside(BIT_OUTSIDE, 6, 0)),
         (
-            MASK_END_8,
-            term(0, 5, 0x80, 0x80),
-            0,
-            BITS,
-            on_map(0, (MASK, 1, 7), "equal", 1, 5, 7),
-        ),
-        (MASK_END_8, term(0, 3, 0x01, 0x01), 0, BITS, outside(BIT_OUTSIDE, 3, 0)),
-        (
-            SCREEN_END_3,
-            term(0, 2, 0xFF, 2),
-            0,
-            DEVICES,
-            on_map(0, (SCREEN, 1, 2), "equal", 1, 2),
-        ),
-        (SCREEN_END_3, term(0, 2, 0xFF, 3), 0, DEVICES, outside(NO_SCREEN, 2)),
-        (
-            SCREEN_END_3,
-            term(0, 4, 0x04, 0x04),
-            0,
-            DEVICES,
-            on_map(0, (SCREEN, 2, 2), "equal", 1, 4, 2),
-        ),
-        (SCREEN_END_3, term(0, 4, 0x08, 0x08), 0, DEVICES, outside(BIT_OUTSIDE, 4, 3)),
-        (
-            REMOTE_END_4,
-            term(0, 2, 0x08, 0x08),
-            0,
-            DEVICES,
-            on_map(0, (REMOTE, 1, 3), "equal", 1, 2, 3),
-        ),
-        (REMOTE_END_4, term(0, 2, 0x10, 0x10), 0, DEVICES, outside(BIT_OUTSIDE, 2, 4)),
-        (
-            REMOTE_END_4,
-            term(0, 3, 0x08, 0x08),
-            0,
-            DEVICES,
-            on_map(0, (REMOTE, 2, 3), "equal", 1, 3, 3),
-        ),
-        (REMOTE_END_4, term(0, 3, 0x10, 0x10), 0, DEVICES, outside(BIT_OUTSIDE, 3, 4)),
-        (
             layout_of(REMOTE, 0, 0, 1, "Rke"),
             term(0, 4, 0xFF, 7),
             0,
@@ -2216,6 +2173,53 @@ def test_every_geometry_places_its_last_io_and_bounds_the_next(
     assert on_150(layout, spec, function=function, catalogue=catalogue) == (state,)
 
 
+@pytest.mark.parametrize(
+    ("layout", "spec", "catalogue", "state"),
+    [
+        (
+            layout_of(SCREEN, 0, 0, 1, "scNoInMask"),
+            term(0, 2, 0xFF, 3),
+            DEVICES,
+            on_map(0, (SCREEN, 1, 3), "equal", 1, 2),
+        ),
+        (
+            layout_of(SCREEN, 0, 0, 1, "scNoInMask"),
+            term(0, 4, 0x08, 0x08),
+            DEVICES,
+            on_map(0, (SCREEN, 2, 3), "equal", 1, 4, 3),
+        ),
+        (
+            layout_of(MASK, 0, 0, 1, "ScMaskInMask"),
+            term(0, 3, 0x01, 0x01),
+            BITS,
+            on_map(0, (MASK, 2, 8), "equal", 1, 3, 0),
+        ),
+        (
+            layout_of(MASK, 0, 0, 1, "ScMaskInMask"),
+            term(0, 5, 0x04, 0x04),
+            BITS,
+            on_map(0, (MASK, 1, 2), "equal", 1, 5, 2),
+        ),
+        (
+            layout_of(REMOTE, 0, 0, 1, "Rke"),
+            term(0, 2, 0x04, 0x04),
+            DEVICES,
+            on_map(0, (REMOTE, 1, 2), "equal", 1, 2, 2),
+        ),
+        (
+            layout_of(REMOTE, 0, 0, 1, "Rke"),
+            term(0, 3, 0x04, 0x04),
+            DEVICES,
+            on_map(0, (REMOTE, 2, 2), "equal", 1, 3, 2),
+        ),
+    ],
+)
+def test_screen_screen_mask_and_remote_ios_pass_an_io_count_of_1(
+    layout: ModuleLayout, spec: TermSpec, catalogue: Catalogue, state: object
+) -> None:
+    assert on_150(layout, spec, catalogue=catalogue) == (state,)
+
+
 def test_a_link_on_an_in_out_layout_is_bounded_by_its_end() -> None:
     resolver = TriggerResolver(
         module_maps(module(broadcasts={150: IN_OUT_END_8})), BITS
@@ -2230,14 +2234,14 @@ def test_a_link_on_an_in_out_layout_is_bounded_by_its_end() -> None:
 
 
 def test_the_remote_buttons_and_the_screen_count_from_the_layout_offset() -> None:
-    remote = layout_of(REMOTE, 0, 2, 6, "Rke")
+    remote = layout_of(REMOTE, 0, 2, 1, "Rke")
     record = (term(0, 2, 0x02, 0x02), term(0, 3, 0x01, 0x01), term(0, 4, 0xFF, 7))
     assert on_150(remote, *record) == (
         on_map(0, (REMOTE, 1, 3), "equal", 1, 2, 1),
         on_map(1, (REMOTE, 2, 2), "equal", 1, 3, 0),
         on_map(2, (REMOTE, 3, 2), "equal", 7, 4),
     )
-    screen = layout_of(SCREEN, 0, 1, 32, "scNoInMask")
+    screen = layout_of(SCREEN, 0, 1, 1, "scNoInMask")
     assert on_150(screen, term(0, 2, 0xFF, 2), term(0, 4, 0x01, 0x01)) == (
         on_map(0, (SCREEN, 1, 3), "equal", 1, 2),
         on_map(1, (SCREEN, 2, 1), "equal", 1, 4, 0),
