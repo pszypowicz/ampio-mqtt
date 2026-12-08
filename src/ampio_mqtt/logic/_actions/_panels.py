@@ -41,7 +41,7 @@ _layout = partial(keyed_layout, proven=_PROVEN)
 
 def _func_0(layout: Layout) -> Selector:
     """The selector of a type whose one layout is func 0."""
-    return by_func(layout.type, {0: layout}, "unknown func {func} for {kind}")
+    return by_func(layout.type, {0: layout})
 
 
 # --- BackLightRGWB, BackLightRgbOld, StatusLightRGB -------------------------
@@ -152,12 +152,12 @@ def _screen_or_zone(func: int, data: bytes, context: Context) -> Layout | str:
     if data[0] == 1:
         return _SCREEN_NUMBER
     if data[0] != 0:
-        return f"unknown selector {data[0]} for LcdSetScNoAndMultizone"
+        return f"no LcdSetScNoAndMultizone layout for selector {data[0]}"
     if len(data) < 2:
         return "data too short for the LcdSetMultizone/0 layout"
     zone = _MULTIZONE.get(data[1])
     if zone is None:
-        return f"unknown selector {data[1]} for LcdSetMultizone"
+        return f"no LcdSetMultizone layout for selector {data[1]}"
     return zone
 
 

@@ -124,7 +124,7 @@ _VECTORS: dict[str, _Vector] = {
         sf=7,
         func=3,
         data="01 FF 00 00 00 01 00",
-        reason="unknown func 3 for BackLightRGWB",
+        reason="no BackLightRGWB layout for func 3",
     ),
     "backlight-high-values": _Vector(
         "BackLightRGWB",
@@ -200,7 +200,7 @@ _VECTORS: dict[str, _Vector] = {
         sf=284,
         func=1,
         data="01 00 FF 00 03",
-        reason="unknown func 1 for BackLightRgbOld",
+        reason="no BackLightRgbOld layout for func 1",
     ),
     "backlight-old-high-values": _Vector(
         "BackLightRgbOld",
@@ -264,7 +264,7 @@ _VECTORS: dict[str, _Vector] = {
         sf=8,
         func=2,
         data="02 00 00 00 81",
-        reason="unknown func 2 for StatusLightRGB",
+        reason="no StatusLightRGB layout for func 2",
     ),
     "status-light-high-values": _Vector(
         "StatusLightRGB",
@@ -342,7 +342,7 @@ _VECTORS: dict[str, _Vector] = {
         sf=289,
         func=2,
         data="64 32 0A",
-        reason="unknown func 2 for lightPercent",
+        reason="no lightPercent layout for func 2",
     ),
     "light-percent-high-values": _Vector(
         "lightPercent",
@@ -408,7 +408,7 @@ _VECTORS: dict[str, _Vector] = {
         sf=290,
         func=1,
         data="64 64",
-        reason="unknown func 1 for lightPercentNoLcd",
+        reason="no lightPercentNoLcd layout for func 1",
     ),
     "light-percent-no-lcd-high-values": _Vector(
         "lightPercentNoLcd",
@@ -516,7 +516,7 @@ _VECTORS: dict[str, _Vector] = {
         sf=291,
         func=0,
         data="00 05 01 03",
-        reason="unknown selector 5 for LcdSetMultizone",
+        reason="no LcdSetMultizone layout for selector 5",
     ),
     "lcd-screen-zone-8b": _Vector(
         "LcdSetScNoAndMultizone",
@@ -524,7 +524,7 @@ _VECTORS: dict[str, _Vector] = {
         sf=291,
         func=0,
         data="02 01",
-        reason="unknown selector 2 for LcdSetScNoAndMultizone",
+        reason="no LcdSetScNoAndMultizone layout for selector 2",
     ),
     "lcd-screen-zone-empty": _Vector(
         "LcdSetScNoAndMultizone",
@@ -726,7 +726,7 @@ _VECTORS: dict[str, _Vector] = {
         sf=63,
         func=1,
         data="01 02 05",
-        reason="unknown func 1 for LcdIcons",
+        reason="no LcdIcons layout for func 1",
     ),
     "lcd-icons-high-values": _Vector(
         "LcdIcons",
@@ -804,7 +804,7 @@ _VECTORS: dict[str, _Vector] = {
         sf=47,
         func=2,
         data="01 32 00",
-        reason="unknown func 2 for KeyLock",
+        reason="no KeyLock layout for func 2",
     ),
     "key-lock-high-values": _Vector(
         "KeyLock",
@@ -977,7 +977,7 @@ def test_only_func_0_decodes(kind: str, sf: int) -> None:
             assert action.layout is not None
             assert action.layout.key == f"{kind}/0"
         else:
-            assert action.reason == f"unknown func {func} for {kind}"
+            assert action.reason == f"no {kind} layout for func {func}"
 
 
 def test_the_func_nibble_picks_no_screen_or_zone_layout() -> None:
@@ -1009,7 +1009,7 @@ def test_the_first_byte_picks_a_screen_number_or_a_multizone_line() -> None:
         elif byte == 1:
             expected = "LcdSetScNo/1"
         else:
-            expected = f"unknown selector {byte} for LcdSetScNoAndMultizone"
+            expected = f"no LcdSetScNoAndMultizone layout for selector {byte}"
         assert _screen_or_zone(bytes([byte]) + bytes(10)) == expected, byte
 
 
@@ -1017,9 +1017,12 @@ def test_the_second_byte_picks_the_zone_code_of_a_multizone_line() -> None:
     for byte in range(256):
         if byte in (0, 1, 2, 10, 11, 12):
             expected = f"LcdSetMultizone/0/{byte}"
+            alone = f"data too short for the LcdSetMultizone/0/{byte} layout"
         else:
-            expected = f"unknown selector {byte} for LcdSetMultizone"
+            expected = alone = f"no LcdSetMultizone layout for selector {byte}"
         assert _screen_or_zone(bytes([0, byte]) + bytes(10)) == expected, byte
+        # With only the two selector bytes, a known zone code is too short.
+        assert _screen_or_zone(bytes([0, byte])) == alone, byte
         # After a 1, the second byte is the screen number.
         assert _screen_or_zone(bytes([1, byte])) == "LcdSetScNo/1", byte
 
