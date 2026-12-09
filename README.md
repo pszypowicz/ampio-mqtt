@@ -125,9 +125,9 @@ than to build one by hand.
 ## Command line
 
 The wheel installs the `ampio-mqtt` command. Without a clone, run it with
-`uvx ampio-mqtt <command> --help`. The command line changes only by addition, so
-a consumer that only runs it can pin a version floor instead of an exact
-version, for example `uvx --from 'ampio-mqtt>=0.81.0' ampio-mqtt`.
+`uvx ampio-mqtt <command> --help`. The command line changes only by addition. A
+consumer that only runs it can pin a version floor instead of an exact version,
+for example `uvx --from 'ampio-mqtt>=0.81.0' ampio-mqtt`.
 
 - `probe` subscribes to a topic filter, publishes requests, and prints every
   message.
