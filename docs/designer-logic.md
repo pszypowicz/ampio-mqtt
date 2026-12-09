@@ -168,8 +168,8 @@ has mode `0600`.
 
 ## The graph
 
-`logic decode`, `logic analyze` and `decode()` write the graph as JSON in UTF-8.
-Its format is `ampio-logic-graph/1`, in the `schema` key.
+`logic decode`, `logic analyze` and `dump_graph()` write the graph as JSON in
+UTF-8. Its format is `ampio-logic-graph/1`, in the `schema` key.
 
 ### Refs and macs
 
@@ -229,7 +229,7 @@ only in a revealed graph.
 | `catalogue.extractor`     | `integer`        | no     | The version of the extractor that read the catalogue.                                                       |
 | `modules`                 | `array`          | no     | The module items, in the order of the device list.                                                          |
 | `objects`                 | `object`         | no     | The objects of the snapshot by object ref, in ascending id order.                                           |
-| `leaves`                  | `object`         | no     | Each leaf that a condition or an object names, by leaf key, sorted by key.                                  |
+| `leaves`                  | `object`         | no     | Each leaf that a condition names, and each object leaf that is a leaf key. The keys are sorted.             |
 | `groups`                  | `array`          | no     | The condition groups, in ascending id order.                                                                |
 | `conditions`              | `array`          | no     | The decoded conditions, in module order and then in ordinal order.                                          |
 | `events`                  | `object`         | no     | Each event number that a condition fires or hears, as a decimal string, in ascending number order.          |
@@ -274,8 +274,8 @@ supported functions of the module, completed as Designer completes them.
 
 ### Leaves
 
-The leaves are the leaves that a trigger, a link member or an action names, and
-the leaf of each object.
+The leaves are the leaves that a trigger, a link member or an action names. They
+also hold the leaf of each object whose leaf is a leaf key.
 
 | Path                    | Type              | Masked | Meaning                                                                                                            |
 | ----------------------- | ----------------- | ------ | ------------------------------------------------------------------------------------------------------------------ |
@@ -405,8 +405,11 @@ Designer does.
 
 ### Predicates
 
-A broadcast trigger gives its predicates in term order. A term can give one
-predicate for each bit of its mask. A predicate has one of three forms:
+A broadcast trigger gives its predicates in term order. When a term on one-bit
+or two-bit ios splits exactly, it gives one predicate for each io that its mask
+covers. Every other term gives one predicate. A record that the decoder cannot
+read term by term gives one unresolved predicate. A predicate has one of three
+forms:
 
 - A leaf predicate compares one leaf with a value.
 - A raw predicate keeps a term that the decoder cannot split into leaf states
@@ -599,8 +602,8 @@ A row of a condition that the decoder cannot read is also an orphan.
 ### Integrations
 
 Each row of the integration table gives one entry. A row gives an unsupported
-entry instead when a field has the wrong type, or when its id repeats an earlier
-row.
+entry instead when a field has the wrong type, or when an earlier entry has its
+id.
 
 | Path                            | Type                          | Masked | Meaning                                                                                             |
 | ------------------------------- | ----------------------------- | ------ | --------------------------------------------------------------------------------------------------- |
@@ -621,7 +624,7 @@ disabled conditions.
 ### Scenes
 
 Each row of the scene table gives one entry. A row gives an unsupported entry
-instead when a field has the wrong type, or when its id repeats an earlier row.
+instead when a field has the wrong type, or when an earlier entry has its id.
 
 | Path                 | Type              | Masked | Meaning                                                                                           |
 | -------------------- | ----------------- | ------ | ------------------------------------------------------------------------------------------------- |
@@ -693,11 +696,12 @@ secrets, so keep it private. The `revealed` key tells if a graph is revealed.
 
 A masked value reads in one of these forms:
 
-| Form            | Meaning                                                            |
-| --------------- | ------------------------------------------------------------------ |
-| `***`           | A masked number, rewrite flag, description key or PIN digit field. |
-| `*** (N chars)` | A masked string of N Unicode code points.                          |
-| `*** (N items)` | A masked list of N items.                                          |
+| Form            | Meaning                                                                           |
+| --------------- | --------------------------------------------------------------------------------- |
+| `***`           | A masked number, rewrite flag, description key, PIN digit field or alarm PIN arg. |
+| `null`          | The masked `record` of a condition.                                               |
+| `*** (N chars)` | A masked string of N Unicode code points.                                         |
+| `*** (N items)` | A masked list of N items.                                                         |
 
 The graph masks these values:
 
@@ -724,7 +728,7 @@ these values.
 
 ### Integration fields
 
-The fields of an integration depend on its kind. The field names tell the kind.
+The fields of an integration depend on its kind.
 
 | Field        | Integrations                                                     | Masked form                                                                            |
 | ------------ | ---------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
@@ -749,8 +753,11 @@ The fields of an integration depend on its kind. The field names tell the kind.
 The `mode` of a scene integration is `name_contains`, `ident` or `exact_name`.
 For another stored value, it is that number.
 
-An integration of another kind writes each column of its row under the name of
-the column. A string reads `*** (N chars)`, and a number reads `***`.
+An integration of another kind writes three columns of its row into `fields`,
+under their own names. These columns are `ipAddr` and `value1`, which are
+strings, and `wartosc`, which is a number. [protocol.md](protocol.md) lists the
+columns of the integration table. When masked, `ipAddr` and `value1` read
+`*** (N chars)`, and `wartosc` reads `***`.
 
 A detached integration is masked as the others are.
 

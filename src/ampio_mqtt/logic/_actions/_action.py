@@ -34,9 +34,11 @@ class Action:
     destination: int
     # The func nibble, or the whole func byte of a protocol-25 action.
     func: int
-    dispatch_type: str | None  # the action type the destination resolves to
-    # None only when no action type names the destination, or when the holder
-    # has no user mac.
+    # The action type the destination resolves to, or None when no action type
+    # names the destination.
+    dispatch_type: str | None
+    # None when no action type names the destination, or when the holder has
+    # no user mac.
     context: Context | None
     layout: Layout | None  # None when undecoded
     values: tuple[Value, ...] = ()  # one per layout segment
