@@ -34,9 +34,11 @@ explicit beta posture above and is no longer the supported upgrade path.
   `LogicSnapshot`, with the objects the client holds and the server version. The
   replies stay as the M-SERV sent them, so a later release can decode an old
   snapshot again. A snapshot holds the integration secrets verbatim.
-  `dump_snapshot()` and `load_snapshot()` write and read the
-  `ampio-logic-snapshot/1` JSON form, and `load_snapshot()` raises
-  `SnapshotError` for a file that breaks the format.
+  `SnapshotObject` holds one object of a snapshot, and `BundleRef` names the
+  bundle that the snapshot was captured under. `dump_snapshot()` and
+  `load_snapshot()` write and read the `ampio-logic-snapshot/1` JSON form that
+  `SNAPSHOT_FORMAT` names, and `load_snapshot()` raises `SnapshotError` for a
+  file that breaks the format.
 - **`ampio-mqtt logic catalogue` and `ampio-mqtt logic snapshot` (#336).**
   `logic catalogue` reads the Designer bundle from the M-SERV or from a file,
   extracts its function catalogue without running it, and keeps it in a cache
@@ -50,7 +52,11 @@ explicit beta posture above and is no longer the supported upgrade path.
   only. `ampio_mqtt.logic` adds `extract_catalogue()`, `Catalogue`,
   `dump_catalogue()` and `load_catalogue()`, `CatalogueError`, and the cache
   helpers `cached_catalogue()`, `store_catalogue()` and `default_cache_dir()`.
-  `capture_logic()` raises `SnapshotError` for a reply that UTF-8 cannot encode.
+  The records of a `Catalogue` are `SpecialFunction`, `SubFunction`,
+  `FunctionEntry`, `ActionId`, `ActionFallback`, `BroadcastLayout` and
+  `TableLayout`. A catalogue file records its `CATALOGUE_SCHEMA` and the
+  `EXTRACTOR` version that read it. `capture_logic()` raises `SnapshotError` for
+  a reply that UTF-8 cannot encode.
 - **`ampio-mqtt logic decode`, `logic check` and `logic analyze` (#336).**
   `logic decode` reads a snapshot file and writes the logic graph, using the
   catalogue of the bundle that the snapshot names. It masks the values that can
