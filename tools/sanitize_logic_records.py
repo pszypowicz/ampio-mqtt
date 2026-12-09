@@ -4,13 +4,15 @@
 The output keeps the conditions blob and the link table of each module, and
 the key of each condition description row. Nothing else of the snapshot
 reaches it. Each address other than 0 and 1 in a trigger head, a link entry
-or a key becomes an invented one. The bits the codec does not define, the
-action function, the action data and every tail byte outside the middle values
-become 0.
+or a key becomes an invented one. The action function, the action data, the
+tail bytes outside the middle values, the undefined flag bits and the container
+remainder become 0. The undefined flag bits are every bit of a head, a link
+byte or a link entry that the codec does not read.
 
-The tool refuses a capture it cannot sanitize whole. It checks its output and
-writes nothing when a check fails. The output replaces the destination only
-once it is written whole. The tool prints counts only.
+The tool refuses a capture it cannot sanitize whole, and it stops on a device
+without an integer factory mac and user mac. It checks its output and writes
+nothing when a check fails. The output replaces the destination only once it is
+written whole. The tool prints counts only.
 """
 
 from __future__ import annotations
@@ -46,9 +48,10 @@ from ampio_mqtt.logic._codec import (
 KEPT = frozenset({0, 1})  # the addresses the output keeps as they are
 FIRST_INVENTED = 0x1000  # the n-th other address, from 0, becomes this + n
 _ADDRESS_BITS = 0x1FFFFFFF
-# The defined bits above the address: a head's disabled and event bits, and a
-# link entry's negation bit. Every other bit above the address becomes 0.
+# The defined flag bits: a head's disabled and event bits, a link byte's count
+# and OR bit, and a link entry's negation bit. Every other flag bit becomes 0.
 _HEAD_FLAGS = 0xC0
+_LINK_BYTE_BITS = 0x1F
 _LINK_FLAGS = 0x80
 
 # The refusals.
@@ -64,7 +67,7 @@ TABLE_ROUND_TRIP = "a link table does not round-trip"
 CONTAINER = "a container does not join back to its blob"
 MATCHED_KEY = "a matched key differs from its record's key"
 UNMATCHED_KEY = "a record gives an unmatched key"
-LEAK = "an address in the output is not 0, 1 or invented"
+LEAK = "an address in the output is real, or not 0, 1 or invented"
 
 
 class Refusal(Exception):
@@ -169,12 +172,15 @@ def read_snapshot(snapshot: LogicSnapshot) -> tuple[list[Source], list[str]]:
 
 
 def device_macs(snapshot: LogicSnapshot) -> set[int]:
-    """Every integer factory and user mac in the device list, cut to 29 bits."""
+    """Every factory and user mac in the device list, cut to 29 bits.
+
+    Raises :class:`KeyError` for a device without a mac field and
+    :class:`TypeError` for a mac that is not an integer.
+    """
     return {
         device[field] & _ADDRESS_BITS
         for device in snapshot.device_list["devices"]
         for field in ("macProd", "macUser")
-        if isinstance(device.get(field), int)
     }
 
 
@@ -301,19 +307,22 @@ def address_map(capture: Capture) -> dict[int, int]:
 def sanitize_record(
     record: ConditionRecord, addresses: Mapping[int, int]
 ) -> ConditionRecord:
-    """The record with its address remapped, and its undefined head bit, its
+    """The record with its address remapped, and its undefined flag bits, its
     action function, its action data and the tail bytes outside the middle
     values set to 0."""
-    head = record.head
-    if record.address is not None:
+    flags = record.head[0] & _HEAD_FLAGS
+    if record.address is None:
+        head = bytes([flags])
+    else:
         new = addresses[record.address]
-        head = bytes([head[0] & _HEAD_FLAGS | new >> 24]) + (new & 0xFFFFFF).to_bytes(
-            3, "big"
-        )
+        head = bytes([flags | new >> 24]) + (new & 0xFFFFFF).to_bytes(3, "big")
     kept = record.middle_values
     return replace(
         record,
         head=head,
+        link_byte=None
+        if record.link_byte is None
+        else record.link_byte & _LINK_BYTE_BITS,
         tail=bytes(len(record.tail) - len(kept)) + kept,
         action_head=bytes([record.action_head[0] & 0xF0]) + record.action_head[1:],
         action_data=bytes(len(record.action_data)),
@@ -479,12 +488,12 @@ def build(snapshot: LogicSnapshot) -> tuple[str, Report]:
     Raises :class:`Refused` for a capture the fixture cannot carry, and
     :class:`CheckFailed` when the sanitized output fails a check.
     """
+    macs = device_macs(snapshot)
     capture = read_capture(*read_snapshot(snapshot))
     addresses = address_map(capture)
     clean = sanitize(capture, addresses)
     self_check(clean)
     text = dump_fixture(clean)
-    macs = device_macs(snapshot)
     windows = leak_check(text, addresses, macs)
     return text, Report(
         modules=len(clean.modules),
@@ -520,10 +529,13 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         description=(
             "Write a sanitized copy of the condition records, the link tables\n"
             "and the description keys of a logic snapshot, for the codec tests.\n"
-            "Every address other than 0 and 1 becomes an invented one, and the\n"
-            "action functions, the action data and the unread tail bytes\n"
-            "become 0. The tool refuses a capture it cannot sanitize whole,\n"
-            "checks its output before it writes it, and prints counts only."
+            "Every address other than 0 and 1 becomes an invented one. The\n"
+            "action function, the action data, the tail bytes outside the\n"
+            "middle values, the undefined flag bits and the container\n"
+            "remainder become 0. The tool refuses a capture it cannot sanitize\n"
+            "whole, stops on a device without an integer factory mac and user\n"
+            "mac, checks its output before it writes it, and prints counts\n"
+            "only."
         ),
         epilog=(
             "Example:\n"

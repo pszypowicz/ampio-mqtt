@@ -843,7 +843,10 @@ def _check_sanitized_record(record: ConditionRecord) -> None:
     assert record.action_function == 0
     unread = record.tail[: len(record.tail) - len(record.middle_values)]
     assert unread == bytes(len(unread))
-    if record.address is not None:
+    assert record.link_byte is None or record.link_byte & 0xE0 == 0
+    if record.address is None:
+        assert record.head[0] & 0x3F == 0
+    else:
         assert record.head[0] & 0x20 == 0
         assert record.address in (0, 1) or record.address in _INVENTED
 
@@ -874,12 +877,20 @@ _CLEAN_ENTRY = h("00 10 00 80 0f 32")
         {"flags": 0x10, "tail": h("01 05")},
         {"flags": 0x80, "tail": h("00 00 07 01 02 03")},
         {"head": h("20 00 10 00")},
+        {"head": h("41")},
+        {"head": h("e0")},
+        {"flags": 0x05, "link_byte": 0x21, "link_indices": h("00")},
+        {"flags": 0x05, "link_byte": 0x81, "link_indices": h("00")},
         {"head": h("00 00 20 00")},
         {"head": (0x1000 + _REMAPPED).to_bytes(4, "big")},
     ],
 )
 def test_the_record_check_refuses_unsanitized_bytes(change: dict[str, Any]) -> None:
     _check_sanitized_record(_CLEAN)
+    _check_sanitized_record(replace(_CLEAN, head=h("c0")))
+    _check_sanitized_record(
+        replace(_CLEAN, flags=0x05, link_byte=0x11, link_indices=h("00"))
+    )
     with pytest.raises(AssertionError):
         _check_sanitized_record(replace(_CLEAN, **change))
 

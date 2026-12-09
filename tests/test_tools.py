@@ -672,17 +672,29 @@ def test_the_sanitizer_remaps_a_mac_head_and_zeroes_its_undefined_bit(
     assert sanitize_logic_records.sanitize_record(record, ADDRESSES).head == expected
 
 
-@pytest.mark.parametrize("head", [bytes([0x40]), bytes([0xC0]), bytes([0x7F])])
-def test_the_sanitizer_keeps_an_event_head(head: bytes) -> None:
-    record = replace(_record(), head=head)
-    assert sanitize_logic_records.sanitize_record(record, ADDRESSES).head == head
+@pytest.mark.parametrize(
+    ("head", "expected"),
+    [(0x40, 0x40), (0xC0, 0xC0), (0x7F, 0x40), (0xFF, 0xC0), (0x55, 0x40)],
+)
+def test_the_sanitizer_keeps_only_the_defined_bits_of_an_event_head(
+    head: int, expected: int
+) -> None:
+    record = replace(_record(), head=bytes([head]))
+    clean = sanitize_logic_records.sanitize_record(record, ADDRESSES)
+    assert clean.head == bytes([expected])
 
 
-def test_the_sanitizer_keeps_the_id_the_links_and_the_function() -> None:
+@pytest.mark.parametrize(
+    ("link_byte", "expected"), [(0x13, 0x13), (0x03, 0x03), (0xF3, 0x13), (0x63, 0x03)]
+)
+def test_the_sanitizer_keeps_the_id_the_links_and_the_function(
+    link_byte: int, expected: int
+) -> None:
     record = _record(id=0xBEEF, links=bytes([3, 9, 14]), links_or=True, function=1)
+    record = replace(record, link_byte=link_byte)
     clean = sanitize_logic_records.sanitize_record(record, ADDRESSES)
     assert clean.id_bytes == bytes([0xEF, 0xBE])
-    assert (clean.link_byte, clean.link_indices) == (0x13, bytes([3, 9, 14]))
+    assert (clean.link_byte, clean.link_indices) == (expected, bytes([3, 9, 14]))
     assert clean.function == 1
 
 
@@ -777,6 +789,21 @@ def test_a_link_entry_keeps_its_negation_bit_broadcast_type_byte_and_bit(
         bool(kept),
         2,
         5,
+    )
+
+
+def test_a_key_loses_the_undefined_event_head_and_link_byte_bits() -> None:
+    record = replace(_record(trigger=None, links=bytes([0])), head=bytes([0x7F]))
+    record = replace(record, link_byte=0xE1)
+    table = _table(_entry(0x0A0B0C, flags=0x80))
+    key = description_key(record, LinkTable(table))
+    document = _fixture(_capture(_device(record, links=table), rows=[_row(key)]))
+    parsed = sanitize_logic_records.parse_key(document["keys"][0]["key"])
+    assert (parsed.record.head, parsed.record.link_byte) == (bytes([0x40]), 0x01)
+    found = _module_records(document, 0)[0]
+    assert (found.head, found.link_byte) == (bytes([0x40]), 0x01)
+    assert document["keys"][0]["key"] == description_key(
+        found, _module_table(document, 0)
     )
 
 
@@ -919,7 +946,7 @@ def test_only_entries_with_conditions_or_links_become_modules() -> None:
         _capture(
             _device(),
             _device(_record(), protocol=23),
-            {"macProd": 9, "protocol": 24},
+            {"macProd": 9, "macUser": 9, "protocol": 24},
             _device(links=_table(_entry(0x0A0B0C)), protocol=25),
         )
     )
@@ -1104,6 +1131,12 @@ def test_a_key_that_misses_its_record_stops_the_tool(
     )
 
 
+def test_the_leak_message_names_a_real_address_and_a_stray_one() -> None:
+    assert sanitize_logic_records.LEAK == (
+        "an address in the output is real, or not 0, 1 or invented"
+    )
+
+
 def test_a_real_address_in_the_output_stops_the_tool(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1181,9 +1214,39 @@ def test_the_window_count_reads_the_big_endian_order() -> None:
     assert _windows(_device(real, _event(bytes([0x82, 0x0A, 0x0B, 0x0C, 0x0D])))) == 1
 
 
-def test_the_window_count_masks_the_flag_bits() -> None:
+@pytest.mark.parametrize(
+    "data",
+    [bytes([0x82, 0x0D, 0x0C, 0x0B, 0x2A]), bytes([0x82, 0x8A, 0x0B, 0x0C, 0x0D])],
+)
+def test_the_window_count_masks_the_flag_bits(data: bytes) -> None:
     real = _record(trigger=0x0A0B0C0D)
-    assert _windows(_device(real, _event(bytes([0x82, 0x0D, 0x0C, 0x0B, 0x2A])))) == 1
+    assert _windows(_device(real, _event(data))) == 1
+
+
+@pytest.mark.parametrize(
+    ("change", "error"),
+    [
+        ({"macProd": None}, TypeError),
+        ({"macUser": None}, TypeError),
+        ({"macUser": "3C4E"}, TypeError),
+        ({"macUser": 15438.0}, TypeError),
+    ],
+)
+def test_a_device_without_an_integer_mac_stops_the_tool(
+    tmp_path: Path, change: dict[str, object], error: type[Exception]
+) -> None:
+    device = {**_device(_record()), **change}
+    with pytest.raises(error):
+        _run(tmp_path, _capture(device, {"macProd": 5, "macUser": 5}))
+    assert not (tmp_path / "logic_records.json").exists()
+
+
+@pytest.mark.parametrize("field", ["macProd", "macUser"])
+def test_a_device_that_lacks_a_mac_stops_the_tool(tmp_path: Path, field: str) -> None:
+    device = {key: value for key, value in _device().items() if key != field}
+    with pytest.raises(KeyError, match=field):
+        _run(tmp_path, _capture(_device(_record()), device))
+    assert not (tmp_path / "logic_records.json").exists()
 
 
 def test_the_window_count_reads_the_last_window_of_a_part() -> None:
@@ -1276,6 +1339,13 @@ def test_the_sanitizer_help_gives_its_purpose_flags_and_an_example(
     assert caught.value.code == 0
     printed = capsys.readouterr().out
     assert "sanitized copy" in printed
+    zeroed = (
+        "The action function, the action data, the tail bytes outside the middle "
+        "values, the undefined flag bits and the container remainder become 0."
+    )
+    assert zeroed in " ".join(printed.split())
+    assert sanitize_logic_records.__doc__ is not None
+    assert zeroed in " ".join(sanitize_logic_records.__doc__.split())
     assert "--snapshot PATH" in printed and "--out PATH" in printed
     assert (
         "uv run python tools/sanitize_logic_records.py --snapshot snapshot.json "
