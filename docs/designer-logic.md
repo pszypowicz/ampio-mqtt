@@ -126,25 +126,25 @@ in the order that the writer writes them. A key such as `bundle.asset` is the
 key `asset` of the object `bundle`. A key such as `objects[].id` is the key `id`
 of each item of the list `objects`.
 
-| Key                       | Type      | Null | Meaning                                                                                       |
-| ------------------------- | --------- | ---- | --------------------------------------------------------------------------------------------- |
-| `format`                  | `string`  | no   | Always `ampio-logic-snapshot/1`.                                                              |
-| `captured_at`             | `string`  | no   | The capture time in UTC.                                                                      |
-| `library`                 | `string`  | no   | The version of the library that made the capture.                                             |
-| `server_version`          | `string`  | yes  | The software version of the M-SERV, or null when the capturing client did not have it.        |
-| `bundle`                  | `object`  | yes  | The web bundle of the capture, or null when the capture did not download the bundle.          |
-| `bundle.asset`            | `string`  | no   | The file name of the bundle, `index-<hash>.js`.                                               |
-| `bundle.sha256`           | `string`  | no   | The SHA-256 hash of the bundle, as 64 lower-case hex digits.                                  |
-| `replies`                 | `object`  | no   | The four replies that hold the logic, as the M-SERV sent them.                                |
-| `replies.device_list`     | `object`  | no   | The device list. It holds the conditions, the link table and the descriptions of each module. |
-| `replies.data`            | `object`  | no   | The Designer data table. It holds the condition descriptions and the group names.             |
-| `replies.flag_conditions` | `object`  | no   | The integration table.                                                                        |
-| `replies.scenes`          | `object`  | no   | The scene table.                                                                              |
-| `objects`                 | `array`   | no   | The objects that the capturing client admitted, in ascending id order.                        |
-| `objects[].id`            | `integer` | no   | The object id.                                                                                |
-| `objects[].name`          | `string`  | yes  | The object name, or null.                                                                     |
-| `objects[].kind`          | `string`  | no   | The object type, as the M-SERV object table gives it.                                         |
-| `objects[].leaf`          | `string`  | no   | The leaf key of the output that the object drives.                                            |
+| Key                       | Type      | Null | Meaning                                                                                                                                  |
+| ------------------------- | --------- | ---- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `format`                  | `string`  | no   | Always `ampio-logic-snapshot/1`.                                                                                                         |
+| `captured_at`             | `string`  | no   | The capture time in UTC.                                                                                                                 |
+| `library`                 | `string`  | no   | The version of the library that made the capture.                                                                                        |
+| `server_version`          | `string`  | yes  | The software version of the M-SERV, or null when the capturing client did not have it.                                                   |
+| `bundle`                  | `object`  | yes  | The web bundle of the capture, or null when the capture did not download the bundle.                                                     |
+| `bundle.asset`            | `string`  | no   | The file name of the bundle, `index-<hash>.js`.                                                                                          |
+| `bundle.sha256`           | `string`  | no   | The SHA-256 hash of the bundle, as 64 lower-case hex digits.                                                                             |
+| `replies`                 | `object`  | no   | The four replies that hold the logic, as the M-SERV sent them.                                                                           |
+| `replies.device_list`     | `object`  | no   | The device list. It holds the conditions, the link table and the descriptions of each module.                                            |
+| `replies.data`            | `object`  | no   | The Designer data table. It holds the condition descriptions and the group names.                                                        |
+| `replies.flag_conditions` | `object`  | no   | The integration table.                                                                                                                   |
+| `replies.scenes`          | `object`  | no   | The scene table.                                                                                                                         |
+| `objects`                 | `array`   | no   | The objects that the capturing client admitted. A capture writes them in ascending id order. The writer keeps the order of the snapshot. |
+| `objects[].id`            | `integer` | no   | The object id.                                                                                                                           |
+| `objects[].name`          | `string`  | yes  | The object name, or null.                                                                                                                |
+| `objects[].kind`          | `string`  | no   | The object type, as the M-SERV object table gives it.                                                                                    |
+| `objects[].leaf`          | `string`  | no   | The leaf key of the output that the object drives.                                                                                       |
 
 The device-list reply must hold a `devices` list. Each of the other three
 replies must hold a `List` of objects.
@@ -223,7 +223,7 @@ only in a revealed graph.
 | `library`                 | `string`         | no     | The version of the library that decoded the snapshot.                                                       |
 | `revealed`                | `boolean`        | no     | True when the graph holds the masked values verbatim.                                                       |
 | `snapshot`                | `object`         | no     | Facts about the decoded snapshot.                                                                           |
-| `snapshot.captured_at`    | `string`         | yes    | The capture time of the snapshot, in the form of the snapshot.                                              |
+| `snapshot.captured_at`    | `string`         | yes    | The capture time of the snapshot in UTC, in the form `YYYY-MM-DDTHH:MM:SSZ`.                                |
 | `snapshot.server_version` | `string`, `null` | no     | The software version of the M-SERV in the snapshot, or null.                                                |
 | `catalogue`               | `object`         | no     | Facts about the catalogue of the decode.                                                                    |
 | `catalogue.bundle_sha256` | `string`         | no     | The SHA-256 hash of the bundle that the catalogue came from.                                                |
