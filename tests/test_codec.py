@@ -4,6 +4,7 @@ the builder and the description key."""
 from __future__ import annotations
 
 import base64
+import json
 import os
 from dataclasses import replace
 from pathlib import Path
@@ -803,3 +804,66 @@ def test_the_codec_reads_a_real_capture() -> None:
         matched += sum(key in stored for key in keys)
     assert records > 0
     assert matched > 0
+
+
+# tools/sanitize_logic_records.py writes this fixture: real record shapes with
+# invented addresses. The pinned counts are the ones the tool prints for it.
+_FIXTURE = Path(__file__).parent / "data" / "logic_records.json"
+
+
+def _fixture() -> tuple[list[tuple[bytes, LinkTable]], list[dict[str, Any]]]:
+    document = json.loads(_FIXTURE.read_text(encoding="utf-8"))
+    modules = [
+        (
+            base64.b64decode(module["conditions"], validate=True),
+            LinkTable(base64.b64decode(module["links"], validate=True)),
+        )
+        for module in document["modules"]
+    ]
+    return modules, document["keys"]
+
+
+def _fixture_records(blob: bytes) -> list[ConditionRecord]:
+    return [decode_record(raw) for raw in split_container(blob).records]
+
+
+def test_each_fixture_container_joins_back_to_its_blob() -> None:
+    modules, _ = _fixture()
+    for blob, _table in modules:
+        assert join_container(split_container(blob)) == blob
+
+
+def test_each_fixture_record_and_link_table_round_trips() -> None:
+    modules, _ = _fixture()
+    for blob, table in modules:
+        for raw in split_container(blob).records:
+            assert encode_record(decode_record(raw)) == raw
+        entries = table.entries
+        assert entries is not None
+        assert link_table_from_entries(entries).raw == table.raw
+
+
+def test_each_matched_fixture_key_equals_its_records_key() -> None:
+    modules, keys = _fixture()
+    matched = [key for key in keys if key["module"] is not None]
+    for key in matched:
+        blob, table = modules[key["module"]]
+        record = _fixture_records(blob)[key["ordinal"]]
+        assert key["key"] == description_key(record, table)
+
+
+def test_no_fixture_record_gives_an_unmatched_key() -> None:
+    modules, keys = _fixture()
+    unmatched = {key["key"] for key in keys if key["module"] is None}
+    assert all(key["ordinal"] is None for key in keys if key["module"] is None)
+    for blob, table in modules:
+        for record in _fixture_records(blob):
+            assert description_key(record, table) not in unmatched
+
+
+def test_the_fixture_counts_equal_the_sanitizer_report() -> None:
+    modules, keys = _fixture()
+    records = sum(len(split_container(blob).records) for blob, _ in modules)
+    entries = sum(len(table.entries or ()) for _, table in modules)
+    matched = sum(key["module"] is not None for key in keys)
+    assert (len(modules), records, entries, len(keys), matched) == (27, 182, 16, 20, 8)

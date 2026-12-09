@@ -12,10 +12,16 @@ import asyncio
 import base64
 import json
 import sys
+from collections.abc import Sequence
+from dataclasses import replace
+from datetime import UTC, datetime
+from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 import modules
 import pytest
+import sanitize_logic_records
 import set_object
 import smoke_test
 from conftest import (
@@ -45,6 +51,19 @@ from ampio_mqtt._protocol import (
     DEVICE_API_LIST_PAYLOAD,
     DEVICE_API_LIST_REQUEST,
     DEVICE_API_LIST_TOPIC,
+)
+from ampio_mqtt.logic import LogicSnapshot, SnapshotObject, dump_snapshot
+from ampio_mqtt.logic._codec import (
+    ConditionRecord,
+    LinkEntry,
+    LinkTable,
+    TermSpec,
+    build_record,
+    decode_record,
+    description_key,
+    encode_record,
+    link_table_from_entries,
+    split_container,
 )
 
 API_TOPIC = f"ampio/control/{USER}/api"
@@ -526,3 +545,598 @@ async def test_modules_watch_counts_the_modules_that_reported(
     printed = capsys.readouterr().out
     assert "after  voltage  temperature  of 1" in printed
     assert "     0s        0            0" in printed
+
+
+# --- sanitize_logic_records ----------------------------------------------------
+
+
+def _b64(raw: bytes) -> str:
+    return base64.b64encode(raw).decode("ascii")
+
+
+def _record(**change: Any) -> ConditionRecord:
+    """An invented record: a mac trigger with one term and a short action."""
+    fields: dict[str, Any] = {
+        "trigger": 0x0A0B0C,
+        "broadcast_type": 0x37,
+        "function": 0,
+        "terms": [TermSpec(2, 3, 0x5A, 0x6B)],
+        "destination": 0x40,
+        "action_function": 5,
+        "action_data": bytes([0x11, 0x22, 0x33]),
+    }
+    return build_record(**{**fields, **change})
+
+
+def _entry(address: int, flags: int = 0, broadcast_type: int = 0x37) -> LinkEntry:
+    """A link entry on ``address``, ``flags`` over bits 5-7 of byte 3."""
+    return LinkEntry(
+        address.to_bytes(4, "little")[:3]
+        + bytes([flags | address >> 24, broadcast_type, 0x52])
+    )
+
+
+def _table(*entries: LinkEntry) -> bytes:
+    return link_table_from_entries(entries).raw
+
+
+def _device(
+    *records: ConditionRecord,
+    links: bytes = b"",
+    protocol: int = 24,
+    remainder: bytes = b"",
+) -> dict[str, object]:
+    """A device entry with the fields a capture carries beside the logic."""
+    blob = b"".join(encode_record(record) for record in records) + remainder
+    return {
+        "macProd": 0x3C4D,
+        "macUser": 0x3C4D,
+        "typ": 7,
+        "protocol": protocol,
+        "name": _b64(b"Kuchnia"),
+        "conditions": _b64(blob),
+        "linkedConditions": _b64(links),
+        "descriptions": _b64(b"\x0e\x00\x0b\x00\x01\x00\x00\x00\x00\x00Lamp"),
+    }
+
+
+def _row(key: str, row_id: int = 1) -> dict[str, object]:
+    """A data table row with a description value."""
+    body = json.dumps({"created": 1700000000000, "description": "Front door"})
+    return {"id": row_id, "key": key, "type": 0, "value": _b64(body.encode())}
+
+
+def _capture(
+    *devices: dict[str, object], rows: Sequence[dict[str, object]] = ()
+) -> LogicSnapshot:
+    return LogicSnapshot(
+        captured_at=datetime(2026, 12, 8, 9, 30, tzinfo=UTC),
+        library="0.81.0",
+        server_version="4.1.2",
+        bundle=None,
+        device_list={"devices": list(devices)},
+        data={"List": list(rows), "Status": "OK", "Time": 1},
+        flag_conditions={"List": [], "Status": "OK", "Time": 1},
+        scenes={"List": []},
+        objects=(SnapshotObject(5, "Hall light", "przekaznik", "leaf_0_3c4d_8_0_1"),),
+    )
+
+
+def _fixture(capture: LogicSnapshot) -> dict[str, Any]:
+    text, _ = sanitize_logic_records.build(capture)
+    document: dict[str, Any] = json.loads(text)
+    return document
+
+
+def _module_records(document: dict[str, Any], index: int) -> list[ConditionRecord]:
+    blob = base64.b64decode(document["modules"][index]["conditions"])
+    return [decode_record(raw) for raw in split_container(blob).records]
+
+
+def _module_table(document: dict[str, Any], index: int) -> LinkTable:
+    return LinkTable(base64.b64decode(document["modules"][index]["links"]))
+
+
+ADDRESSES = {0: 0, 1: 1, 0x0A0B0C: 0x1000, 0x1A0B0C0D: 0x1001}
+
+
+def test_the_sanitizer_keeps_the_flags_counts_and_types() -> None:
+    record = _record(
+        broadcast_type=0x99, extra_types=bytes([0x21, 0x22]), middle_function=9
+    )
+    record = replace(record, flags=record.flags | 0x08, extra_count=0x05)
+    clean = sanitize_logic_records.sanitize_record(record, ADDRESSES)
+    assert (clean.flags, clean.extra_count) == (0x98, 0x05)
+    assert (clean.broadcast_type, clean.extra_types) == (0x99, bytes([0x21, 0x22]))
+
+
+@pytest.mark.parametrize(
+    ("head", "expected"),
+    [
+        (bytes([0x00, 0x0A, 0x0B, 0x0C]), bytes([0x00, 0x00, 0x10, 0x00])),
+        (bytes([0xBA, 0x0B, 0x0C, 0x0D]), bytes([0xA0, 0x00, 0x10, 0x01])),
+        (bytes([0x80, 0x00, 0x00, 0x01]), bytes([0x80, 0x00, 0x00, 0x01])),
+        (bytes([0x20, 0x00, 0x00, 0x00]), bytes([0x20, 0x00, 0x00, 0x00])),
+    ],
+)
+def test_the_sanitizer_remaps_a_mac_head_and_keeps_its_flag_bits(
+    head: bytes, expected: bytes
+) -> None:
+    record = replace(_record(), head=head)
+    assert sanitize_logic_records.sanitize_record(record, ADDRESSES).head == expected
+
+
+@pytest.mark.parametrize("head", [bytes([0x40]), bytes([0xC0]), bytes([0x7F])])
+def test_the_sanitizer_keeps_an_event_head(head: bytes) -> None:
+    record = replace(_record(), head=head)
+    assert sanitize_logic_records.sanitize_record(record, ADDRESSES).head == head
+
+
+def test_the_sanitizer_keeps_the_id_the_links_and_the_function() -> None:
+    record = _record(id=0xBEEF, links=bytes([3, 9, 14]), links_or=True, function=1)
+    clean = sanitize_logic_records.sanitize_record(record, ADDRESSES)
+    assert clean.id_bytes == bytes([0xEF, 0xBE])
+    assert (clean.link_byte, clean.link_indices) == (0x13, bytes([3, 9, 14]))
+    assert clean.function == 1
+
+
+@pytest.mark.parametrize(
+    ("head", "function", "data"),
+    [
+        (b"", 0, bytes([0x23, 0x5A, 0x6B, 0x85, 0x7C, 0x8D])),
+        (b"", 3, bytes([0x92, 0x34, 0x12, 0x78, 0x56])),
+        (b"", 4, bytes([0x91, 0xFF, 0xFF, 0xFB, 0xFF])),
+        (b"", 6, bytes([0x13, 0x24, 0x35, 0x46, 0x57, 0x68])),
+        (b"", 7, bytes([0x19, 0x2A, 0x3B, 0x4C, 0x5D, 0x6E])),
+        (b"", 0, b""),
+        (b"", 6, b""),
+        (b"", 9, b""),
+        (bytes([0x40]), 2, bytes([0x82, 0xFF, 0xFF, 0x2C, 0x01])),
+    ],
+)
+def test_the_sanitizer_keeps_the_trigger_data(
+    head: bytes, function: int, data: bytes
+) -> None:
+    record = replace(
+        _record(), head=head or _record().head, function=function, data=data
+    )
+    assert sanitize_logic_records.sanitize_record(record, ADDRESSES).data == data
+
+
+@pytest.mark.parametrize(
+    ("middle", "tail", "expected"),
+    [
+        (0, "", ""),
+        (1, "a1 a2", "00 a2"),
+        (2, "a1 a2 a3 a4", "00 00 a3 a4"),
+        (3, "a1", "00"),
+        (4, "", ""),
+        (5, "a1 a2", "00 a2"),
+        (7, "a1 a2 a3 a4", "00 00 a3 a4"),
+        (8, "a1 a2 a3 a4 a5 a6", "00 00 00 a4 a5 a6"),
+        (9, "a1", "a1"),
+        (12, "", ""),
+    ],
+)
+def test_the_sanitizer_keeps_the_middle_values_and_zeroes_the_rest_of_the_tail(
+    middle: int, tail: str, expected: str
+) -> None:
+    record = replace(_record(), flags=middle << 4, tail=bytes.fromhex(tail))
+    clean = sanitize_logic_records.sanitize_record(record, ADDRESSES)
+    assert clean.tail == bytes.fromhex(expected)
+
+
+@pytest.mark.parametrize(
+    ("action_head", "expected"),
+    [
+        (bytes([0x4A]), bytes([0x40])),
+        (bytes([0x00]), bytes([0x00])),
+        (bytes([0xE7]), bytes([0xE0])),
+        (bytes([0xF7, 0x33]), bytes([0xF0, 0x33])),
+        (bytes([0xF0, 0xC5]), bytes([0xF0, 0xC5])),
+    ],
+)
+def test_the_sanitizer_zeroes_the_action_function_and_keeps_the_destination(
+    action_head: bytes, expected: bytes
+) -> None:
+    record = replace(_record(), action_head=action_head)
+    clean = sanitize_logic_records.sanitize_record(record, ADDRESSES)
+    assert clean.action_head == expected
+
+
+@pytest.mark.parametrize("data", [b"", bytes([0x11]), bytes([0x11, 0x22, 0xFF] * 7)])
+def test_the_sanitizer_zeroes_the_action_data(data: bytes) -> None:
+    record = replace(_record(), action_data=data)
+    clean = sanitize_logic_records.sanitize_record(record, ADDRESSES)
+    assert clean.action_data == bytes(len(data))
+
+
+def test_the_sanitizer_zeroes_the_container_remainder() -> None:
+    record = _record()
+    document = _fixture(_capture(_device(record, remainder=bytes([0x05, 0x99, 0xFF]))))
+    blob = base64.b64decode(document["modules"][0]["conditions"])
+    assert blob[len(encode_record(record)) :] == bytes(3)
+
+
+def test_a_link_entry_keeps_its_flag_bits_broadcast_type_byte_and_bit() -> None:
+    entry = _entry(0x1A0B0C0D, flags=0xE0, broadcast_type=0x99)
+    clean = sanitize_logic_records.sanitize_entry(entry, ADDRESSES)
+    assert clean.raw == bytes([0x01, 0x10, 0x00, 0xE0, 0x99, 0x52])
+    assert (clean.address, clean.negated, clean.byte_number, clean.bit) == (
+        0x1001,
+        True,
+        2,
+        5,
+    )
+
+
+def test_addresses_0_and_1_stay() -> None:
+    zero, one = _record(trigger=0), _record(trigger=1)
+    table = _table(_entry(0, flags=0x80), _entry(1))
+    linked = _record(
+        trigger=1, links=bytes([0, 1]), action_function=0, action_data=bytes(3)
+    )
+    key = description_key(linked, LinkTable(table))
+    document = _fixture(_capture(_device(zero, one, links=table), rows=[_row(key)]))
+    assert [r.address for r in _module_records(document, 0)] == [0, 1]
+    assert _module_table(document, 0).raw == table
+    assert document["keys"][0]["key"] == key
+
+
+def test_one_address_maps_to_one_invented_address_in_heads_links_and_keys() -> None:
+    record = _record(trigger=0x0A0B0C)
+    table = _table(_entry(0x0A0B0C, flags=0x80))
+    linked = _record(trigger=0x0A0B0C, links=bytes([0]), action_data=b"\x01")
+    key = description_key(linked, LinkTable(table))
+    document = _fixture(
+        _capture(_device(record), _device(links=table), rows=[_row(key)])
+    )
+    assert _module_records(document, 0)[0].address == 0x1000
+    entries = _module_table(document, 1).entries
+    assert entries is not None and [e.address for e in entries] == [0x1000]
+    parsed = sanitize_logic_records.parse_key(document["keys"][0]["key"])
+    assert parsed.record.address == 0x1000
+    assert [e.address for e in parsed.links] == [0x1000]
+
+
+def test_addresses_are_numbered_heads_then_links_then_keys() -> None:
+    first = _device(
+        _record(trigger=0x0D0D0D), links=_table(_entry(0x0A0A0A), _entry(0x0D0D0D))
+    )
+    second = _device(
+        _record(trigger=0x0B0B0B), links=_table(_entry(0x0E0E0E), _entry(1))
+    )
+    loose = _record(trigger=0x0C0C0C, links=bytes([0]))
+    key = description_key(loose, LinkTable(_table(_entry(0x0F0F0F))))
+    capture = sanitize_logic_records.read_capture(
+        *sanitize_logic_records.read_snapshot(_capture(first, second, rows=[_row(key)]))
+    )
+    assert sanitize_logic_records.address_map(capture) == {
+        0: 0,
+        1: 1,
+        0x0D0D0D: 0x1000,
+        0x0B0B0B: 0x1001,
+        0x0A0A0A: 0x1002,
+        0x0E0E0E: 0x1003,
+        0x0C0C0C: 0x1004,
+        0x0F0F0F: 0x1005,
+    }
+
+
+def test_a_key_is_sanitized_exactly_like_its_record() -> None:
+    record = _record(
+        id=0x0405,
+        links=bytes([1, 0]),
+        middle_function=8,
+        middle_seconds=60.0,
+        destination=0x101,
+        action_function=3,
+    )
+    record = replace(record, tail=bytes([0xA1, 0xA2, 0xA3]) + record.tail[3:])
+    table = _table(_entry(0x1A0B0C0D, flags=0x80), _entry(0x0A0B0C))
+    key = description_key(record, LinkTable(table))
+    document = _fixture(_capture(_device(record, links=table), rows=[_row(key)]))
+    found = _module_records(document, 0)[0]
+    assert document["keys"] == [
+        {
+            "key": description_key(found, _module_table(document, 0)),
+            "module": 0,
+            "ordinal": 0,
+        }
+    ]
+    addresses = {0: 0, 1: 1, 0x0A0B0C: 0x1000, 0x1A0B0C0D: 0x1001}
+    clean = sanitize_logic_records.sanitize_record(record, addresses)
+    entries = LinkTable(table).entries
+    assert entries is not None
+    clean_table = link_table_from_entries(
+        [sanitize_logic_records.sanitize_entry(e, addresses) for e in entries]
+    )
+    assert document["keys"][0]["key"] == description_key(clean, clean_table)
+
+
+def test_an_unmatched_key_is_sanitized_like_a_record() -> None:
+    loose = _record(trigger=0x1A0B0C0D, id=9, links=bytes([0]), action_function=7)
+    table = _table(_entry(0x0A0B0C))
+    key = description_key(loose, LinkTable(table))
+    document = _fixture(_capture(_device(_record()), rows=[_row(key)]))
+    clean = sanitize_logic_records.sanitize_record(loose, ADDRESSES)
+    clean_table = _table(
+        sanitize_logic_records.sanitize_entry(_entry(0x0A0B0C), ADDRESSES)
+    )
+    assert document["keys"] == [
+        {
+            "key": description_key(clean, LinkTable(clean_table)),
+            "module": None,
+            "ordinal": None,
+        }
+    ]
+
+
+def test_a_key_names_the_first_record_it_matched() -> None:
+    record, other = _record(), _record(action_data=b"\x09")
+    rows = [
+        _row(description_key(other, LinkTable(b""))),
+        _row("conditionGroup_2"),
+        _row(description_key(record, LinkTable(b""))),
+        _row(description_key(record, LinkTable(b"")), row_id=2),
+    ]
+    document = _fixture(
+        _capture(_device(other), _device(), _device(record, record), rows=rows)
+    )
+    assert [(k["module"], k["ordinal"]) for k in document["keys"]] == [
+        (0, 0),
+        (1, 0),
+        (1, 0),
+    ]
+
+
+def test_only_entries_with_conditions_or_links_become_modules() -> None:
+    document = _fixture(
+        _capture(
+            _device(),
+            _device(_record(), protocol=23),
+            {"macProd": 9, "protocol": 24},
+            _device(links=_table(_entry(0x0A0B0C)), protocol=25),
+        )
+    )
+    assert [m["protocol"] for m in document["modules"]] == [23, 25]
+
+
+def test_the_fixture_holds_only_blobs_links_protocols_and_keys() -> None:
+    record = _record()
+    key = description_key(record, LinkTable(b""))
+    text, _ = sanitize_logic_records.build(
+        _capture(_device(record), rows=[_row(key), _row("conditionGroup_1")])
+    )
+    document = json.loads(text)
+    assert set(document) == {"modules", "keys"}
+    assert set(document["modules"][0]) == {"protocol", "conditions", "links"}
+    assert set(document["keys"][0]) == {"key", "module", "ordinal"}
+    assert len(document["keys"]) == 1
+    assert text == json.dumps(document, indent=2, sort_keys=True) + "\n"
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        bytes.fromhex("0a 08 80 41 10 00 82 ff 05 00"),  # a field past the tail
+        bytes.fromhex("09 09 00 41 10 00 82 ff 05"),  # no action head
+        bytes.fromhex("0b 0a 00 41 10 00 82 ff 05 00 f0"),  # a cut escaped head
+    ],
+)
+def test_a_record_that_does_not_decode_is_refused(raw: bytes) -> None:
+    with pytest.raises(sanitize_logic_records.Refused) as caught:
+        sanitize_logic_records.build(_capture(_device(remainder=raw)))
+    assert caught.value.counts == {sanitize_logic_records.RECORD: 1}
+
+
+@pytest.mark.parametrize(
+    ("head", "function", "data"),
+    [
+        (b"", 0, bytes(4)),
+        (b"", 1, bytes(5)),
+        (b"", 2, bytes(3)),
+        (b"", 5, bytes(7)),
+        (b"", 6, bytes(5)),
+        (b"", 7, bytes(7)),
+        (b"", 8, bytes(1)),
+        (b"", 9, bytes(6)),
+        (bytes([0x40]), 0, bytes(2)),
+    ],
+)
+def test_trigger_data_that_does_not_parse_is_refused(
+    head: bytes, function: int, data: bytes
+) -> None:
+    record = replace(
+        _record(), head=head or _record().head, function=function, data=data
+    )
+    with pytest.raises(sanitize_logic_records.Refused) as caught:
+        sanitize_logic_records.build(_capture(_device(record)))
+    assert caught.value.counts == {sanitize_logic_records.DATA: 1}
+
+
+def test_a_protocol_25_module_with_conditions_is_refused() -> None:
+    with pytest.raises(sanitize_logic_records.Refused) as caught:
+        sanitize_logic_records.build(_capture(_device(_record(), protocol=25)))
+    assert caught.value.counts == {sanitize_logic_records.PROTOCOL: 1}
+
+
+@pytest.mark.parametrize("size", [1, 5, 7, 13])
+def test_a_link_table_that_is_not_well_formed_is_refused(size: int) -> None:
+    with pytest.raises(sanitize_logic_records.Refused) as caught:
+        sanitize_logic_records.build(_capture(_device(links=bytes(size))))
+    assert caught.value.counts == {sanitize_logic_records.LINKS: 1}
+
+
+_TRIGGER = _b64(bytes.fromhex("00 00 0a 0b 0c 37 00 b2 5a 6b"))
+_ACTION = _b64(bytes([0x40, 0, 0, 0]))
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        f"0|{_TRIGGER}",  # no action part
+        f"0|{_TRIGGER}|",  # an empty action part
+        f"0|!!|{_ACTION}",  # not base64
+        f"0|{_TRIGGER}|{_ACTION}_tmp",  # a suffix base64 does not hold
+        f"0|{_TRIGGER}|{_ACTION}|{_b64(bytes(5))}",  # a short link part
+        f"0|{_b64(bytes([0x80, 0x00]))}|{_ACTION}",  # a trigger past the tail
+        f"0|{_TRIGGER}|{_b64(bytes(243))}",  # 255 bytes
+        f"0|{_TRIGGER}|{_b64(bytes(260))}",  # past a length byte
+    ],
+)
+def test_a_key_part_that_does_not_parse_is_refused(key: str) -> None:
+    assert key.startswith("0|")
+    with pytest.raises(sanitize_logic_records.Refused) as caught:
+        sanitize_logic_records.build(_capture(rows=[_row(key)]))
+    assert caught.value.counts == {sanitize_logic_records.KEY: 1}
+
+
+def test_a_key_with_trigger_data_that_does_not_parse_is_refused() -> None:
+    bad = replace(_record(), data=bytes(4))
+    with pytest.raises(sanitize_logic_records.Refused) as caught:
+        sanitize_logic_records.build(
+            _capture(rows=[_row(description_key(bad, LinkTable(b"")))])
+        )
+    assert caught.value.counts == {sanitize_logic_records.DATA: 1}
+
+
+def test_every_refusal_is_counted_by_kind() -> None:
+    bad = replace(_record(), data=bytes(4))
+    capture = _capture(
+        _device(bad, bad, links=bytes(3)),
+        _device(_record(), protocol=26),
+        _device(_record(), links=bytes(7)),
+        rows=[_row("0|!!|!!"), _row("0|")],
+    )
+    with pytest.raises(sanitize_logic_records.Refused) as caught:
+        sanitize_logic_records.build(capture)
+    assert caught.value.counts == {
+        sanitize_logic_records.DATA: 2,
+        sanitize_logic_records.LINKS: 2,
+        sanitize_logic_records.PROTOCOL: 1,
+        sanitize_logic_records.KEY: 2,
+    }
+
+
+def _run(tmp_path: Path, capture: LogicSnapshot) -> tuple[int, Path]:
+    """Run the tool's ``main`` over ``capture`` and return its code and output path."""
+    source = tmp_path / "snapshot.json"
+    source.write_text(dump_snapshot(capture), encoding="utf-8")
+    out = tmp_path / "logic_records.json"
+    code = sanitize_logic_records.main(["--snapshot", str(source), "--out", str(out)])
+    return code, out
+
+
+def test_a_refusal_stops_the_tool_before_it_writes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    bad = replace(_record(), data=bytes(4))
+    code, out = _run(tmp_path, _capture(_device(bad, bad), rows=[_row("0|!!|!!")]))
+    assert code == 1 and not out.exists()
+    printed = capsys.readouterr()
+    assert printed.out == ""
+    assert printed.err.splitlines() == [
+        f"refused: {sanitize_logic_records.KEY}: 1",
+        f"refused: {sanitize_logic_records.DATA}: 2",
+    ]
+
+
+def test_a_key_that_meets_a_record_only_after_sanitizing_stops_the_tool(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    record = _record(action_data=b"\x05")
+    stale = description_key(_record(action_data=b"\x06"), LinkTable(b""))
+    code, out = _run(tmp_path, _capture(_device(record), rows=[_row(stale)]))
+    assert code == 1 and not out.exists()
+    assert capsys.readouterr().err == (
+        f"check failed: {sanitize_logic_records.UNMATCHED_KEY}\n"
+    )
+
+
+def test_a_key_that_misses_its_record_stops_the_tool(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def untouched(key: Any, addresses: Any) -> Any:
+        return key
+
+    monkeypatch.setattr(sanitize_logic_records, "sanitize_key", untouched)
+    record = _record()
+    key = description_key(record, LinkTable(b""))
+    code, out = _run(tmp_path, _capture(_device(record), rows=[_row(key)]))
+    assert code == 1 and not out.exists()
+    assert capsys.readouterr().err == (
+        f"check failed: {sanitize_logic_records.MATCHED_KEY}\n"
+    )
+
+
+def test_a_real_address_in_the_output_stops_the_tool(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    capture = _capture(_device(_record(trigger=0x2000), _record(trigger=0x1000)))
+    code, out = _run(tmp_path, capture)
+    assert code == 1 and not out.exists()
+    assert capsys.readouterr().err == (f"check failed: {sanitize_logic_records.LEAK}\n")
+
+
+def test_the_window_count_finds_a_real_address_left_in_kept_bytes() -> None:
+    real = _record(trigger=0x0A0B0C0D)
+    event = replace(
+        _record(trigger=None, function=2, terms=[]),
+        data=bytes([0x82, 0x0D, 0x0C, 0x0B, 0x0A]),
+    )
+    _, report = sanitize_logic_records.build(_capture(_device(real, event)))
+    assert report.windows == 1
+
+
+def test_the_sanitizer_needs_both_flags(capsys: pytest.CaptureFixture[str]) -> None:
+    for argv in ([], ["--snapshot", "s.json"], ["--out", "o.json"]):
+        with pytest.raises(SystemExit) as caught:
+            sanitize_logic_records.parse_args(argv)
+        assert caught.value.code == 2
+    assert "required" in capsys.readouterr().err
+
+
+def test_the_sanitizer_help_gives_its_purpose_flags_and_an_example(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit) as caught:
+        sanitize_logic_records.parse_args(["--help"])
+    assert caught.value.code == 0
+    printed = capsys.readouterr().out
+    assert "sanitized copy" in printed
+    assert "--snapshot PATH" in printed and "--out PATH" in printed
+    assert (
+        "uv run python tools/sanitize_logic_records.py --snapshot snapshot.json "
+        "--out tests/data/logic_records.json"
+    ) in printed
+
+
+def test_the_sanitizer_writes_the_fixture_and_prints_counts_only(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    linked = _record(links=bytes([0]))
+    table = _table(_entry(0x1A0B0C0D))
+    rows = [
+        _row(description_key(linked, LinkTable(table))),
+        _row(description_key(_record(trigger=0x0F0F0F), LinkTable(b""))),
+    ]
+    capture = _capture(_device(_record(), linked, links=table), _device(), rows=rows)
+    code, out = _run(tmp_path, capture)
+    assert code == 0
+    document = json.loads(out.read_text(encoding="utf-8"))
+    assert [(k["module"], k["ordinal"]) for k in document["keys"]] == [
+        (0, 1),
+        (None, None),
+    ]
+    assert capsys.readouterr().out.splitlines() == [
+        "modules: 1",
+        "records: 2",
+        "link entries: 1",
+        "keys: 2 (1 matched, 1 unmatched)",
+        "addresses remapped: 3",
+        "leak check: passed",
+        "real-address windows: 0",
+    ]
