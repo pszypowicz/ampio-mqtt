@@ -11,6 +11,10 @@ import argparse
 import asyncio
 import base64
 import json
+import os
+import resource
+import signal
+import subprocess
 import sys
 from collections.abc import Sequence
 from dataclasses import replace
@@ -585,12 +589,13 @@ def _device(
     links: bytes = b"",
     protocol: int = 24,
     remainder: bytes = b"",
+    mac: int = 0x3C4D,
 ) -> dict[str, object]:
     """A device entry with the fields a capture carries beside the logic."""
     blob = b"".join(encode_record(record) for record in records) + remainder
     return {
-        "macProd": 0x3C4D,
-        "macUser": 0x3C4D,
+        "macProd": mac,
+        "macUser": mac + 1,
         "typ": 7,
         "protocol": protocol,
         "name": _b64(b"Kuchnia"),
@@ -654,12 +659,13 @@ def test_the_sanitizer_keeps_the_flags_counts_and_types() -> None:
     ("head", "expected"),
     [
         (bytes([0x00, 0x0A, 0x0B, 0x0C]), bytes([0x00, 0x00, 0x10, 0x00])),
-        (bytes([0xBA, 0x0B, 0x0C, 0x0D]), bytes([0xA0, 0x00, 0x10, 0x01])),
+        (bytes([0xBA, 0x0B, 0x0C, 0x0D]), bytes([0x80, 0x00, 0x10, 0x01])),
         (bytes([0x80, 0x00, 0x00, 0x01]), bytes([0x80, 0x00, 0x00, 0x01])),
-        (bytes([0x20, 0x00, 0x00, 0x00]), bytes([0x20, 0x00, 0x00, 0x00])),
+        (bytes([0x20, 0x00, 0x00, 0x00]), bytes([0x00, 0x00, 0x00, 0x00])),
+        (bytes([0xA0, 0x00, 0x00, 0x01]), bytes([0x80, 0x00, 0x00, 0x01])),
     ],
 )
-def test_the_sanitizer_remaps_a_mac_head_and_keeps_its_flag_bits(
+def test_the_sanitizer_remaps_a_mac_head_and_zeroes_its_undefined_bit(
     head: bytes, expected: bytes
 ) -> None:
     record = replace(_record(), head=head)
@@ -689,7 +695,8 @@ def test_the_sanitizer_keeps_the_id_the_links_and_the_function() -> None:
         (b"", 6, bytes([0x13, 0x24, 0x35, 0x46, 0x57, 0x68])),
         (b"", 7, bytes([0x19, 0x2A, 0x3B, 0x4C, 0x5D, 0x6E])),
         (b"", 0, b""),
-        (b"", 6, b""),
+        (b"", 5, b""),
+        (b"", 8, b""),
         (b"", 9, b""),
         (bytes([0x40]), 2, bytes([0x82, 0xFF, 0xFF, 0x2C, 0x01])),
     ],
@@ -758,15 +765,32 @@ def test_the_sanitizer_zeroes_the_container_remainder() -> None:
     assert blob[len(encode_record(record)) :] == bytes(3)
 
 
-def test_a_link_entry_keeps_its_flag_bits_broadcast_type_byte_and_bit() -> None:
-    entry = _entry(0x1A0B0C0D, flags=0xE0, broadcast_type=0x99)
+@pytest.mark.parametrize(("flags", "kept"), [(0xE0, 0x80), (0x80, 0x80), (0x60, 0x00)])
+def test_a_link_entry_keeps_its_negation_bit_broadcast_type_byte_and_bit(
+    flags: int, kept: int
+) -> None:
+    entry = _entry(0x1A0B0C0D, flags=flags, broadcast_type=0x99)
     clean = sanitize_logic_records.sanitize_entry(entry, ADDRESSES)
-    assert clean.raw == bytes([0x01, 0x10, 0x00, 0xE0, 0x99, 0x52])
+    assert clean.raw == bytes([0x01, 0x10, 0x00, kept, 0x99, 0x52])
     assert (clean.address, clean.negated, clean.byte_number, clean.bit) == (
         0x1001,
-        True,
+        bool(kept),
         2,
         5,
+    )
+
+
+def test_a_key_loses_the_undefined_bits_like_its_record() -> None:
+    record = replace(_record(links=bytes([0])), head=bytes([0xA0, 0x0A, 0x0B, 0x0C]))
+    table = _table(_entry(0x1A0B0C0D, flags=0xE0))
+    key = description_key(record, LinkTable(table))
+    document = _fixture(_capture(_device(record, links=table), rows=[_row(key)]))
+    parsed = sanitize_logic_records.parse_key(document["keys"][0]["key"])
+    assert parsed.record.head == bytes([0x80, 0x00, 0x10, 0x00])
+    assert [entry.raw[3] for entry in parsed.links] == [0x80]
+    found = _module_records(document, 0)[0]
+    assert document["keys"][0]["key"] == description_key(
+        found, _module_table(document, 0)
     )
 
 
@@ -939,6 +963,9 @@ def test_a_record_that_does_not_decode_is_refused(raw: bytes) -> None:
         (b"", 5, bytes(7)),
         (b"", 6, bytes(5)),
         (b"", 7, bytes(7)),
+        (b"", 6, b""),
+        (b"", 7, b""),
+        (b"", 6, bytes(6) + bytes(6)),
         (b"", 8, bytes(1)),
         (b"", 9, bytes(6)),
         (bytes([0x40]), 0, bytes(2)),
@@ -992,8 +1019,13 @@ def test_a_key_part_that_does_not_parse_is_refused(key: str) -> None:
     assert caught.value.counts == {sanitize_logic_records.KEY: 1}
 
 
-def test_a_key_with_trigger_data_that_does_not_parse_is_refused() -> None:
-    bad = replace(_record(), data=bytes(4))
+@pytest.mark.parametrize(
+    ("function", "data"), [(0, bytes(4)), (6, b""), (7, b""), (7, bytes(5))]
+)
+def test_a_key_with_trigger_data_that_does_not_parse_is_refused(
+    function: int, data: bytes
+) -> None:
+    bad = replace(_record(), function=function, data=data)
     with pytest.raises(sanitize_logic_records.Refused) as caught:
         sanitize_logic_records.build(
             _capture(rows=[_row(description_key(bad, LinkTable(b"")))])
@@ -1081,14 +1113,151 @@ def test_a_real_address_in_the_output_stops_the_tool(
     assert capsys.readouterr().err == (f"check failed: {sanitize_logic_records.LEAK}\n")
 
 
-def test_the_window_count_finds_a_real_address_left_in_kept_bytes() -> None:
-    real = _record(trigger=0x0A0B0C0D)
-    event = replace(
-        _record(trigger=None, function=2, terms=[]),
-        data=bytes([0x82, 0x0D, 0x0C, 0x0B, 0x0A]),
+def test_an_invented_address_that_is_a_device_mac_stops_the_tool(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, out = _run(tmp_path, _capture(_device(_record(trigger=0x2000), mac=0x1000)))
+    assert code == 1 and not out.exists()
+    assert capsys.readouterr().err == (f"check failed: {sanitize_logic_records.LEAK}\n")
+
+
+def test_an_address_neither_kept_nor_invented_stops_the_tool(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    remap = sanitize_logic_records.sanitize_entry
+
+    def stray(entry: LinkEntry, addresses: Any) -> LinkEntry:
+        return LinkEntry(bytes([0x34, 0x12, 0x00]) + remap(entry, addresses).raw[3:])
+
+    monkeypatch.setattr(sanitize_logic_records, "sanitize_entry", stray)
+    capture = _capture(_device(_record(), links=_table(_entry(0x0A0B0C))))
+    code, out = _run(tmp_path, capture)
+    assert code == 1 and not out.exists()
+    assert capsys.readouterr().err == (f"check failed: {sanitize_logic_records.LEAK}\n")
+
+
+def test_a_real_link_left_in_an_unmatched_key_stops_the_tool(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def record_only(key: Any, addresses: Any) -> Any:
+        return replace(
+            key, record=sanitize_logic_records.sanitize_record(key.record, addresses)
+        )
+
+    monkeypatch.setattr(sanitize_logic_records, "sanitize_key", record_only)
+    loose = _record(trigger=0x0E0E0E, links=bytes([0]))
+    key = description_key(loose, LinkTable(_table(_entry(0x0F0F0F))))
+    code, out = _run(tmp_path, _capture(_device(_record()), rows=[_row(key)]))
+    assert code == 1 and not out.exists()
+    assert capsys.readouterr().err == (f"check failed: {sanitize_logic_records.LEAK}\n")
+
+
+def _event(data: bytes, middle_function: int = 0) -> ConditionRecord:
+    """An event record of broadcast function 2 holding ``data``."""
+    record = _record(
+        trigger=None, function=2, terms=[], middle_function=middle_function
     )
-    _, report = sanitize_logic_records.build(_capture(_device(real, event)))
-    assert report.windows == 1
+    return replace(record, data=data)
+
+
+def _windows(
+    *devices: dict[str, object], rows: Sequence[dict[str, object]] = ()
+) -> int:
+    _, report = sanitize_logic_records.build(_capture(*devices, rows=rows))
+    return report.windows
+
+
+def test_the_window_count_reads_the_little_endian_order() -> None:
+    real = _record(trigger=0x0A0B0C0D)
+    assert _windows(_device(real, _event(bytes([0x82, 0x0D, 0x0C, 0x0B, 0x0A])))) == 1
+
+
+def test_the_window_count_reads_the_big_endian_order() -> None:
+    real = _record(trigger=0x0A0B0C0D)
+    assert _windows(_device(real, _event(bytes([0x82, 0x0A, 0x0B, 0x0C, 0x0D])))) == 1
+
+
+def test_the_window_count_masks_the_flag_bits() -> None:
+    real = _record(trigger=0x0A0B0C0D)
+    assert _windows(_device(real, _event(bytes([0x82, 0x0D, 0x0C, 0x0B, 0x2A])))) == 1
+
+
+def test_the_window_count_reads_the_last_window_of_a_part() -> None:
+    loose = _event(bytes([0x82, 0x0D, 0x0C, 0x0B, 0x0A]))
+    key = description_key(loose, LinkTable(b""))
+    device = _device(_record(), mac=0x0A0B0C0D)
+    assert _windows(device, rows=[_row(key)]) == 1
+
+
+def test_the_window_count_reads_the_key_parts() -> None:
+    loose = _event(bytes([0x82, 0x0D, 0x0C, 0x0B, 0x0A]), middle_function=9)
+    key = description_key(loose, LinkTable(b""))
+    device = _device(_record(), mac=0x0A0B0C0D)
+    assert _windows(device, rows=[_row(key)]) == 1
+
+
+def test_the_window_count_reads_the_link_tables() -> None:
+    table = _table(_entry(0x0A0B0C, flags=0x80))
+    assert _windows(_device(links=table, mac=0x00100080)) == 1
+
+
+def _failing_write(tmp_path: Path, old: str | None) -> subprocess.CompletedProcess[str]:
+    """Run the tool in a child whose file size limit stops the fixture write."""
+    source = tmp_path / "snapshot.json"
+    source.write_text(dump_snapshot(_capture(_device(_record()))), encoding="utf-8")
+    out = tmp_path / "logic_records.json"
+    if old is not None:
+        out.write_text(old, encoding="utf-8")
+
+    def limit() -> None:
+        signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+        resource.setrlimit(resource.RLIMIT_FSIZE, (80, 80))
+
+    tool = Path(sanitize_logic_records.__file__)
+    return subprocess.run(
+        [sys.executable, str(tool), "--snapshot", str(source), "--out", str(out)],
+        preexec_fn=limit,
+        capture_output=True,
+        text=True,
+        env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+        check=False,
+    )
+
+
+@pytest.mark.parametrize("old", [None, "an earlier fixture\n"])
+def test_a_failed_write_leaves_the_old_output_and_no_temporary_file(
+    tmp_path: Path, old: str | None
+) -> None:
+    result = _failing_write(tmp_path, old)
+    assert result.returncode != 0
+    assert "File too large" in result.stderr
+    out = tmp_path / "logic_records.json"
+    assert (out.read_text(encoding="utf-8") if out.exists() else None) == old
+    names = {"snapshot.json"} | (set() if old is None else {"logic_records.json"})
+    assert {path.name for path in tmp_path.iterdir()} == names
+
+
+def test_a_failed_replace_leaves_the_old_output_and_no_temporary_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = tmp_path / "logic_records.json"
+    out.write_text("an earlier fixture\n", encoding="utf-8")
+
+    def refuse(source: object, target: object) -> None:
+        raise OSError("no replace")
+
+    monkeypatch.setattr(sanitize_logic_records.os, "replace", refuse)
+    with pytest.raises(OSError, match="no replace"):
+        _run(tmp_path, _capture(_device(_record())))
+    assert out.read_text(encoding="utf-8") == "an earlier fixture\n"
+    assert {path.name for path in tmp_path.iterdir()} == {
+        "snapshot.json",
+        "logic_records.json",
+    }
 
 
 def test_the_sanitizer_needs_both_flags(capsys: pytest.CaptureFixture[str]) -> None:
@@ -1137,6 +1306,7 @@ def test_the_sanitizer_writes_the_fixture_and_prints_counts_only(
         "link entries: 1",
         "keys: 2 (1 matched, 1 unmatched)",
         "addresses remapped: 3",
+        "real addresses and macs checked: 5",
         "leak check: passed",
         "real-address windows: 0",
     ]

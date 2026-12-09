@@ -4,11 +4,13 @@
 The output keeps the conditions blob and the link table of each module, and
 the key of each condition description row. Nothing else of the snapshot
 reaches it. Each address other than 0 and 1 in a trigger head, a link entry
-or a key becomes an invented one. The action function, the action data and
-every tail byte outside the middle values become 0.
+or a key becomes an invented one. The bits the codec does not define, the
+action function, the action data and every tail byte outside the middle values
+become 0.
 
 The tool refuses a capture it cannot sanitize whole. It checks its output and
-writes nothing when a check fails. It prints counts only.
+writes nothing when a check fails. The output replaces the destination only
+once it is written whole. The tool prints counts only.
 """
 
 from __future__ import annotations
@@ -16,15 +18,19 @@ from __future__ import annotations
 import argparse
 import base64
 import json
+import os
 import sys
+import tempfile
 from collections import Counter
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 from ampio_mqtt.logic import LogicSnapshot, load_snapshot
 from ampio_mqtt.logic._codec import (
+    _FUNCTION_INT32,
+    _FUNCTION_TYPE_VALUE,
     CodecError,
     ConditionRecord,
     LinkEntry,
@@ -39,7 +45,11 @@ from ampio_mqtt.logic._codec import (
 
 KEPT = frozenset({0, 1})  # the addresses the output keeps as they are
 FIRST_INVENTED = 0x1000  # the n-th other address, from 0, becomes this + n
-_FLAG_BITS = 0xE0  # the bits above the address in its top byte
+_ADDRESS_BITS = 0x1FFFFFFF
+# The defined bits above the address: a head's disabled and event bits, and a
+# link entry's negation bit. Every other bit above the address becomes 0.
+_HEAD_FLAGS = 0xC0
+_LINK_FLAGS = 0x80
 
 # The refusals.
 PROTOCOL = "a module with protocol 25 or later holds conditions"
@@ -121,8 +131,9 @@ class Report:
     link_entries: int
     keys: int
     matched_keys: int
-    addresses: int  # the real addresses other than 0 and 1
-    windows: int  # 4-byte windows of the output that equal a real address
+    addresses: int  # the remapped addresses
+    real: int  # the remapped addresses and the device macs, other than 0 and 1
+    windows: int  # 4-byte windows of the output that hold a real address
 
     def lines(self) -> list[str]:
         return [
@@ -134,6 +145,7 @@ class Report:
                 f"{self.keys - self.matched_keys} unmatched)"
             ),
             f"addresses remapped: {self.addresses}",
+            f"real addresses and macs checked: {self.real}",
             "leak check: passed",
             f"real-address windows: {self.windows}",
         ]
@@ -156,15 +168,27 @@ def read_snapshot(snapshot: LogicSnapshot) -> tuple[list[Source], list[str]]:
     return sources, keys
 
 
+def device_macs(snapshot: LogicSnapshot) -> set[int]:
+    """Every integer factory and user mac in the device list, cut to 29 bits."""
+    return {
+        device[field] & _ADDRESS_BITS
+        for device in snapshot.device_list["devices"]
+        for field in ("macProd", "macUser")
+        if isinstance(device.get(field), int)
+    }
+
+
 def _check_data(record: ConditionRecord) -> None:
-    """Raise :class:`Refusal` unless the terms or the value read every data
-    byte. A view reads all of the data or none of it."""
-    if (
-        record.data
-        and not record.terms
-        and record.type_value is None
-        and record.int32_value is None
-    ):
+    """Raise :class:`Refusal` unless the views read every data byte and a
+    function that carries a value yields it. A view reads all of the data or
+    none of it."""
+    if record.function == _FUNCTION_TYPE_VALUE:
+        parsed = record.type_value is not None
+    elif record.function == _FUNCTION_INT32:
+        parsed = record.int32_value is not None
+    else:
+        parsed = not record.data or bool(record.terms)
+    if not parsed:
         raise Refusal(DATA)
 
 
@@ -277,12 +301,13 @@ def address_map(capture: Capture) -> dict[int, int]:
 def sanitize_record(
     record: ConditionRecord, addresses: Mapping[int, int]
 ) -> ConditionRecord:
-    """The record with its address remapped, and its action function, its
-    action data and the tail bytes outside the middle values set to 0."""
+    """The record with its address remapped, and its undefined head bit, its
+    action function, its action data and the tail bytes outside the middle
+    values set to 0."""
     head = record.head
     if record.address is not None:
         new = addresses[record.address]
-        head = bytes([head[0] & _FLAG_BITS | new >> 24]) + (new & 0xFFFFFF).to_bytes(
+        head = bytes([head[0] & _HEAD_FLAGS | new >> 24]) + (new & 0xFFFFFF).to_bytes(
             3, "big"
         )
     kept = record.middle_values
@@ -296,12 +321,12 @@ def sanitize_record(
 
 
 def sanitize_entry(entry: LinkEntry, addresses: Mapping[int, int]) -> LinkEntry:
-    """The entry with its address remapped."""
+    """The entry with its address remapped and its undefined bits set to 0."""
     new = addresses[entry.address]
     raw = entry.raw
     return LinkEntry(
         (new & 0xFFFFFF).to_bytes(3, "little")
-        + bytes([raw[3] & _FLAG_BITS | new >> 24])
+        + bytes([raw[3] & _LINK_FLAGS | new >> 24])
         + raw[4:]
     )
 
@@ -408,18 +433,18 @@ def dump_fixture(capture: Capture) -> str:
 
 def _holds_real(window: bytes, real: set[int]) -> bool:
     return (
-        int.from_bytes(window, "big") in real
-        or int.from_bytes(window, "little") in real
+        int.from_bytes(window, "big") & _ADDRESS_BITS in real
+        or int.from_bytes(window, "little") & _ADDRESS_BITS in real
     )
 
 
-def leak_check(text: str, addresses: Mapping[int, int]) -> int:
+def leak_check(text: str, addresses: Mapping[int, int], macs: Iterable[int]) -> int:
     """Decode the fixture text again and raise :class:`CheckFailed` unless
-    every address in it is 0, 1 or invented, and none is a real address other
-    than 0 and 1.
+    every address in it is 0, 1 or invented, and none is real. The real
+    addresses are the remapped ones and ``macs``, other than 0 and 1.
 
-    Returns the count of 4-byte windows in the fixture's bytes that equal a
-    real address other than 0 and 1, in either byte order.
+    Returns the count of 4-byte windows in the fixture's bytes that hold a
+    real address in either byte order, with the bits above it masked.
     """
     document: dict[str, Any] = json.loads(text)
     sources = [
@@ -432,8 +457,8 @@ def leak_check(text: str, addresses: Mapping[int, int]) -> int:
     ]
     texts = [key["key"] for key in document["keys"]]
     found = set(addresses_of(read_capture(sources, texts)))
-    real = set(addresses) - KEPT
-    invented = {addresses[address] for address in real}
+    invented = {addresses[address] for address in set(addresses) - KEPT}
+    real = (set(addresses) | set(macs)) - KEPT
     if not found <= KEPT | invented or found & real:
         raise CheckFailed(LEAK)
     chunks = [
@@ -459,7 +484,8 @@ def build(snapshot: LogicSnapshot) -> tuple[str, Report]:
     clean = sanitize(capture, addresses)
     self_check(clean)
     text = dump_fixture(clean)
-    windows = leak_check(text, addresses)
+    macs = device_macs(snapshot)
+    windows = leak_check(text, addresses, macs)
     return text, Report(
         modules=len(clean.modules),
         records=sum(len(module.records) for module in clean.modules),
@@ -467,8 +493,25 @@ def build(snapshot: LogicSnapshot) -> tuple[str, Report]:
         keys=len(clean.keys),
         matched_keys=sum(key.match is not None for key in clean.keys),
         addresses=len(addresses) - len(KEPT),
+        real=len((set(addresses) | macs) - KEPT),
         windows=windows,
     )
+
+
+def write_atomically(path: Path, text: str) -> None:
+    """Write ``text`` to a temporary file beside ``path``, then move it over
+    ``path``. On any failure the temporary file is removed and ``path`` stays
+    as it was."""
+    handle, temporary = tempfile.mkstemp(
+        dir=path.parent, prefix=f".{path.name}.", suffix=".tmp"
+    )
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as stream:
+            stream.write(text)
+        os.replace(temporary, path)
+    except BaseException:
+        os.unlink(temporary)
+        raise
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
@@ -519,7 +562,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     except CheckFailed as err:
         print(f"check failed: {err}", file=sys.stderr)
         return 1
-    args.out.write_text(text, encoding="utf-8")
+    write_atomically(args.out, text)
     for line in report.lines():
         print(line)
     return 0

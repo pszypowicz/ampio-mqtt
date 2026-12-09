@@ -809,6 +809,8 @@ def test_the_codec_reads_a_real_capture() -> None:
 # tools/sanitize_logic_records.py writes this fixture: real record shapes with
 # invented addresses. The pinned counts are the ones the tool prints for it.
 _FIXTURE = Path(__file__).parent / "data" / "logic_records.json"
+_REMAPPED = 27  # the tool's count of remapped addresses
+_INVENTED = range(0x1000, 0x1000 + _REMAPPED)
 
 
 def _fixture() -> tuple[list[tuple[bytes, LinkTable]], list[dict[str, Any]]]:
@@ -827,10 +829,98 @@ def _fixture_records(blob: bytes) -> list[ConditionRecord]:
     return [decode_record(raw) for raw in split_container(blob).records]
 
 
-def test_each_fixture_container_joins_back_to_its_blob() -> None:
+def _fixture_key(text: str) -> tuple[ConditionRecord, list[LinkEntry]]:
+    """A key's two record parts as one record, and its link entries."""
+    trigger, action, *links = [
+        base64.b64decode(part, validate=True) for part in text.split("|")[1:]
+    ]
+    prefix = bytes([2 + len(trigger) + len(action), 2 + len(trigger)])
+    return decode_record(prefix + trigger + action), [LinkEntry(raw) for raw in links]
+
+
+def _check_sanitized_record(record: ConditionRecord) -> None:
+    assert record.action_data == bytes(len(record.action_data))
+    assert record.action_function == 0
+    unread = record.tail[: len(record.tail) - len(record.middle_values)]
+    assert unread == bytes(len(unread))
+    if record.address is not None:
+        assert record.head[0] & 0x20 == 0
+        assert record.address in (0, 1) or record.address in _INVENTED
+
+
+def _check_sanitized_entry(entry: LinkEntry) -> None:
+    assert entry.raw[3] & 0x60 == 0
+    assert entry.address in (0, 1) or entry.address in _INVENTED
+
+
+def _check_sanitized_blob(blob: bytes) -> None:
+    container = split_container(blob)
+    assert container.remainder == bytes(len(container.remainder))
+    assert join_container(container) == blob
+    for raw in container.records:
+        _check_sanitized_record(decode_record(raw))
+
+
+_CLEAN = replace(decode_record(V1), head=h("00 00 10 00"), action_data=bytes(2))
+_CLEAN_ENTRY = h("00 10 00 80 0f 32")
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"action_data": h("00 01")},
+        {"action_head": h("05")},
+        {"action_head": h("f5 01")},
+        {"flags": 0x10, "tail": h("01 05")},
+        {"flags": 0x80, "tail": h("00 00 07 01 02 03")},
+        {"head": h("20 00 10 00")},
+        {"head": h("00 00 20 00")},
+        {"head": (0x1000 + _REMAPPED).to_bytes(4, "big")},
+    ],
+)
+def test_the_record_check_refuses_unsanitized_bytes(change: dict[str, Any]) -> None:
+    _check_sanitized_record(_CLEAN)
+    with pytest.raises(AssertionError):
+        _check_sanitized_record(replace(_CLEAN, **change))
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [h("00 10 00 a0 0f 32"), h("00 10 00 c0 0f 32"), h("00 20 00 80 0f 32")],
+)
+def test_the_link_entry_check_refuses_unsanitized_bytes(raw: bytes) -> None:
+    _check_sanitized_entry(LinkEntry(_CLEAN_ENTRY))
+    with pytest.raises(AssertionError):
+        _check_sanitized_entry(LinkEntry(raw))
+
+
+@pytest.mark.parametrize("remainder", [h("05"), h("00 07"), h("ff 00")])
+def test_the_blob_check_refuses_a_remainder_that_is_not_zero(remainder: bytes) -> None:
+    _check_sanitized_blob(encode_record(_CLEAN) + h("00 00"))
+    with pytest.raises(AssertionError):
+        _check_sanitized_blob(encode_record(_CLEAN) + remainder)
+
+
+def test_each_fixture_blob_is_sanitized() -> None:
     modules, _ = _fixture()
     for blob, _table in modules:
-        assert join_container(split_container(blob)) == blob
+        _check_sanitized_blob(blob)
+
+
+def test_each_fixture_link_entry_is_sanitized() -> None:
+    modules, _ = _fixture()
+    for _blob, table in modules:
+        for entry in table.entries or ():
+            _check_sanitized_entry(entry)
+
+
+def test_each_fixture_key_is_sanitized() -> None:
+    _, keys = _fixture()
+    for key in keys:
+        record, entries = _fixture_key(key["key"])
+        _check_sanitized_record(record)
+        for entry in entries:
+            _check_sanitized_entry(entry)
 
 
 def test_each_fixture_record_and_link_table_round_trips() -> None:
@@ -867,3 +957,18 @@ def test_the_fixture_counts_equal_the_sanitizer_report() -> None:
     entries = sum(len(table.entries or ()) for _, table in modules)
     matched = sum(key["module"] is not None for key in keys)
     assert (len(modules), records, entries, len(keys), matched) == (27, 182, 16, 20, 8)
+    addresses = {
+        record.address
+        for blob, _ in modules
+        for record in _fixture_records(blob)
+        if record.address is not None
+    }
+    addresses |= {
+        entry.address for _, table in modules for entry in table.entries or ()
+    }
+    for key in keys:
+        record, entries = _fixture_key(key["key"])
+        addresses |= {entry.address for entry in entries}
+        if record.address is not None:
+            addresses.add(record.address)
+    assert addresses - {0, 1} == set(_INVENTED)
