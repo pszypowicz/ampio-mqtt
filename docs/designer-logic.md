@@ -423,16 +423,16 @@ forms:
 
 #### Leaf predicate
 
-| Path                                      | Type                | Masked | Meaning                                                                   |
-| ----------------------------------------- | ------------------- | ------ | ------------------------------------------------------------------------- |
-| `conditions[].trigger.predicates[].leaf`  | `string`            | no     | The leaf key.                                                             |
-| `conditions[].trigger.predicates[].op`    | `string`            | no     | The name of the operator.                                                 |
-| `conditions[].trigger.predicates[].value` | `integer`, `number` | no     | The value that the leaf compares with, converted to the unit of the leaf. |
-| `conditions[].trigger.predicates[].unit`  | `string`, `null`    | no     | The unit of the value, or null.                                           |
-| `conditions[].trigger.predicates[].term`  | `integer`, `null`   | no     | The index of the term in `terms`, or null for a block.                    |
-| `conditions[].trigger.predicates[].via`   | `string`            | no     | Where the decoder found the layout.                                       |
-| `conditions[].trigger.predicates[].byte`  | `integer`, `null`   | no     | The byte that the state reads, or null for a block.                       |
-| `conditions[].trigger.predicates[].bit`   | `integer`, `null`   | no     | The first bit of the io in that byte, or null for a value or a block.     |
+| Path                                      | Type                | Masked | Meaning                                                                                                                                              |
+| ----------------------------------------- | ------------------- | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `conditions[].trigger.predicates[].leaf`  | `string`            | no     | The leaf key.                                                                                                                                        |
+| `conditions[].trigger.predicates[].op`    | `string`            | no     | The name of the operator.                                                                                                                            |
+| `conditions[].trigger.predicates[].value` | `integer`, `number` | no     | The value that the leaf compares with, converted to the unit of the leaf. A block keeps its raw value, but its `unit` is still the unit of the leaf. |
+| `conditions[].trigger.predicates[].unit`  | `string`, `null`    | no     | The unit of the leaf, or null.                                                                                                                       |
+| `conditions[].trigger.predicates[].term`  | `integer`, `null`   | no     | The index of the term in `terms`, or null for a block.                                                                                               |
+| `conditions[].trigger.predicates[].via`   | `string`            | no     | Where the decoder found the layout.                                                                                                                  |
+| `conditions[].trigger.predicates[].byte`  | `integer`, `null`   | no     | The byte that the state reads, or null for a block.                                                                                                  |
+| `conditions[].trigger.predicates[].bit`   | `integer`, `null`   | no     | The first bit of the io in that byte, or null for a value or a block.                                                                                |
 
 #### Raw predicate
 
