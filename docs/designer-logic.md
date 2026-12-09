@@ -473,6 +473,26 @@ forms:
 | `conditions[].middle.count`      | `integer`, `null` | no     | The count of the counting function, or null for another function.               |
 | `conditions[].middle.unverified` | `boolean`         | no     | True for the one function that Designer does not interpret.                     |
 
+The table below gives the label that Designer shows for each middle function.
+The column "When the action runs" comes from
+[Ampio's knowledge base](https://help.ampio.com/en/installer-tutorials/installer-kit-basic-information-and-configuration/).
+The module evaluates the middle function, so the decoder does not check these
+rules. The column "Fills" names the fields that the function gives a value.
+
+| Function             | Label in Designer             | When the action runs                                                                                           | Fills             |
+| -------------------- | ----------------------------- | -------------------------------------------------------------------------------------------------------------- | ----------------- |
+| `simple`             | Simple                        | When the condition becomes true.                                                                               | nothing           |
+| `aboveTime`          | Duration measurement          | Only after the condition stays true for `time_s`.                                                              | `time_s`          |
+| `counter`            | Count occurences              | For a multiple press. Designer counts the occurrences of the condition, up to 255.                             | `time_s`, `count` |
+| `differentPrevState` | Condition changed             | The knowledge base gives no rule.                                                                              | nothing           |
+| `negation`           | Negation                      | When the condition becomes false.                                                                              | nothing           |
+| `belowTime`          | Maximum impulse time          | For a short press, when the condition stays true for less than `time_s`.                                       | `time_s`          |
+| `event`              | None                          | The knowledge base gives no rule.                                                                              | nothing           |
+| `eventCnt`           | None                          | The knowledge base gives no rule. Designer does not offer this function, and it shows the condition as Simple. | nothing           |
+| `aboveTimeLong`      | Duration measurement          | As for `aboveTime`. Designer writes this form when the time is more than 25.5 seconds.                         | `time_s`          |
+| `differentPrev`      | Compare with the previous one | The knowledge base gives no rule.                                                                              | nothing           |
+| `unknown_<n>`        | None                          | The knowledge base gives no rule. Designer shows the condition as Simple.                                      | nothing           |
+
 ### Link
 
 | Path                        | Type     | Masked | Meaning                                       |

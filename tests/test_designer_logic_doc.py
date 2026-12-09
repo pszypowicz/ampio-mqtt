@@ -65,7 +65,13 @@ from ampio_mqtt.logic._actions._decode import REGISTRY, decode_data
 from ampio_mqtt.logic._actions._layout import Context
 from ampio_mqtt.logic._catalogue import action_fallback, broadcast_set
 from ampio_mqtt.logic._checks import _CODES
-from ampio_mqtt.logic._codec import ConditionRecord, Int32Value, encode_record
+from ampio_mqtt.logic._codec import (
+    MIDDLE_FUNCTION_NAMES,
+    MIDDLE_TAIL,
+    ConditionRecord,
+    Int32Value,
+    encode_record,
+)
 from ampio_mqtt.logic._graph_integrations import _FIELDS, _TRIGGERS
 from ampio_mqtt.logic._graph_scenes import _KNOWN_VERBS, _NUMERIC_VERBS, _PIN_VERBS
 from ampio_mqtt.logic._legacy import check_names
@@ -645,6 +651,8 @@ _FIELDS_HEADING = "Integration fields"
 _FIELDS_HEADER = ("Field", "Integrations", "Masked form")
 _VERBS_HEADING = "Scene actions"
 _VERBS_HEADER = ("Verbs", "Args")
+_MIDDLE_HEADING = "Middle function"
+_MIDDLE_HEADER = ("Function", "Label in Designer", "When the action runs", "Fills")
 _UNSUPPORTED_REASONS = "Unsupported entry reasons"
 _ACTION_REASONS = "Undecoded action reasons"
 _REASONS_HEADER = ("Reason", "When")
@@ -823,6 +831,49 @@ def test_the_verb_table_names_each_verb_group() -> None:
     ]
 
 
+def middle_fills() -> dict[str, frozenset[str]]:
+    """The fields that each middle function name fills, read from a record
+    of that function with a nonzero tail."""
+    fills: dict[str, frozenset[str]] = {}
+    for middle, name in MIDDLE_FUNCTION_NAMES.items():
+        record = ConditionRecord(
+            flags=middle << 4,
+            extra_count=None,
+            head=bytes(4),
+            broadcast_type=0x10,
+            extra_types=b"",
+            id_bytes=b"",
+            link_byte=None,
+            link_indices=b"",
+            function=0,
+            data=b"",
+            tail=bytes([1]) * MIDDLE_TAIL[middle],
+            action_head=b"\x00",
+            action_data=b"",
+        )
+        filled = {"time_s"} if record.middle_seconds is not None else set()
+        if record.middle_count is not None:
+            filled.add("count")
+        fills[re.sub(r"_[0-9]+$", "_<n>", name)] = frozenset(filled)
+    return fills
+
+
+def check_middle(text: str) -> None:
+    """The middle function table names each function once, with the fields
+    that the function fills."""
+    body = _table(text, _MIDDLE_HEADING, _MIDDLE_HEADER)
+    documented: dict[str, frozenset[str]] = {}
+    for cells in body:
+        name = _name(cells[0])
+        assert name not in documented, f"{name} is listed twice"
+        documented[name] = frozenset(_NAME.findall(cells[3]))
+    assert documented == middle_fills()
+
+
+def test_the_middle_table_names_each_function_and_its_fields() -> None:
+    check_middle(_PAGE.read_text())
+
+
 def test_the_witnesses_reach_every_integration_kind_and_trigger() -> None:
     entries = [
         entry for masked, _ in witness_graphs() for entry in masked["integrations"]
@@ -883,6 +934,7 @@ PINS: list[tuple[Callable[[str], None], str, int, str, str]] = [
     (check_snapshot, "server_version", 3, "yes", "no"),
     (_graph_check, "conditions[].ref", 2, "string", "integer"),
     (_graph_check, "conditions[].key", 3, "yes", "no"),
+    (check_middle, "counter", 4, "`count`", "`raw`"),
 ]
 
 
