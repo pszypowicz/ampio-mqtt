@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import http.client
 import re
@@ -16,9 +17,15 @@ _ASSET = re.compile(r"/assets/index-[A-Za-z0-9_-]+\.js(?![A-Za-z0-9_.-])")
 _MAX_NAMED_BUNDLES = 3
 _MAX_LENGTH_DIGITS = 18
 
-# The download connects to the M-SERV directly and ignores the proxy settings
-# in the environment.
-_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+@functools.cache
+def _opener() -> urllib.request.OpenerDirector:
+    """The download opener, built on the first download and kept.
+
+    It connects to the M-SERV directly and ignores the proxy settings in the
+    environment.
+    """
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 class BundleFetchError(Exception):
@@ -60,7 +67,7 @@ def fetch_bundle(
 
 def _get(url: str, timeout: float, limit: int) -> bytes:
     try:
-        with _OPENER.open(url, timeout=timeout) as response:
+        with _opener().open(url, timeout=timeout) as response:
             length = response.headers.get("Content-Length")
             data = bytes(response.read(limit))
     except urllib.error.HTTPError as err:

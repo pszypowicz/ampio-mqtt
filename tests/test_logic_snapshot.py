@@ -367,8 +367,8 @@ def test_load_refuses_a_malformed_snapshot(
 
 # The logic package may import the standard library, itself and the error
 # base. It refuses the connection, the store, the client and the standard
-# network modules, because it is pure and synchronous. The URL parser only
-# splits text, so it is the one network-package module it may import.
+# network modules, because it works offline. The URL parser only splits text,
+# so it is the one network-package module it may import.
 _ALLOWED_OWN = ("ampio_mqtt.logic", "ampio_mqtt.errors")
 _NETWORK = ("asyncio", "http", "socket", "ssl", "urllib")
 _URL_PARSER = "urllib.parse"

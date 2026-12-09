@@ -616,7 +616,7 @@ _REF = BundleRef(asset=_FETCHED.asset, sha256=_FETCHED.sha256)
 _ADMIN_CONN = Connection(host="h", port=1883, username=None, password="p")
 _CAPTURED = LogicSnapshot(
     captured_at=datetime(2026, 11, 19, 10, 0, 0, tzinfo=UTC),
-    library="0.80.0",
+    library="0.81.0",
     server_version="4.1.2",
     bundle=None,
     device_list={"devices": [{"macProd": 1, "macUser": 1, "conditions": "AA=="}]},
@@ -877,6 +877,22 @@ def test_a_reader_that_closes_early_leaves_no_traceback(tmp_path: Path) -> None:
         )
     finally:
         os.close(write)
+    assert (result.returncode, result.stderr) == (0, b"")
+
+
+def test_importing_the_cli_does_not_build_the_download_opener() -> None:
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import ampio_mqtt.cli, ampio_mqtt.cli._bundle as b; "
+                "assert b._opener.cache_info().currsize == 0"
+            ),
+        ],
+        capture_output=True,
+        check=False,
+    )
     assert (result.returncode, result.stderr) == (0, b"")
 
 

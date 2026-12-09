@@ -375,6 +375,31 @@ async def test_retained_raw_state_is_replayed_without_live_health(
         await client.disconnect()
 
 
+async def test_logic_snapshot_writes_a_snapshot_over_a_real_broker(
+    broker: Broker, tmp_path: Path
+) -> None:
+    bundle = (Path(__file__).parent / "data" / "mini_bundle.js").read_bytes()
+    fetched = FetchedBundle(
+        asset="index-Ab12_c.js", data=bundle, sha256=hashlib.sha256(bundle).hexdigest()
+    )
+    out = tmp_path / "snapshot.json"
+    args = build_parser().parse_args(
+        ["logic", "snapshot", "--out", str(out), "--cache-dir", str(tmp_path / "cache")]
+    )
+    conn = Connection(host=_HOST, port=broker.port, username=None, password=_PASSWORD)
+    async with responding(broker, "admin"):
+        code = await asyncio.to_thread(
+            _logic.run_snapshot, args, conn, {}, fetch=lambda _host: fetched
+        )
+    assert code == 0
+    assert stat.S_IMODE(out.stat().st_mode) == 0o600
+    captured = load_snapshot(out.read_text(encoding="utf-8"))
+    assert captured.bundle == BundleRef(asset=fetched.asset, sha256=fetched.sha256)
+    assert captured.device_list == _DEVICE_LIST
+    assert captured.flag_conditions == _LOGIC_TABLES["flag_conditions"]
+    assert [obj.id for obj in captured.objects] == [5]
+
+
 async def test_logic_analyze_writes_its_three_files(
     broker: Broker, tmp_path: Path
 ) -> None:
