@@ -47,19 +47,20 @@ row on either class: `AmpioObject.address.mac` carries the key (see
 
 ## What AmpioAdminClient adds
 
-| Member                                                                                | Wire source                              | Complete when                                    |
-| ------------------------------------------------------------------------------------- | ---------------------------------------- | ------------------------------------------------ |
-| `modules`, `mserv`, `module_for()`                                                    | `config/devices`                         | `wait_for_initial_discovery()` returns True      |
-| `resolve_records()`                                                                   | `device_api/to/list`, `config/locations` | when the call returns                            |
-| `records`, `cover_parameters`                                                         | the sweep, by object id                  | when `resolve_records()` returns                 |
-| `module_records`, `capabilities`, `panel_settings`                                    | the sweep, by mac                        | when `resolve_records()` returns                 |
-| `last_sweep`                                                                          | the sweep                                | when `resolve_records()` returns                 |
-| `lock_target()`                                                                       | the sweep, `address` and `modules`       | when `resolve_records()` returns                 |
-| `fetch_locations()`                                                                   | `config/locations`                       | when the call returns                            |
-| `block_opening()`, `unblock_opening()`, `block_closing()`, `unblock_closing()`        | `ampio/to/<mac>/raw`                     | after a sweep filled the capability map          |
-| `buzz()`, `buzz_pattern()`, `buzz_stop()`                                             | `ampio/to/<mac>/raw`                     | when `wait_for_initial_discovery()` returns True |
-| `identify()`, `identify_stop()`                                                       | `ampio/to/<mac>/raw`                     | when `wait_for_initial_discovery()` returns True |
-| `set_panel_backlight()`, `set_panel_status_light()`, `lock_panel()`, `unlock_panel()` | `ampio/to/<mac>/raw`                     | when `wait_for_initial_discovery()` returns True |
+| Member                                                                                | Wire source                                                                    | Complete when                                    |
+| ------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ | ------------------------------------------------ |
+| `modules`, `mserv`, `module_for()`                                                    | `config/devices`                                                               | `wait_for_initial_discovery()` returns True      |
+| `resolve_records()`                                                                   | `device_api/to/list`, `config/locations`                                       | when the call returns                            |
+| `records`, `cover_parameters`                                                         | the sweep, by object id                                                        | when `resolve_records()` returns                 |
+| `module_records`, `capabilities`, `panel_settings`                                    | the sweep, by mac                                                              | when `resolve_records()` returns                 |
+| `last_sweep`                                                                          | the sweep                                                                      | when `resolve_records()` returns                 |
+| `lock_target()`                                                                       | the sweep, `address` and `modules`                                             | when `resolve_records()` returns                 |
+| `fetch_locations()`                                                                   | `config/locations`                                                             | when the call returns                            |
+| `capture_logic()`                                                                     | `device_api/to/list`, `config/data`, `config/flag_conditions`, `config/scenes` | when the call returns                            |
+| `block_opening()`, `unblock_opening()`, `block_closing()`, `unblock_closing()`        | `ampio/to/<mac>/raw`                                                           | after a sweep filled the capability map          |
+| `buzz()`, `buzz_pattern()`, `buzz_stop()`                                             | `ampio/to/<mac>/raw`                                                           | when `wait_for_initial_discovery()` returns True |
+| `identify()`, `identify_stop()`                                                       | `ampio/to/<mac>/raw`                                                           | when `wait_for_initial_discovery()` returns True |
+| `set_panel_backlight()`, `set_panel_status_light()`, `lock_panel()`, `unlock_panel()` | `ampio/to/<mac>/raw`                                                           | when `wait_for_initial_discovery()` returns True |
 
 The admin client overrides `turn_on()`, `turn_off()`, `switch()` and the untimed
 form of `set_value()` for one case. A binary or open-collector output on a CAN

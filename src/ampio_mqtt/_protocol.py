@@ -482,6 +482,19 @@ def parse_locations(data: Mapping[str, Any]) -> dict[int, str]:
     return out
 
 
+def verbatim_rows(surface: str) -> Callable[[Mapping[str, Any]], Mapping[str, Any]]:
+    """A parse gate that checks the ``List`` envelope and keeps the reply whole.
+
+    ``surface`` names the table in the refusal message.
+    """
+
+    def parse(data: Mapping[str, Any]) -> Mapping[str, Any]:
+        require_rows(data, surface)
+        return data
+
+    return parse
+
+
 @dataclass(slots=True, frozen=True)
 class OutputDescription:
     """One per-output entry of a module's CAN-resident description record."""
@@ -584,13 +597,14 @@ def parse_capability_blob(raw: object) -> dict[int, int]:
     return {blob[i]: blob[i + 1] for i in range(0, len(blob), 2)}
 
 
-def parse_device_list(payload: str) -> tuple[DeviceRecord, ...] | None:
-    """Every device of a ``device_api/from/list`` reply, with its record.
+def parse_device_list(payload: str) -> DeviceList | None:
+    """A ``device_api/from/list`` reply: the decoded reply and every record.
 
     None when the payload is not a JSON object with a ``devices`` list. A
     device without a ``descriptions`` field reads empty - no descriptions
     written. A device whose ids do not parse or whose ``descriptions``
-    blob is unreadable is left out, so it counts as unlisted.
+    blob is unreadable is left out of ``devices``, so it counts as
+    unlisted. ``envelope`` keeps every device and every field.
     """
     try:
         data = json.loads(payload)
@@ -616,7 +630,7 @@ def parse_device_list(payload: str) -> tuple[DeviceRecord, ...] | None:
                 params=_decode_blob(item.get("params")),
             )
         )
-    return tuple(out)
+    return DeviceList(devices=tuple(out), envelope=data)
 
 
 # Designer's cleared-entry form, live-proven: a clear never deletes the
@@ -1293,6 +1307,36 @@ ENDPOINTS: tuple[Endpoint, ...] = (
         tier=AccessTier.ADMIN,
         parses=parse_locations,
     ),
+    # The tables the logic capture keeps verbatim: Designer's key-value
+    # store (condition and group names), the integrations, and the scene
+    # table with every column. On-demand, never part of discovery.
+    Endpoint(
+        "config_data",
+        "config",
+        "data",
+        "config",
+        "data",
+        tier=AccessTier.ADMIN,
+        parses=verbatim_rows("Designer data table"),
+    ),
+    Endpoint(
+        "flag_conditions",
+        "config",
+        "flag_conditions",
+        "config",
+        "flag_conditions",
+        tier=AccessTier.ADMIN,
+        parses=verbatim_rows("integrations table"),
+    ),
+    Endpoint(
+        "config_scenes",
+        "config",
+        "scenes",
+        "config",
+        "scenes",
+        tier=AccessTier.ADMIN,
+        parses=verbatim_rows("scene table"),
+    ),
 )
 
 ENDPOINT_BY_NAME: dict[str, Endpoint] = {ep.name: ep for ep in ENDPOINTS}
@@ -1743,9 +1787,12 @@ class DiagnosticsReport:
 
 @dataclass(slots=True, frozen=True)
 class DeviceList:
-    """Every device's parsed record from a device_api list reply."""
+    """A device_api list reply: every device's parsed record and the reply."""
 
     devices: tuple[DeviceRecord, ...]
+    # The reply decoded from JSON and otherwise untouched. The logic
+    # capture keeps it verbatim.
+    envelope: dict[str, Any]
 
 
 @dataclass(slots=True, frozen=True)
@@ -1827,8 +1874,7 @@ class Router:
             # An empty payload is a retained clear, not a digest.
             return CatalogueDigest(keyword=parts[4], digest=digest) if digest else None
         if topic == DEVICE_API_LIST_TOPIC:
-            devices = parse_device_list(payload)
-            return None if devices is None else DeviceList(devices=devices)
+            return parse_device_list(payload)
         if len(parts) < 4 or parts[0] != "ampio" or parts[1] != "from":
             return None
         try:

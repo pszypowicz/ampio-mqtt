@@ -648,6 +648,54 @@ def test_the_admin_client_subscribes_to_the_raw_tree_and_the_digests() -> None:
     assert "ampio/fromDB/admin/config/devices" in filters
     assert "ampio/fromDB/admin/md5/devices" in filters
     assert "device_api/from/list" in filters
+    assert "ampio/fromDB/admin/config/data" in filters
+    assert "ampio/fromDB/admin/config/flag_conditions" in filters
+    assert "ampio/fromDB/admin/config/scenes" in filters
+
+
+def test_diagnostics_keep_only_the_row_count_of_a_logic_table() -> None:
+    """An integration row can carry a webhook URL, so no row content stays."""
+    client = _admin_client()
+    feed(
+        client,
+        "ampio/fromDB/admin/config/flag_conditions",
+        json.dumps(
+            {
+                "List": [{"id": 1, "ipAddr": "http://example.invalid/hook"}],
+                "Status": "OK",
+                "Time": 1,
+            }
+        ),
+    )
+    summary = client.diagnostics_snapshot()["last_payloads"]["flag_conditions"]
+    assert summary == json.dumps({"row_count": 1})
+
+
+async def test_the_logic_tables_stay_out_of_discovery_and_refresh() -> None:
+    """A retained table reply updates only its summary, and a refresh asks
+    for none of the three tables."""
+    broker = FakeBroker()
+    client = make_admin_client(broker)
+    await client.connect(timeout=2.0, discovery_timeout=0.01)
+    try:
+        feed(
+            client,
+            "ampio/fromDB/admin/config/scenes",
+            json.dumps({"List": []}),
+            retain=True,
+        )
+        summaries = client.diagnostics_snapshot()["last_payloads"]
+        assert summaries["config_scenes"] == json.dumps({"row_count": 0})
+        broker.published.clear()
+        await client.refresh()
+        asked = {
+            payload
+            for topic, payload in broker.published
+            if topic == "ampio/control/admin/config"
+        }
+        assert asked == {b"devices"}
+    finally:
+        await client.disconnect()
 
 
 def test_dispatch_updates_last_message_at() -> None:

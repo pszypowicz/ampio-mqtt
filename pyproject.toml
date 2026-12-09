@@ -34,6 +34,9 @@ discovery = ["zeroconf>=0.142"]
 Homepage = "https://github.com/pszypowicz/ampio-mqtt"
 Issues = "https://github.com/pszypowicz/ampio-mqtt/issues"
 
+[project.scripts]
+ampio-mqtt = "ampio_mqtt.cli:main"
+
 # PEP 735 dev tooling; not part of the published package's metadata.
 # ruff is pinned exactly so a new release cannot break CI without a
 # reviewed bump (dependabot proposes them).

@@ -12,6 +12,84 @@ The prior 1.x.x stream (`1.0.0` through `1.7.0`) was a development series cut
 while the HA integration was taking shape; it has been retired in favour of the
 explicit beta posture above and is no longer the supported upgrade path.
 
+## 0.81.0
+
+This release reads the logic that an installer builds in Ampio Designer, and it
+checks that logic. The wheel now installs the `ampio-mqtt` command. Its `logic`
+commands capture the logic as the administrator account, decode it into one JSON
+graph and write the findings. `docs/designer-logic.md` describes these
+documents.
+
+`ampio-mqtt probe` replaces `tools/dump.py`, which this release removes.
+
+### Added
+
+- **The `ampio-mqtt` command, and `ampio-mqtt probe` (#336).** The wheel now
+  installs a console script, so the tools run without a clone. `probe` takes
+  over from `tools/dump.py`. It keeps the flags other than `--password`, the
+  defaults and the line layout. The password comes from `AMPIO_PASSWORD` or
+  `--password-stdin`. A broker error prints on stderr. A topic that is not valid
+  MQTT, or an output file that cannot be opened, stops the run before it
+  connects, with exit code 2. A payload always prints on one line, with its line
+  breaks, tabs, backslashes, control characters and non-UTF-8 bytes escaped. A
+  negative count or a duration of 0 or less exits with code 2. Ctrl-C ends the
+  run with exit code 130. `docs/command-line.md` lists the commands and the rule
+  that the command line changes only by addition.
+- **`AmpioAdminClient.capture_logic()` and `ampio_mqtt.logic` (#336).** The call
+  captures the logic an installer builds in Designer. It reads every module's
+  conditions and link table from the device list, the Designer key-value table,
+  the integrations table and the scene table. It returns them as a
+  `LogicSnapshot`, with the objects the client holds and the server version. The
+  replies stay as the M-SERV sent them, so a later release can decode an old
+  snapshot again. A snapshot holds the integration secrets verbatim.
+  `SnapshotObject` holds one object of a snapshot, and `BundleRef` names the
+  bundle that the snapshot was captured under. `dump_snapshot()` and
+  `load_snapshot()` write and read the `ampio-logic-snapshot/1` JSON form that
+  `SNAPSHOT_FORMAT` names, and `load_snapshot()` raises `SnapshotError` for a
+  file that breaks the format.
+- **`ampio-mqtt logic catalogue` and `ampio-mqtt logic snapshot` (#336).**
+  `logic catalogue` reads the Designer bundle from the M-SERV or from a file,
+  extracts its function catalogue without running it, and keeps it in a cache
+  keyed by the bundle's hash. A later run for the same bundle uses the cached
+  catalogue, and `--refresh` extracts it again and replaces the cache entry. A
+  bundle whose catalogue this release cannot read gives exit code 3, and an
+  unusable `--bundle` file or cache entry gives exit code 4. `logic snapshot`
+  captures the Designer logic from the live M-SERV as the administrator account,
+  with a reference to the bundle it was captured under. The snapshot file holds
+  integration secrets verbatim, so the command creates it readable by its owner
+  only. `ampio_mqtt.logic` adds `extract_catalogue()`, `Catalogue`,
+  `dump_catalogue()` and `load_catalogue()`, `CatalogueError`, and the cache
+  helpers `cached_catalogue()`, `store_catalogue()` and `default_cache_dir()`.
+  The records of a `Catalogue` are `SpecialFunction`, `SubFunction`,
+  `FunctionEntry`, `ActionId`, `ActionFallback`, `BroadcastLayout` and
+  `TableLayout`. A catalogue file records its `CATALOGUE_SCHEMA` and the
+  `EXTRACTOR` version that read it. `capture_logic()` raises `SnapshotError` for
+  a reply that UTF-8 cannot encode.
+- **`ampio-mqtt logic decode`, `logic check` and `logic analyze` (#336).**
+  `logic decode` reads a snapshot file and writes the logic graph, using the
+  catalogue of the bundle that the snapshot names. It masks the values that can
+  hold secrets or show when an installer edited the logic, and `--reveal` writes
+  them verbatim. `logic check` reads a graph file and writes the findings. A
+  finding does not change the exit code. `logic analyze` captures, decodes and
+  checks in one run as the administrator account, and writes `snapshot.json`,
+  `graph.json` and `findings.json` into `--out-dir`. A bundle whose catalogue
+  this release cannot extract, or a catalogue without a name that the decoder
+  uses, gives exit code 3. An input file that a command cannot use gives exit
+  code 4. `docs/designer-logic.md` describes the snapshot, the graph, the
+  masking and the findings.
+- **The logic graph and its checks in `ampio_mqtt.logic` (#336).** `decode()`
+  turns a `LogicSnapshot` and a `Catalogue` into a `LogicGraph`, which holds the
+  `ampio-logic-graph/1` document. `check()` returns the `Finding` tuple of a
+  graph, and `dump_findings()` writes it as the `ampio-logic-findings/1` JSON
+  text. `dump_graph()` writes a graph as JSON text, and `load_graph()` reads it
+  and raises `GraphError` for a document that is not a usable graph.
+  `cached_bundle()` and `store_bundle()` read and write the bundle copy in the
+  cache, keyed by its SHA-256 hash.
+
+### Removed
+
+- **`tools/dump.py` and its `--password` flag.** Use `ampio-mqtt probe`.
+
 ## 0.80.1
 
 This release lets a tool that reads annotations at runtime resolve `classify()`.

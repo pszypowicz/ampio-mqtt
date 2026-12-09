@@ -4,15 +4,18 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import shutil
 import socket
+import stat
 from collections.abc import AsyncIterator
 from pathlib import Path
+from typing import Any
 
 import aiomqtt
 import pytest
-from conftest import details, devices, info, params_table, snapshot
+from conftest import decodable, details, devices, info, params_table, snapshot
 
 from ampio_mqtt import (
     AmpioAdminClient,
@@ -22,10 +25,50 @@ from ampio_mqtt import (
     AvailabilityChanged,
     ObjectUpdated,
 )
+from ampio_mqtt._protocol import (
+    DEVICE_API_LIST_PAYLOAD,
+    DEVICE_API_LIST_REQUEST,
+    DEVICE_API_LIST_TOPIC,
+)
+from ampio_mqtt.cli import _logic, build_parser
+from ampio_mqtt.cli._bundle import FetchedBundle
+from ampio_mqtt.cli._common import Connection
+from ampio_mqtt.logic import (
+    BundleRef,
+    extract_catalogue,
+    load_graph,
+    load_snapshot,
+    store_catalogue,
+)
 
 pytestmark = pytest.mark.mqtt
 _HOST = "127.0.0.1"
 _PASSWORD = "synthetic-test-password"
+# The logic the admin capture reads: two modules that share the user mac of the
+# configured module, and an integration with a URL to mask.
+_DEVICE_LIST: dict[str, Any] = {
+    "devices": [
+        {"macProd": 0xC0DE, "macUser": 10, "protocol": 23, "conditions": "AA=="},
+        {"macProd": 0xC0DF, "macUser": 10, "protocol": 23, "conditions": "AA=="},
+    ]
+}
+_LOGIC_TABLES: dict[str, dict[str, Any]] = {
+    "data": {"List": [{"id": 1, "key": "conditionGroup_1", "type": 0, "value": None}]},
+    "flag_conditions": {
+        "List": [
+            {
+                "id": 7,
+                "nrFlagi": 60003,
+                "wymuszenie": "zdarzenie",
+                "akcja": "url_execute",
+                "ipAddr": "http://example.invalid/hook",
+                "wartosc": 0,
+                "value1": "",
+            }
+        ]
+    },
+    "scenes": {"List": []},
+}
 
 
 class Broker:
@@ -149,13 +192,14 @@ async def responding(
         "leafId": "0_a_76_0_0",
         "funkcja": 1,
     }
+    control, replies = f"ampio/control/{username}", f"ampio/fromDB/{username}"
     table = {
-        ("info", ""): (
-            "data/info",
+        (f"{control}/info", ""): (
+            f"{replies}/data/info",
             info(userId=-1 if username == "admin" else 7, serverVersion="1865"),
         ),
-        ("states", ""): (
-            "data/states",
+        (f"{control}/states", ""): (
+            f"{replies}/data/states",
             snapshot()
             if state is None
             else snapshot(
@@ -167,21 +211,37 @@ async def responding(
                 }
             ),
         ),
-        ("config", "devices"): ("config/devices", devices({"id": 2, "mac": 10})),
-        ("data", "devices"): ("data/devices", details(row)),
-        ("data", "params_devices"): ("data/params_devices", params_table({"id": 5})),
+        (f"{control}/config", "devices"): (
+            f"{replies}/config/devices",
+            devices({"id": 2, "mac": 10}),
+        ),
+        (f"{control}/data", "devices"): (f"{replies}/data/devices", details(row)),
+        (f"{control}/data", "params_devices"): (
+            f"{replies}/data/params_devices",
+            params_table({"id": 5}),
+        ),
+        **{
+            (f"{control}/config", name): (
+                f"{replies}/config/{name}",
+                json.dumps(reply),
+            )
+            for name, reply in _LOGIC_TABLES.items()
+        },
+        (DEVICE_API_LIST_REQUEST, DEVICE_API_LIST_PAYLOAD.decode()): (
+            DEVICE_API_LIST_TOPIC,
+            json.dumps(_DEVICE_LIST),
+        ),
     }
     async with broker.session(username) as session:
-        await session.subscribe(f"ampio/control/{username}/+", qos=1)
+        await session.subscribe(f"{control}/+", qos=1)
+        await session.subscribe(DEVICE_API_LIST_REQUEST, qos=1)
 
         async def respond() -> None:
             async for message in session.messages:
-                key = (str(message.topic).rsplit("/", 1)[1], message.payload.decode())
+                key = (str(message.topic), message.payload.decode())
                 if key in table:
-                    suffix, payload = table[key]
-                    await session.publish(
-                        f"ampio/fromDB/{username}/{suffix}", payload, qos=1
-                    )
+                    topic, payload = table[key]
+                    await session.publish(topic, payload, qos=1)
 
         task = asyncio.create_task(respond())
         try:
@@ -313,3 +373,69 @@ async def test_retained_raw_state_is_replayed_without_live_health(
             assert client.modules[2].last_seen is None
     finally:
         await client.disconnect()
+
+
+async def test_logic_snapshot_writes_a_snapshot_over_a_real_broker(
+    broker: Broker, tmp_path: Path
+) -> None:
+    bundle = (Path(__file__).parent / "data" / "mini_bundle.js").read_bytes()
+    fetched = FetchedBundle(
+        asset="index-Ab12_c.js", data=bundle, sha256=hashlib.sha256(bundle).hexdigest()
+    )
+    out = tmp_path / "snapshot.json"
+    args = build_parser().parse_args(
+        ["logic", "snapshot", "--out", str(out), "--cache-dir", str(tmp_path / "cache")]
+    )
+    conn = Connection(host=_HOST, port=broker.port, username=None, password=_PASSWORD)
+    async with responding(broker, "admin"):
+        code = await asyncio.to_thread(
+            _logic.run_snapshot, args, conn, {}, fetch=lambda _host: fetched
+        )
+    assert code == 0
+    assert stat.S_IMODE(out.stat().st_mode) == 0o600
+    captured = load_snapshot(out.read_text(encoding="utf-8"))
+    assert captured.bundle == BundleRef(asset=fetched.asset, sha256=fetched.sha256)
+    assert captured.device_list == _DEVICE_LIST
+    assert captured.flag_conditions == _LOGIC_TABLES["flag_conditions"]
+    assert [obj.id for obj in captured.objects] == [5]
+
+
+async def test_logic_analyze_writes_its_three_files(
+    broker: Broker, tmp_path: Path
+) -> None:
+    bundle = (Path(__file__).parent / "data" / "mini_bundle.js").read_bytes()
+    fetched = FetchedBundle(
+        asset="index-Ab12_c.js", data=bundle, sha256=hashlib.sha256(bundle).hexdigest()
+    )
+    cache, out_dir = tmp_path / "cache", tmp_path / "analysis"
+    store_catalogue(cache, decodable(extract_catalogue(bundle)))
+    args = build_parser().parse_args(
+        ["logic", "analyze", "--out-dir", str(out_dir), "--cache-dir", str(cache)]
+    )
+    conn = Connection(host=_HOST, port=broker.port, username=None, password=_PASSWORD)
+    async with responding(broker, "admin"):
+        code = await asyncio.to_thread(
+            _logic.run_analyze, args, conn, {}, fetch=lambda _host: fetched
+        )
+    assert code == 0
+    names = ("findings.json", "graph.json", "snapshot.json")
+    assert sorted(path.name for path in out_dir.iterdir()) == list(names)
+    for name in names:
+        assert stat.S_IMODE((out_dir / name).stat().st_mode) == 0o600
+    captured = load_snapshot((out_dir / "snapshot.json").read_text(encoding="utf-8"))
+    assert captured.bundle == BundleRef(asset=fetched.asset, sha256=fetched.sha256)
+    assert captured.device_list == _DEVICE_LIST
+    assert captured.flag_conditions == _LOGIC_TABLES["flag_conditions"]
+    assert [obj.id for obj in captured.objects] == [5]
+    graph = load_graph((out_dir / "graph.json").read_text(encoding="utf-8")).document
+    assert graph["revealed"] is False
+    assert [module["mac"] for module in graph["modules"]] == ["0xC0DE", "0xC0DF"]
+    (integration,) = graph["integrations"]
+    assert integration["fields"] == {"url": "http://example.invalid/***"}
+    findings = json.loads((out_dir / "findings.json").read_text(encoding="utf-8"))
+    assert (findings["schema"], findings["graph"]) == (
+        "ampio-logic-findings/1",
+        {"revealed": False},
+    )
+    codes = {finding["code"] for finding in findings["findings"]}
+    assert {"mac-collision", "orphan-integration"} <= codes

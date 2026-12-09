@@ -9,6 +9,9 @@ staying Home Assistant agnostic itself.
 > that accompanies the
 > [home-assistant/core](https://github.com/home-assistant/core) integration
 > being accepted upstream.
+>
+> The `ampio-mqtt` command line is the exception. It changes only by addition,
+> as [`docs/command-line.md`](docs/command-line.md) states.
 
 ## Installation
 
@@ -118,6 +121,29 @@ assert store.objects.keys() == {193}
 events the reply produced, as a list of `StoreEvent` values. Use
 `parse_module_address` to derive the `ModuleAddress` of a `leafId` token rather
 than to build one by hand.
+
+## Command line
+
+The wheel installs the `ampio-mqtt` command. Without a clone, run it with
+`uvx ampio-mqtt <command> --help`. The command line changes only by addition. A
+consumer that only runs it can pin a version floor instead of an exact version,
+for example `uvx --from 'ampio-mqtt>=0.81.0' ampio-mqtt`.
+
+- `probe` subscribes to a topic filter, publishes requests, and prints every
+  message.
+- `logic catalogue` writes the function catalogue of the Designer web bundle.
+- `logic snapshot` captures the Designer logic from the M-SERV.
+- `logic decode` decodes a snapshot into the logic graph.
+- `logic check` checks a graph and writes its findings.
+- `logic analyze` captures, decodes and checks in one run.
+
+Exit code 3 means that this release cannot use the catalogue of the Designer
+bundle. It cannot extract the catalogue, or the catalogue does not have a name
+that the decoder uses. Exit code 4 means that an input file or a cache entry
+cannot be used. [`docs/command-line.md`](docs/command-line.md) lists every
+command, flag, default and exit code.
+[`docs/designer-logic.md`](docs/designer-logic.md) describes the logic that the
+`logic` commands read.
 
 ## Supported M-SERV versions
 

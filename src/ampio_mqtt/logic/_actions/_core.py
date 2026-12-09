@@ -1,0 +1,311 @@
+"""The layouts of the output, value, color and event actions.
+
+bin and BinSimple switch outputs, u8 and i16 set values, rgbw and WW set
+colors, and event sends an event number. A target mask without a fixed width
+takes the bytes that the fixed fields after it leave.
+"""
+
+from __future__ import annotations
+
+from functools import partial
+
+from .._legacy import VIRTUAL_IN_OUT
+from ._layout import (
+    SUB_FUNCTION_ID,
+    Constant,
+    Context,
+    Implied,
+    Layout,
+    Mask,
+    Registry,
+    Reserved,
+    Scalar,
+    Segment,
+    Selector,
+    Variants,
+    by_func,
+    keyed_layout,
+)
+
+# A bin mask names the outputs of this special function and of VIRTUAL_IN_OUT
+# under sub-function 2.
+R14_IN_OUT = "R14_BIN_IN_OUT"
+# The one special function that i16 actions decode for.
+ANALOG_I16 = "IO_TYPE_FLAG_ANALOG_I16"
+
+# The layout keys that a record on the reference install decodes to.
+_PROVEN = frozenset({"bin/0", "bin/1", "u8/0", "rgbw/0", "rgbw/6", "event/any/u16le"})
+
+# The family's layout builder.
+_keyed = partial(keyed_layout, proven=_PROVEN)
+
+
+def _seconds(name: str, width: int = 3, divisor: int = 100) -> Scalar:
+    return Scalar(name, width, divisor=divisor)
+
+
+_INTERVAL = _seconds("interval_s", 1)
+
+
+# --- bin, BinSimple ---------------------------------------------------------
+
+
+def _bin_layouts(kind: str, sub: int) -> dict[int, Layout]:
+    """The bin or BinSimple layouts by func, with the mask under ``sub``."""
+    value = (Scalar("value"), Scalar("value_after"))
+    tails: dict[int, tuple[Segment, ...]] = {
+        0: (),
+        1: (*value, _seconds("delay_s"), _seconds("duration_s")),
+        2: (
+            *value,
+            _seconds("off_time_s"),
+            _seconds("on_time_s"),
+            Scalar("cycle_count"),
+        ),
+        3: (
+            Scalar("value"),
+            Scalar("value_final"),
+            _seconds("delay_s"),
+            _seconds("on_time_s"),
+            _seconds("time_between_s"),
+        ),
+    }
+    head = (SUB_FUNCTION_ID, Mask(None, sub))
+    return {
+        func: _keyed(f"{kind}/{func}", (*head, *tail), func)
+        for func, tail in tails.items()
+    }
+
+
+def _bin_selector(kind: str) -> Selector:
+    """The selector of bin or BinSimple, which share their segments."""
+    by_sub = {sub: by_func(kind, _bin_layouts(kind, sub)) for sub in (0, 2)}
+
+    def select(func: int, data: bytes, context: Context) -> Layout | str:
+        names = context.names.special_function
+        paired = context.sf_id in (names[VIRTUAL_IN_OUT], names[R14_IN_OUT])
+        return by_sub[2 if paired else 0](func, data, context)
+
+    return select
+
+
+# --- u8, i16 ----------------------------------------------------------------
+
+
+def _value_table(kind: str, width: int, signed: bool) -> dict[int, Layout | Variants]:
+    """The u8 or i16 layouts by func, for values of ``width`` bytes."""
+
+    def level(name: str) -> Scalar:
+        return Scalar(name, width, signed=signed)
+
+    def speed(name: str) -> Scalar:
+        return Scalar(name, width)
+
+    mask = Mask(None, 0)
+    head = (SUB_FUNCTION_ID, mask, level("value"), level("value_final"))
+    ramp = (speed("speed_up"), speed("speed_down"))
+    source = (
+        Scalar("source_function"),
+        Scalar("source_data_type"),
+        Scalar("source_value_number"),
+        Scalar("value_offset_type"),
+        Scalar("multiplier", 2),
+        Scalar("divisor", 2),
+        Scalar("offset", 2, signed=signed),
+        level("minimum"),
+        level("maximum"),
+    )
+    return {
+        6: _keyed(f"{kind}/6", (*head, level("step_size")), 0),
+        0: _keyed(
+            f"{kind}/0",
+            (*head, _seconds("delay_s"), *ramp, _seconds("duration_s")),
+            1,
+        ),
+        1: _keyed(
+            f"{kind}/1",
+            (
+                *head,
+                _seconds("off_time_s"),
+                *ramp,
+                _seconds("on_time_s"),
+                Scalar("cycle_count"),
+            ),
+            2,
+        ),
+        2: _keyed(
+            f"{kind}/2",
+            (
+                *head,
+                _seconds("delay_s"),
+                *ramp,
+                _seconds("on_time_s"),
+                _seconds("time_between_s"),
+            ),
+            3,
+        ),
+        10: _keyed(
+            f"{kind}/10",
+            (
+                SUB_FUNCTION_ID,
+                mask,
+                level("minimum"),
+                level("maximum"),
+                level("step_size"),
+                _INTERVAL,
+            ),
+            4,
+        ),
+        11: Variants(
+            {
+                0: _keyed(f"{kind}/11/0", (Constant(0), *source, mask), 5, 0),
+                1: _keyed(
+                    f"{kind}/11/1",
+                    (Constant(1), Scalar("source_value_number"), mask),
+                    5,
+                    1,
+                ),
+            },
+            _keyed(f"{kind}/11/other", (SUB_FUNCTION_ID,), 5),
+        ),
+    }
+
+
+_I16_BY_FUNC = by_func("i16", _value_table("i16", 2, signed=True))
+
+
+def _i16(func: int, data: bytes, context: Context) -> Layout | str:
+    """i16 decodes for its one special function only."""
+    if context.sf_id != context.names.special_function[ANALOG_I16]:
+        return f"no i16 layout for special function {context.sf_id}"
+    return _I16_BY_FUNC(func, data, context)
+
+
+# --- rgbw -------------------------------------------------------------------
+
+
+def _channels(suffix: str) -> tuple[Scalar, ...]:
+    return tuple(Scalar(f"{c}{suffix}") for c in ("red", "green", "blue", "white"))
+
+
+_RGBW_MASK = Mask(None, 0)
+_RGBW_TIME: tuple[Segment, ...] = (
+    SUB_FUNCTION_ID,
+    _RGBW_MASK,
+    *_channels(""),
+    *_channels("_final"),
+    _seconds("delay_s"),
+    Scalar("step_size"),
+    Scalar("step_size_final"),
+    _seconds("duration_s"),
+)
+_RGBW_RANGE: tuple[Segment, ...] = (
+    SUB_FUNCTION_ID,
+    _RGBW_MASK,
+    *_channels("_min"),
+    *_channels("_max"),
+    Scalar("step_size"),
+    _INTERVAL,
+)
+_RGBW: dict[int, Layout | Variants] = {
+    6: _keyed(
+        "rgbw/6", (SUB_FUNCTION_ID, Scalar("step_size"), _RGBW_MASK, *_channels("")), 0
+    ),
+    0: _keyed("rgbw/0", _RGBW_TIME, 1),
+    1: _keyed("rgbw/1", (*_RGBW_TIME, Scalar("cycle_count")), 2),
+    3: _keyed("rgbw/3", _RGBW_RANGE, 3),
+    10: _keyed("rgbw/10", _RGBW_RANGE, 4),
+    11: _keyed("rgbw/11", (SUB_FUNCTION_ID, Reserved(1), _RGBW_MASK), 5),
+}
+
+
+# --- WW ---------------------------------------------------------------------
+
+_WW_MASK = Mask(None, 0, width=1)
+_POWER = (Scalar("power_level"), _seconds("power_time_s", 2, 10))
+_COLDNESS = (Scalar("coldness_level"), _seconds("coldness_time_s", 2, 10))
+_WW_MAX = _keyed(
+    "WW/1/max",
+    (SUB_FUNCTION_ID, _WW_MASK, Scalar("maximum"), Scalar("step_size"), _INTERVAL),
+    1,
+)
+_WW_MIN = _keyed(
+    "WW/1/min",
+    (SUB_FUNCTION_ID, _WW_MASK, Scalar("minimum"), Scalar("step_size"), _INTERVAL),
+    1,
+)
+_WW_MIN_MAX = _keyed(
+    "WW/1/min-max",
+    (
+        SUB_FUNCTION_ID,
+        _WW_MASK,
+        Scalar("minimum"),
+        Scalar("maximum"),
+        Scalar("step_size"),
+        _INTERVAL,
+    ),
+    1,
+)
+_WW: dict[int, Layout | Variants] = {
+    0: Variants(
+        {
+            0: _keyed("WW/0/0", (Constant(0), _WW_MASK, *_POWER), 0, 0),
+            1: _keyed("WW/0/1", (Constant(1), _WW_MASK, *_COLDNESS), 0, 1),
+            2: _keyed("WW/0/2", (Constant(2), _WW_MASK, *_POWER, *_COLDNESS), 0, 2),
+            3: _keyed(
+                "WW/0/3",
+                (Constant(3), _WW_MASK, *_POWER, Implied("from_memory", 0)),
+                0,
+                3,
+            ),
+            4: _keyed(
+                "WW/0/4",
+                (Constant(4), _WW_MASK, *_POWER, Implied("from_memory", 1)),
+                0,
+                3,
+            ),
+        },
+        _keyed("WW/0/other", (SUB_FUNCTION_ID, _WW_MASK), 0),
+    ),
+    1: Variants(
+        {
+            0: _WW_MAX,
+            3: _WW_MAX,
+            1: _WW_MIN,
+            4: _WW_MIN,
+            2: _WW_MIN_MAX,
+            5: _WW_MIN_MAX,
+        },
+        _keyed("WW/1/other", (SUB_FUNCTION_ID, _WW_MASK), 1),
+    ),
+}
+
+
+# --- event ------------------------------------------------------------------
+
+_EVENT_U8 = _keyed("event/any/u8", (Scalar("event", param=False),), 0, 0)
+_EVENT_U16 = _keyed("event/any/u16le", (Scalar("event", 2, param=False),), 0, 0)
+
+
+def _event(func: int, data: bytes, context: Context) -> Layout | str:
+    """The event number is one byte or two, by the data length. The func
+    nibble picks nothing."""
+    if not data:
+        return "data too short for the event/any layout"
+    return _EVENT_U8 if len(data) == 1 else _EVENT_U16
+
+
+CORE = Registry(
+    {
+        "bin": _bin_selector("bin"),
+        "BinSimple": _bin_selector("BinSimple"),
+        "u8": by_func("u8", _value_table("u8", 1, signed=False)),
+        "i16": _i16,
+        "rgbw": by_func("rgbw", _RGBW),
+        "WW": by_func("WW", _WW),
+        "event": _event,
+    },
+    tuple(
+        ("special_function", name) for name in (VIRTUAL_IN_OUT, R14_IN_OUT, ANALOG_I16)
+    ),
+)
