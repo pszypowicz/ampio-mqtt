@@ -603,8 +603,8 @@ A row of a condition that the decoder cannot read is also an orphan.
 ### Integrations
 
 Each row of the integration table gives one entry. A row gives an unsupported
-entry instead when a field has the wrong type, or when an earlier entry has its
-id.
+entry instead when a field has the wrong type, or when an earlier integration
+has its id.
 
 | Path                            | Type                          | Masked | Meaning                                                                                             |
 | ------------------------------- | ----------------------------- | ------ | --------------------------------------------------------------------------------------------------- |
@@ -625,7 +625,7 @@ disabled conditions.
 ### Scenes
 
 Each row of the scene table gives one entry. A row gives an unsupported entry
-instead when a field has the wrong type, or when an earlier entry has its id.
+instead when a field has the wrong type, or when an earlier scene has its id.
 
 | Path                 | Type              | Masked | Meaning                                                                                           |
 | -------------------- | ----------------- | ------ | ------------------------------------------------------------------------------------------------- |
@@ -1048,8 +1048,8 @@ Another placeholder stands for text.
 | `cut action head`                                    | The record ends after the first byte of a 2-byte action head.                                                                                            |
 | `data row <i>: <reason>`                             | The decoder cannot read row `<i>` of the data table. `<reason>` names the field. The row gives no description and no group name.                         |
 | `object <id> has a leaf that is not a leaf key`      | The leaf of the object does not have the form of a leaf key. The object stays in `objects`, and it adds no leaf.                                         |
-| `integration row <i>: <reason>`                      | Row `<i>` of the integration table has a field of the wrong type, or the id of an earlier row. It gives no integration.                                  |
-| `scene row <i>: <reason>`                            | Row `<i>` of the scene table has a field or a list item of the wrong form, or the id of an earlier row. It gives no scene.                               |
+| `integration row <i>: <reason>`                      | Row `<i>` of the integration table has a field of the wrong type, or the id of an earlier integration. It gives no integration.                          |
+| `scene row <i>: <reason>`                            | Row `<i>` of the scene table has a field or a list item of the wrong form, or the id of an earlier scene. It gives no scene.                             |
 
 ### Undecoded action reasons
 
