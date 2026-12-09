@@ -66,7 +66,7 @@ class BundleRef:
 
 @dataclass(frozen=True, slots=True)
 class SnapshotObject:
-    """One object of the catalogue the capturing client held.
+    """One object of the object table that the capturing client admitted.
 
     Raises :class:`SnapshotError` for a bool ``id``, and for a lone surrogate
     in ``name``, ``kind`` or ``leaf``.

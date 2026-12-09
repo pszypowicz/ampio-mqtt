@@ -573,9 +573,9 @@ how the graph masks it.
 
 #### Group target
 
-| Path                                  | Type      | Masked | Meaning                                            |
-| ------------------------------------- | --------- | ------ | -------------------------------------------------- |
-| `conditions[].action.targets[].group` | `integer` | no     | The group number, as the module counts its groups. |
+| Path                                  | Type      | Masked | Meaning                                   |
+| ------------------------------------- | --------- | ------ | ----------------------------------------- |
+| `conditions[].action.targets[].group` | `integer` | no     | The group number as the record stores it. |
 
 ### Events
 
@@ -881,8 +881,10 @@ record by the layouts that it picks:
 - The broadcast type of a trigger picks a layout from the catalogue or from the
   map of the module. `via` tells which.
 - The action type of the destination, the function number and a selector byte
-  pick the layout of an action. The release holds these layouts in the form that
-  Designer writes.
+  pick the layout of an action. For a thermostat action, the type of the module
+  that holds the condition also picks it. For some other action types, the
+  special function that the destination names also picks it. The release holds
+  these layouts in the form that Designer writes.
 
 An action layout is unverified unless the release holds it as proven.
 [Unverified layouts](#unverified-layouts) tells more. Where Designer's view

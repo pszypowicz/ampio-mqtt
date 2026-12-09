@@ -485,6 +485,10 @@ def test_a_read_or_a_write_to_another_name_leaves_a_constant_readable(
         "Ref.a\n--i;",
         "a++\nRef.a;",
         "f().Ref++,(o).Ref--,--f().Ref;",
+        "x=y+++Ref,z=i++<Ref.length;",
+        "xreturn++Ref.a,undo--Ref,_in++Ref,$void++Ref,o.return++Ref;",
+        "o.typeof--Ref.a,o.case++Ref;",
+        "var u='return++Ref',v=`do--Ref`,w=\"#yield++Ref\";",
     ],
 )
 def test_an_increment_of_another_name_leaves_a_constant_readable(
@@ -492,6 +496,34 @@ def test_an_increment_of_another_name_leaves_a_constant_readable(
 ) -> None:
     bundle = BundleText(f"const Ref={{a:1}};{other}const Y={{a:Ref}};")
     assert bundle.read_constant("Y") == {"a": {"a": 1}}
+
+
+@pytest.mark.parametrize(
+    "write",
+    [
+        "function f(){return++Ref.a}",
+        "if(q)g();else++Ref.a;",
+        "do++Ref.a;while(q);",
+        "void++Ref;",
+        "typeof--Ref.a;",
+        "switch(q){case++Ref.a:}",
+        "function*g(){yield++Ref.a}",
+        "async function g(){await--Ref.a}",
+        "function f(){throw++Ref.a}",
+        "q in++Ref.a;",
+        "for(x of++Ref.a);",
+        "new++Ref;",
+        "delete++Ref.a;",
+        "q instanceof--Ref;",
+        "return++(Ref.a);",
+    ],
+)
+def test_a_prefix_operator_right_after_a_keyword_writes_its_operand(
+    write: str,
+) -> None:
+    bundle = BundleText(f"const Ref={{a:1}};{write}const Y={{a:Ref}};")
+    with pytest.raises(ReaderError, match=_reason(_WRITTEN_CONSTANT)):
+        bundle.read_constant("Y")
 
 
 @pytest.mark.parametrize("write", ["Ref. a=2;", "Ref.\na=2;", "Ref . a [ 0 ]\n= 2;"])

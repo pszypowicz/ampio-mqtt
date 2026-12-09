@@ -77,19 +77,24 @@ _ASSIGNMENT = re.compile(rf"{_TARGET}({_ID}){_WS}=(?![=>])")
 # possessive. `Object` and `delete` come before their lookbehind, so the
 # search can skip ahead to the literal. Each of them starts an expression, and
 # an operator such as "&&" or "!" can come before an expression. Their
-# lookbehinds refuse a name character, a quote, a backtick, "#" and "\", which
-# no expression comes after. The lookbehind of `delete` also refuses a dot,
+# lookbehinds refuse a name character, a quote, a backtick, "#" and "\". After
+# a name character the word ends a longer name, and after the others it is in a
+# string or a private name. The lookbehind of `delete` also refuses a dot,
 # which makes the word a method name. A dot can come before `Object`, as in
 # `globalThis.Object`.
 #
 # An increment or a decrement can apply to an operand after any operator, as in
-# `n&&NAME.x++`. So the lookbehind of its name refuses only what no expression
-# comes after and a dot, and admits a spread of exactly three dots. A line
+# `n&&NAME.x++`. So the lookbehind of its name refuses only the characters of
+# `_NO_EXPRESSION` and a dot, and admits a spread of exactly three dots. A line
 # break before a postfix "++" or "--" ends the statement, so only spaces and
 # tabs come before that operator. A prefix "++" or "--" also starts an
-# expression, and it comes before its lookbehind for the same skip. The
+# expression, and it comes before its lookbehinds for the same skip. Its first
 # lookbehind refuses the characters of `_NO_EXPRESSION` and the sign of the
-# operator, because JavaScript reads `a+++b` as `a++ + b`.
+# operator, because JavaScript reads `a+++b` as `a++ + b`. A keyword of
+# `_KEYWORDS` is the exception, because an expression can follow it with no
+# space, as in `return++x`. Each keyword has two fixed-width lookbehinds of its
+# own. The second refuses the keyword when a name character, a quote, a
+# backtick, "#", "\" or a dot comes before it, as in `xreturn++y`.
 _NO_EXPRESSION = r"""\w$"'`#\\"""
 _NAME = r"[A-Za-z_$][A-Za-z0-9_$]*+"
 _GAP = r"[ \t\n\r]*+"
@@ -97,6 +102,36 @@ _COMPOUND = r"(?:[-+*/%&|^]|\*\*|<<|>>>?|&&|\|\||\?\?)"
 _KEY = r"\[(?:[^\[\]\n\r]++|\[[^\[\]\n\r]*+\])*+\]"
 _PART = rf"(?:{_GAP}\.{_NAME}|{_GAP}{_KEY})"
 _OPERAND = rf"(?:(?<![{_NO_EXPRESSION}.])|(?<=\.\.\.))"
+_KEYWORDS = (
+    "await",
+    "case",
+    "delete",
+    "do",
+    "else",
+    "in",
+    "instanceof",
+    "new",
+    "of",
+    "return",
+    "throw",
+    "typeof",
+    "void",
+    "yield",
+)
+
+
+def _prefix(operator: str) -> str:
+    """A prefix ``operator``, ``++`` or ``--``, with the lookbehinds that
+    admit it."""
+    sign = re.escape(operator[0])
+    literal = sign * 2
+    after_keyword = "".join(
+        rf"|(?<={word}{literal})(?<![{_NO_EXPRESSION}.]{word}{literal})"
+        for word in _KEYWORDS
+    )
+    return rf"{literal}(?:(?<![{_NO_EXPRESSION}{sign}]{literal}){after_keyword})"
+
+
 _WRITES = (
     # `NAME.x=`, `NAME[k]+=`, `NAME.x[k].y??=`, and `NAME+=` on the name itself
     re.compile(
@@ -106,10 +141,7 @@ _WRITES = (
     # `NAME++`, `NAME.x[k] --`
     re.compile(rf"{_OPERAND}({_NAME}){_PART}*+[ \t]*+(?:\+\+|--)"),
     # `++NAME`, `--NAME[k].y`, `++(NAME.x)`
-    re.compile(
-        rf"(?:\+\+(?<![{_NO_EXPRESSION}+]\+\+)|--(?<![{_NO_EXPRESSION}\-]--))"
-        rf"[ \t\n\r(]*+({_NAME})"
-    ),
+    re.compile(rf"(?:{_prefix('++')}|{_prefix('--')})[ \t\n\r(]*+({_NAME})"),
     re.compile(
         rf"Object(?<![{_NO_EXPRESSION}]Object){_GAP}\.{_GAP}"
         rf"(?:assign|defineProperties|defineProperty|setPrototypeOf)"
