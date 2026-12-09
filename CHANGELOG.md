@@ -58,10 +58,11 @@ explicit beta posture above and is no longer the supported upgrade path.
   verbatim. `logic check` reads a graph file and writes the findings. A finding
   does not change the exit code. `logic analyze` captures, decodes and checks in
   one run as the administrator account, and writes `snapshot.json`, `graph.json`
-  and `findings.json` into `--out-dir`. A catalogue without a name that the
-  decoder uses gives exit code 3, and an input file that a command cannot use
-  gives exit code 4. `docs/designer-logic.md` describes the snapshot, the graph,
-  the masking and the findings.
+  and `findings.json` into `--out-dir`. A bundle whose catalogue this release
+  cannot extract, or a catalogue without a name that the decoder uses, gives
+  exit code 3. An input file that a command cannot use gives exit code 4.
+  `docs/designer-logic.md` describes the snapshot, the graph, the masking and
+  the findings.
 - **The logic graph and its checks in `ampio_mqtt.logic` (#336).** `decode()`
   turns a `LogicSnapshot` and a `Catalogue` into a `LogicGraph`, which holds the
   `ampio-logic-graph/1` document. `check()` returns the `Finding` tuple of a

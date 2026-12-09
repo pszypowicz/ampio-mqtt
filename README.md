@@ -137,11 +137,13 @@ for example `uvx --from 'ampio-mqtt>=0.81.0' ampio-mqtt`.
 - `logic check` checks a graph and writes its findings.
 - `logic analyze` captures, decodes and checks in one run.
 
-Exit code 3 means that the Designer bundle changed shape and this release cannot
-read its catalogue. Exit code 4 means that an input file or a cache entry cannot
-be used. [`docs/command-line.md`](docs/command-line.md) lists every command,
-flag, default and exit code. [`docs/designer-logic.md`](docs/designer-logic.md)
-describes the logic that the `logic` commands read.
+Exit code 3 means that this release cannot use the catalogue of the Designer
+bundle. It cannot extract the catalogue, or the catalogue does not have a name
+that the decoder uses. Exit code 4 means that an input file or a cache entry
+cannot be used. [`docs/command-line.md`](docs/command-line.md) lists every
+command, flag, default and exit code.
+[`docs/designer-logic.md`](docs/designer-logic.md) describes the logic that the
+`logic` commands read.
 
 ## Supported M-SERV versions
 

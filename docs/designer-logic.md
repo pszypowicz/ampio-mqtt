@@ -107,10 +107,11 @@ with `--catalogue`, write the file with the same release. In the cache, a
 catalogue of another extractor version does not count. If the cache has the
 bundle, the command extracts the catalogue again and replaces the old one.
 
-If the bundle changes shape, this release cannot read its catalogue. The command
-then stops with exit code `3`. A later release can read the changed bundle. The
-snapshot keeps the replies as the M-SERV sent them, so a later release can
-decode an old snapshot again.
+If the bundle changes shape, this release can fail to extract its catalogue, or
+the catalogue can lack a name that the decoder uses. The command then stops with
+exit code `3`. A later release can read the changed bundle. The snapshot keeps
+the replies as the M-SERV sent them, so a later release can decode an old
+snapshot again.
 
 The reader refuses a bundle that writes to a table that it reads, outside the
 definition of that table. The reader does not find a change that a method call

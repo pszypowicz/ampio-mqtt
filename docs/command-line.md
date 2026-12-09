@@ -315,11 +315,11 @@ printf '%s\n' "$ADMIN_PASSWORD" | ampio-mqtt logic analyze --password-stdin --ou
 
 ## Exit codes
 
-| Code  | Meaning                                                                                                                                                              |
-| ----- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `0`   | The command completed.                                                                                                                                               |
-| `1`   | The broker or the M-SERV refused, dropped or did not answer a connection, a request or a download, or another error stopped the command.                             |
-| `2`   | A flag, a setting or a topic is missing or wrong, or an output file or directory cannot be created, opened or written.                                               |
-| `3`   | The Designer bundle changed shape. This release cannot read its catalogue, or the catalogue does not have a name that the decoder uses. A later release can read it. |
-| `4`   | An input file or a cache entry cannot be used. It is unreadable, its format is unknown, its content is not a valid snapshot or graph, or no catalogue matches it.    |
-| `130` | Ctrl-C or another interrupt stopped the command.                                                                                                                     |
+| Code  | Meaning                                                                                                                                                               |
+| ----- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0`   | The command completed.                                                                                                                                                |
+| `1`   | The broker or the M-SERV refused, dropped or did not answer a connection, a request or a download, or another error stopped the command.                              |
+| `2`   | A flag, a setting or a topic is missing or wrong, or an output file or directory cannot be created, opened or written.                                                |
+| `3`   | This release cannot extract the catalogue from the Designer bundle, or the catalogue does not have a name that the decoder uses. A later release can read the bundle. |
+| `4`   | An input file or a cache entry cannot be used. It is unreadable, its format is unknown, its content is not a valid snapshot or graph, or no catalogue matches it.     |
+| `130` | Ctrl-C or another interrupt stopped the command.                                                                                                                      |
