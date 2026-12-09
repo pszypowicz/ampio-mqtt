@@ -51,11 +51,7 @@ _FLAG = _Form(
     lambda value: value is None or isinstance(value, bool) or value == MASKED,
     "a bool, *** or null",
 )
-# A param value, which an opaque param masks.
-_PARAM = _Form(
-    lambda value: value is None or _number(value) or value == MASKED,
-    "a number, *** or null",
-)
+_NUMBER = _Form(_number, "a number")
 
 
 def _get(item: _Item, path: str, name: str, form: _Form) -> Any:
@@ -171,7 +167,7 @@ def _action(action: _Item, path: str, leaves: _Item) -> None:
     _get(action, path, "rewrite", _FLAG)
     params = _get(action, path, "params", _or_null(_OBJECT))
     if params is not None:
-        _get(params, f"{path}.params", "interval_s", _PARAM)
+        _get(params, f"{path}.params", "interval_s", _or_null(_NUMBER))
     for target_path, target in _each(action, path, "targets", nullable=True):
         leaf = _get(target, target_path, "leaf", _or_null(_STRING))
         if leaf is None:

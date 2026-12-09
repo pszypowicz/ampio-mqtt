@@ -976,7 +976,7 @@ TOY_LAYOUT = Layout(
         Mask(None, 3, width=1),
         Group12("kind"),
         Scalar("level", divisor=10),
-        Scalar("code", opaque=True),
+        Scalar("code"),
         Scalar("length"),
         Data("blob", width="length"),
     ),
@@ -1054,11 +1054,11 @@ def toy_action(
     }
 
 
-def test_a_decoded_action_masks_its_opaque_params_arrays_and_extra_by_default() -> None:
+def test_a_decoded_action_masks_its_arrays_and_extra_by_default() -> None:
     same_form(
         action_json(decoded(0, TOY_DATA)),
         toy_action(
-            {"kind": 3, "level": 2.5, "code": "***", "length": 2},
+            {"kind": 3, "level": 2.5, "code": 77, "length": 2},
             {"blob": "*** (2 items)"},
             "*** (2 items)",
         ),
@@ -2825,8 +2825,7 @@ def test_a_real_capture_decodes_whole_and_masks_what_it_must() -> None:
         assert _is_masked_text(hidden_action["extra"])
         assert all(_is_masked_text(v) for v in hidden_action["arrays"].values())
         assert set(hidden_action["arrays"]) == set(shown_action["arrays"])
-        for name in action.opaque & set(shown_action["params"]):
-            assert hidden_action["params"][name] == "***"
+        assert hidden_action["params"] == shown_action["params"]
         flags = ("rewrite_gate", "rewrite")
         assert all(isinstance(shown_action[name], bool) for name in flags)
         if action.secret:

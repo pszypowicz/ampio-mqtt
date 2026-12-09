@@ -227,8 +227,8 @@ def _byte_list(raw: bytes, reveal: bool) -> list[int] | str:
 def action_json(action: Action, *, reveal: bool = False) -> JsonObject:
     """A record's action, decoded or undecoded.
 
-    Unless ``reveal``, the arrays, the opaque params, the bytes past the
-    layout and an undecoded action's data are masked. A secret action's
+    Unless ``reveal``, the arrays, the bytes past the layout and an
+    undecoded action's data are masked. A secret action's
     function id, function and sub-function read ``***``, null included. Its
     sub-function id reads ``***``, or null when the layout has none.
     """
@@ -248,7 +248,6 @@ def action_json(action: Action, *, reveal: bool = False) -> JsonObject:
         function_id = function = sub_function = MASKED
         if sub_function_id is not None:
             sub_function_id = MASKED
-    opaque = action.opaque
     return {
         "dispatch_type": action.dispatch_type,
         "type": action.type,
@@ -261,10 +260,7 @@ def action_json(action: Action, *, reveal: bool = False) -> JsonObject:
             {"group": target.number} if isinstance(target, Group) else {"leaf": target}
             for target in action.targets
         ],
-        "params": {
-            name: MASKED if name in opaque and not reveal else value
-            for name, value in action.params.items()
-        },
+        "params": action.params,
         "arrays": {
             name: _byte_list(value, reveal) for name, value in action.arrays.items()
         },

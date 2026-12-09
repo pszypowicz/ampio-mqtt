@@ -941,10 +941,8 @@ def test_a_vector_decodes_and_round_trips(name: str) -> None:
     assert action.secret is False
     if vector.layout is None:
         assert action.extra == data
-        assert action.opaque == frozenset({"data"})
     else:
         assert action.extra == bytes.fromhex(vector.extra)
-        assert action.opaque == frozenset()
     assert encode_action(action, DEVICES) == action_head(vector.dst, vector.func) + data
 
 

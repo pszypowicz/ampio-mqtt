@@ -97,14 +97,6 @@ class Action:
         return {k: v for view in self._views() for k, v in view.arrays.items()}
 
     @property
-    def opaque(self) -> frozenset[str]:
-        """The names of the params and arrays that carry user payload, plus
-        ``data`` for an undecoded action's bytes."""
-        if self.layout is None:
-            return frozenset({"data"})
-        return frozenset(name for view in self._views() for name in view.opaque)
-
-    @property
     def secret(self) -> bool:
         """True when the function id and its names are a PIN digit."""
         return self.layout is not None and self.layout.secret

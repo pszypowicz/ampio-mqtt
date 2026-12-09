@@ -76,7 +76,6 @@ class View:
     targets: tuple[Target, ...] = ()
     params: Mapping[str, int | float] = field(default_factory=dict)
     arrays: Mapping[str, bytes] = field(default_factory=dict)
-    opaque: frozenset[str] = frozenset()
 
 
 class Segment(Protocol):
@@ -155,7 +154,6 @@ class Scalar:
     signed: bool = False
     divisor: int | None = None
     offset: int = 0
-    opaque: bool = False
     param: bool = True  # False for an id the layout reports elsewhere
 
     def read(self, raw: bytes) -> Value:
@@ -175,8 +173,7 @@ class Scalar:
             return View()
         number = integer(value, self.name) + self.offset
         shown = number if self.divisor is None else number / self.divisor
-        opaque = frozenset({self.name}) if self.opaque else frozenset()
-        return View(params={self.name: shown}, opaque=opaque)
+        return View(params={self.name: shown})
 
 
 def temperature(name: str, offset: int = -1000) -> Scalar:
@@ -303,7 +300,6 @@ class Data:
 
     name: str
     width: Width = None
-    opaque: bool = False
 
     def read(self, raw: bytes) -> Value:
         return bytes(raw)
@@ -312,8 +308,7 @@ class Data:
         return _bytes(value, self.name)
 
     def view(self, value: Value, context: Context, fields: Mapping[str, int]) -> View:
-        opaque = frozenset({self.name}) if self.opaque else frozenset()
-        return View(arrays={self.name: _bytes(value, self.name)}, opaque=opaque)
+        return View(arrays={self.name: _bytes(value, self.name)})
 
 
 @dataclass(frozen=True, slots=True)

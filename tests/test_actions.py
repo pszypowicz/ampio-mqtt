@@ -124,15 +124,9 @@ def test_scalar_without_divisor_adds_the_offset() -> None:
     assert Scalar("t", offset=3).view(4, _CONTEXT, {}).params == {"t": 7}
 
 
-def test_scalar_opaque_names_itself() -> None:
-    view = Scalar("pin", opaque=True).view(5, _CONTEXT, {})
-    assert view.opaque == frozenset({"pin"})
-    assert Scalar("pin").view(5, _CONTEXT, {}).opaque == frozenset()
-
-
 def test_scalar_that_is_not_a_param_shows_nothing() -> None:
     view = Scalar("id", param=False).view(5, _CONTEXT, {})
-    assert (view.params, view.targets, view.opaque) == ({}, (), frozenset())
+    assert (view.params, view.targets) == ({}, ())
 
 
 @pytest.mark.parametrize("value", [256, -1])
@@ -223,7 +217,7 @@ def test_implied_is_a_param_without_bytes() -> None:
     assert implied.read(b"") is None
     assert implied.write(None) == b""
     view = implied.view(None, _CONTEXT, {})
-    assert (view.params, view.targets, view.opaque) == ({"memory": 1}, (), frozenset())
+    assert (view.params, view.targets) == ({"memory": 1}, ())
 
 
 def test_a_layout_with_an_implied_param_reads_no_bytes_for_it() -> None:
@@ -239,8 +233,6 @@ def test_data_is_an_array_param() -> None:
     assert data.write(b"ab") == b"ab"
     view = data.view(b"ab", _CONTEXT, {})
     assert view.arrays == {"blob": b"ab"}
-    assert view.opaque == frozenset()
-    assert Data("blob", opaque=True).view(b"", _CONTEXT, {}).opaque == {"blob"}
     with pytest.raises(ActionError, match="needs bytes"):
         data.write(1)
 
@@ -701,9 +693,8 @@ def test_type_is_the_layout_type_or_the_dispatch_type() -> None:
     assert reshaped.type == "event"
 
 
-def test_an_undecoded_action_shows_nothing_and_is_opaque_data() -> None:
+def test_an_undecoded_action_shows_nothing() -> None:
     action = decode_data("toy", 32, 1, b"\x01", _CONTEXT, _TOY_REGISTRY)
-    assert action.opaque == frozenset({"data"})
     assert action.targets == ()
     assert action.params == {}
     assert action.arrays == {}
@@ -714,11 +705,11 @@ def test_an_undecoded_action_shows_nothing_and_is_opaque_data() -> None:
     assert action.unverified is True
 
 
-def test_a_decoded_action_shows_params_arrays_and_opaque_names() -> None:
+def test_a_decoded_action_shows_params_and_arrays() -> None:
     layout = Layout(
         "toy/views",
         "toy",
-        (Scalar("pin", opaque=True), Data("blob", opaque=True), Scalar("n")),
+        (Scalar("pin"), Data("blob"), Scalar("n")),
         function=0,
         secret=True,
     )
@@ -731,7 +722,6 @@ def test_a_decoded_action_shows_params_arrays_and_opaque_names() -> None:
     assert action.layout is layout
     assert action.params == {"pin": 4, "n": 1}
     assert action.arrays == {"blob": b""}
-    assert action.opaque == frozenset({"pin", "blob"})
     assert action.secret is True
     assert action.unverified is True
 
@@ -834,7 +824,6 @@ def _sweep(
                 assert isinstance(action.targets, tuple)
                 assert isinstance(action.params, dict)
                 assert isinstance(action.arrays, dict)
-                assert isinstance(action.opaque, frozenset)
 
 
 def test_the_sweep_holds_for_the_toy_registry() -> None:

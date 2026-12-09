@@ -1249,7 +1249,12 @@ C0 = ("conditions", 0)
         (
             REPEATS,
             put(*C0, "action", "params", "interval_s", value="0.5"),
-            "conditions[0].action.params.interval_s is not a number, *** or null",
+            "conditions[0].action.params.interval_s is not a number or null",
+        ),
+        (
+            REPEATS,
+            put(*C0, "action", "params", "interval_s", value="***"),
+            "conditions[0].action.params.interval_s is not a number or null",
         ),
         (
             REPEATS,
@@ -1299,13 +1304,6 @@ def test_an_unknown_key_is_allowed_everywhere() -> None:
             leaf["extra"] = 0
 
     assert check(changed(STRUCTURE, extend)) == check(decoded(STRUCTURE))
-
-
-def test_a_masked_interval_passes_and_never_repeats() -> None:
-    change = put(*C0, "action", "params", "interval_s", value="***")
-    found = [(f.code, *f.subjects) for f in check(changed(REPEATS, change))]
-    assert ("infinite-repeat", *holder(0)) not in found
-    assert ("infinite-repeat", *holder(1)) in found
 
 
 # --- the findings document ------------------------------------------------------------

@@ -413,10 +413,8 @@ def test_a_vector_decodes_and_round_trips(name: str) -> None:
     assert action.func == vector.func
     if action.layout is None:
         assert action.extra == data
-        assert action.opaque == frozenset({"data"})
     else:
         assert action.extra == bytes.fromhex(vector.extra)
-        assert action.opaque == frozenset()
         assert write_layout(action.layout, action.values, action.extra) == data
 
 
@@ -585,7 +583,6 @@ def test_the_sweep_round_trips(kind: str) -> None:
             assert isinstance(action.targets, tuple)
             assert isinstance(action.params, dict)
             assert isinstance(action.arrays, dict)
-            assert isinstance(action.opaque, frozenset)
             assert write_layout(layout, action.values, action.extra) == data
 
 

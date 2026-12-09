@@ -4,9 +4,9 @@ modbusCmd sends a Modbus command or writes a register, Rs232IntSys sends an
 RS-232 frame, Satel and Jablotron enter PIN digits and set alarm zones and
 outputs, ZWave and LoRa send radio payloads, IR sends an IR code, MampAmp and
 MampTuner set an amplifier and its tuner, MP3 drives a player, and KNX sends a
-KNX frame. Frames and radio payloads are opaque, and a PIN digit layout is
-secret. The Jablotron zone mask takes every byte after its selector. Every
-other mask has a fixed width or a width field.
+KNX frame. Frames and radio payloads stay undecoded byte arrays, and a PIN
+digit layout is secret. The Jablotron zone mask takes every byte after its
+selector. Every other mask has a fixed width or a width field.
 """
 
 from __future__ import annotations
@@ -149,7 +149,7 @@ _RS232 = _keyed(
     (
         Leaf(RS232_PORT, 0, 0),
         Scalar("frame_length"),
-        Data("frame", "frame_length", opaque=True),
+        Data("frame", "frame_length"),
     ),
     0,
     0,
@@ -159,7 +159,7 @@ _ZWAVE = _keyed(
     (
         Leaf(ZWAVE_RADIO, 0, 0),
         Scalar("payload_length"),
-        Data("payload", "payload_length", opaque=True),
+        Data("payload", "payload_length"),
     ),
     0,
     0,
@@ -266,7 +266,7 @@ _JABLOTRON_BY_CODE = {
 _LORA = {
     func: _keyed(
         f"LoRa/{func}",
-        (Leaf(LORA_RADIO, 0, 0), Data("payload", opaque=True)),
+        (Leaf(LORA_RADIO, 0, 0), Data("payload")),
         func,
         0,
     )

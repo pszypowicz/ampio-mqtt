@@ -66,7 +66,6 @@ class _Vector:
     targets: tuple[str, ...] = ()
     params: dict[str, int | float] = field(default_factory=dict)
     arrays: dict[str, str] = field(default_factory=dict)  # hex
-    opaque: frozenset[str] = frozenset()  # of a decoded action
     secret: bool = False
     extra: str = ""  # hex
     reason: str | None = None
@@ -77,7 +76,6 @@ _REGISTER = ("leaf_0_1234_275_0_0",)
 _AMPLIFIER = ("leaf_0_1234_277_0_0",)
 _TUNER = ("leaf_0_1234_278_0_0",)
 _PLAYER = ("leaf_0_1234_295_0_0",)
-_PAYLOAD = frozenset({"payload"})
 
 
 # Invented actions of a holder with user mac 0x1234, by dispatch type.
@@ -278,7 +276,6 @@ _VECTORS: dict[str, _Vector] = {
         targets=("leaf_0_1234_71_0_0",),
         params={"frame_length": 3},
         arrays={"frame": "41 42 43"},
-        opaque=frozenset({"frame"}),
     ),
     "rs232-2": _Vector(
         "Rs232IntSys",
@@ -292,7 +289,6 @@ _VECTORS: dict[str, _Vector] = {
         targets=("leaf_0_1234_71_0_0",),
         params={"frame_length": 2},
         arrays={"frame": "0D 0A"},
-        opaque=frozenset({"frame"}),
         extra="99",
     ),
     "rs232-3": _Vector(
@@ -331,7 +327,6 @@ _VECTORS: dict[str, _Vector] = {
         targets=("leaf_0_1234_71_0_0",),
         params={"frame_length": 0},
         arrays={"frame": ""},
-        opaque=frozenset({"frame"}),
     ),
     "rs232-high-values": _Vector(
         "Rs232IntSys",
@@ -345,7 +340,6 @@ _VECTORS: dict[str, _Vector] = {
         targets=("leaf_0_1234_71_0_0",),
         params={"frame_length": 128},
         arrays={"frame": "41 " * 128},
-        opaque=frozenset({"frame"}),
     ),
     # Satel
     "satel-1": _Vector(
@@ -827,7 +821,6 @@ _VECTORS: dict[str, _Vector] = {
         targets=("leaf_0_1234_92_0_0",),
         params={"payload_length": 4},
         arrays={"payload": "03 05 00 FF"},
-        opaque=_PAYLOAD,
     ),
     "zwave-2": _Vector(
         "ZWave",
@@ -841,7 +834,6 @@ _VECTORS: dict[str, _Vector] = {
         targets=("leaf_0_1234_92_0_0",),
         params={"payload_length": 2},
         arrays={"payload": "03 05"},
-        opaque=_PAYLOAD,
         extra="77",
     ),
     "zwave-3": _Vector(
@@ -856,7 +848,6 @@ _VECTORS: dict[str, _Vector] = {
         targets=("leaf_0_1234_92_0_0",),
         params={"payload_length": 0},
         arrays={"payload": ""},
-        opaque=_PAYLOAD,
     ),
     "zwave-4": _Vector(
         "ZWave",
@@ -894,7 +885,6 @@ _VECTORS: dict[str, _Vector] = {
         targets=("leaf_0_1234_92_0_0",),
         params={"payload_length": 128},
         arrays={"payload": "03 " * 128},
-        opaque=_PAYLOAD,
     ),
     # LoRa
     "lora-1": _Vector(
@@ -908,7 +898,6 @@ _VECTORS: dict[str, _Vector] = {
         sub_function_id=0,
         targets=("leaf_0_1234_17_0_0",),
         arrays={"payload": "05 01 01"},
-        opaque=_PAYLOAD,
     ),
     "lora-2": _Vector(
         "LoRa",
@@ -921,7 +910,6 @@ _VECTORS: dict[str, _Vector] = {
         sub_function_id=0,
         targets=("leaf_0_1234_17_0_0",),
         arrays={"payload": ""},
-        opaque=_PAYLOAD,
     ),
     "lora-3": _Vector(
         "LoRa",
@@ -934,7 +922,6 @@ _VECTORS: dict[str, _Vector] = {
         sub_function_id=0,
         targets=("leaf_0_1234_17_0_0",),
         arrays={"payload": "FF"},
-        opaque=_PAYLOAD,
     ),
     **{
         f"lora-func-{func}": _Vector(
@@ -948,7 +935,6 @@ _VECTORS: dict[str, _Vector] = {
             sub_function_id=0,
             targets=("leaf_0_1234_17_0_0",),
             arrays={"payload": "0A 02"},
-            opaque=_PAYLOAD,
         )
         for func in (1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14)
     },
@@ -1557,10 +1543,8 @@ def test_a_vector_decodes_and_round_trips(name: str) -> None:
     assert action.secret is vector.secret
     if vector.layout is None:
         assert action.extra == data
-        assert action.opaque == frozenset({"data"})
     else:
         assert action.extra == bytes.fromhex(vector.extra)
-        assert action.opaque == vector.opaque
     head = action_head(vector.dst, vector.func)
     assert encode_action(action, GATEWAYS) == head + data
 
@@ -1608,23 +1592,7 @@ def test_a_pin_digit_is_the_secret_function_id_alone(
         assert action.secret is True
         assert action.function_id == digit
         assert action.targets == (target,)
-        assert (action.params, action.arrays, action.opaque) == ({}, {}, frozenset())
-
-
-# The opaque fields of each layout, by layout key. No other layout has one.
-_OPAQUE = {
-    "Rs232IntSys/0": {"frame"},
-    "ZWave/0": {"payload"},
-    **{f"LoRa/{func}": {"payload"} for func in range(16)},
-}
-
-
-def test_the_frames_and_radio_payloads_are_the_opaque_fields() -> None:
-    for layout in _layouts():
-        opaque = {
-            s.name for s in layout.segments if isinstance(s, Scalar | Data) and s.opaque
-        }
-        assert opaque == _OPAQUE.get(layout.key, set()), layout.key
+        assert (action.params, action.arrays) == ({}, {})
 
 
 # The segments whose width an earlier length field holds, by layout key.
