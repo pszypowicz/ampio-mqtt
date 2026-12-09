@@ -158,6 +158,8 @@ If the download, the connection or a reply fails, the command also stops with
 exit code `1`.
 
 The snapshot holds the integration secrets verbatim, so keep the file private.
+[designer-logic.md](designer-logic.md#the-snapshot) describes the snapshot
+format.
 
 | Flag               | Default                                                                      | Meaning                                                            |
 | ------------------ | ---------------------------------------------------------------------------- | ------------------------------------------------------------------ |
@@ -196,6 +198,8 @@ masked values verbatim, give `--reveal`. A revealed graph holds the integration
 secrets, so keep the file private.
 
 The graph JSON has the schema `ampio-logic-graph/1`.
+[designer-logic.md](designer-logic.md#the-graph) describes the graph format and
+the masking.
 
 | Flag          | Default                                                                      | Meaning                                                                     |
 | ------------- | ---------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
@@ -227,6 +231,8 @@ is `0`, also when the findings include errors. If the command cannot use the
 `--graph` file, it stops with exit code `4`.
 
 The findings JSON has the schema `ampio-logic-findings/1`.
+[designer-logic.md](designer-logic.md#the-findings) describes the findings
+format and each finding code.
 
 | Flag      | Default  | Meaning                          |
 | --------- | -------- | -------------------------------- |
@@ -257,7 +263,8 @@ The command does these steps in this order:
 
 `snapshot.json` has the format of the `logic snapshot` output. `graph.json` and
 `findings.json` hold what `logic decode` and `logic check` write for that
-snapshot, with the same `--reveal`.
+snapshot, with the same `--reveal`. [designer-logic.md](designer-logic.md)
+describes the format of each file.
 
 Before the command downloads the bundle or connects to the broker, it prepares
 the directory. If the directory or its parents do not exist, the command creates
