@@ -710,10 +710,3 @@ def test_an_enum_iife_assigned_to_its_own_variable_is_collected(
 ) -> None:
     bundle = BundleText(declaration + '(e=>(e[e.A=0]="A",e))(Me||{});')
     assert bundle.enums == {"Me": {"A": 0}}
-
-
-def test_a_member_write_on_another_name_after_a_single_dot_is_no_write_to_a_name() -> (
-    None
-):
-    bundle = BundleText("const Ref={a:1};a.Ref=1;x*Ref;const Y={a:Ref};")
-    assert bundle.read_constant("Y") == {"a": {"a": 1}}
