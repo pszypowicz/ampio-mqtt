@@ -5,8 +5,9 @@ library reads this logic from the M-SERV and decodes it into one JSON document,
 the logic graph. It then checks the graph and writes the findings.
 
 This page describes what the library reads, the snapshot, the graph, the masking
-and the findings. [command-line.md](command-line.md) describes the commands that
-write these documents.
+and the findings. It also tells where the graph differs from Designer's view,
+and what the decoder does not decode. [command-line.md](command-line.md)
+describes the commands that write these documents.
 
 ## What the library reads
 
@@ -870,3 +871,195 @@ read `***`, and the check counts them as false.
 | `unheard-event`         | `info`    | no       | The enabled conditions that fire the number    | An enabled condition fires an event number below 60000. No condition hears it, and no integration with an event trigger has this number.                                                       |
 | `unresolved`            | `info`    | no       | The condition                                  | A predicate, a link member, the event trigger or the action is unresolved. A raw predicate with `in_tree` false also counts.                                                                   |
 | `unsupported-module`    | `info`    | no       | The module of the entry, or none               | One finding for each unsupported entry of the graph.                                                                                                                                           |
+
+## Where the graph differs from Designer's view
+
+Designer's view and the decoder read the same records. The decoder gives what
+the module reads, from the layouts of the catalogue and from the form that
+Designer writes. Where Designer's view reads a record in another way, the graph
+can differ from it. This section lists these differences.
+
+### Trigger departures
+
+The decoder reads each term as the module compares it. When a term does not
+convert exactly to leaf states, the graph keeps it as a raw predicate. A term
+that the decoder cannot place gives an unresolved predicate with the reason.
+Designer's view can instead drop the term, change its operator or name another
+leaf.
+
+A term on one-bit or two-bit ios splits exactly when all of these hold:
+
+- Each set bit of the value is inside the mask.
+- The mask covers one or more ios, and it covers each of them whole.
+- On one io, the operator is equal or not equal. On more ios, `combine` is `and`
+  with equal, or `or` with not equal.
+
+A predicate on a one-bit io then tests equal with 0 or 1. A predicate on a
+two-bit io keeps the operator of the term.
+
+| Case                                                                                                                                | Designer's view                                                                                                                                         | The graph                                                                                                                                    |
+| ----------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| An io on a layout with an io offset, for example a warm-white channel, a typed-value block, a gesture or a remote button            | Counts the io from 0 on some layouts.                                                                                                                   | Adds the io offset of the layout. A layout with two halves counts each half from io 0, as Designer's view does.                              |
+| A term on a one-bit layout with a start byte, or a link entry on a one-bit layout with an io offset                                 | Counts from byte 2, and a link entry adds no io offset.                                                                                                 | Counts from the start byte of the layout, and adds its io offset.                                                                            |
+| A broadcast type from 240 to 255, which belongs to protocol 25                                                                      | Reads its layout, and can drop an offset.                                                                                                               | One unresolved predicate. The decoder does not read protocol-25 layouts.                                                                     |
+| A broadcast type without a layout, or a layout whose function has no trigger type, or a trigger type that the decoder does not read | Gives no state, with a warning. One such trigger type reads as one bit per io from byte 4.                                                              | One unresolved predicate with the reason.                                                                                                    |
+| A term that the decoder cannot place, for example on a clock, a thermostat or an amplifier                                          | Drops the term, with a warning at most.                                                                                                                 | An unresolved predicate with the reason, the index of the term and its byte.                                                                 |
+| A term on the diagnostics of a module, on a byte other than 2 or 3                                                                  | A state of sub-function 0 with the value 0.                                                                                                             | An unresolved predicate.                                                                                                                     |
+| A gesture trigger without a term                                                                                                    | Fails, and loses every condition of the module.                                                                                                         | No predicates.                                                                                                                               |
+| A gesture trigger with more than one term                                                                                           | Reads only the first term, on any byte.                                                                                                                 | Reads each term on byte 2. A term on another byte gives an unresolved predicate.                                                             |
+| A term on the screen and input bits of a panel                                                                                      | Reads the inputs from byte 2 only. For the screens, it reads only the first set bit of the value and ignores the mask.                                  | Reads the inputs from bytes 2 to 4 and the screens from bytes 5 to 7. It splits each term as above.                                          |
+| A screen-number term that tests no single screen, for example with another operator than equal or not equal                         | Names the screen leaf with the value 0.                                                                                                                 | An unresolved predicate.                                                                                                                     |
+| A 2-byte term on a layout with one or two bits per io                                                                               | Ignores the mask bits 8 to 15.                                                                                                                          | Reads the mask bits 8 to 15 as the ios of the next byte.                                                                                     |
+| A term on one-bit ios that does not split exactly                                                                                   | Splits it by bit, drops it, or reads it as not equal. A mask of 0 gives no state.                                                                       | One raw predicate with the operator, the mask and the value. A mask of 0 also gives a raw predicate.                                         |
+| A term on one io, with not equal when `combine` is `and`, or with equal when it is `or`                                             | The same predicate as the graph for a one-bit io. For a two-bit io, it keeps the value and drops not equal.                                             | One predicate. A two-bit io keeps the operator.                                                                                              |
+| A term on the movement or the lock of a roller, with another operator than equal                                                    | Keeps the value and drops the operator. The operator greater reads as the value 3.                                                                      | A term that splits exactly keeps its operator. Any other term gives a raw predicate.                                                         |
+| A value term with a mask of 0 or a partial mask                                                                                     | Reads a mask of 0 as any on some values, and ignores other masks.                                                                                       | The operator any gives a predicate with any mask. Another operator needs a mask over the whole value, else the term gives a raw predicate.   |
+| A value term with an unknown operator                                                                                               | Converts the value and shows an unknown operator.                                                                                                       | A raw predicate.                                                                                                                             |
+| A 2-byte value term that is signed where the value is unsigned, or the opposite                                                     | Scales the value of the term as the record stores it.                                                                                                   | Equal and not equal read the 16 bits with the sign of the value, then scale them. An operator such as less gives a raw predicate.            |
+| A term on a clock or thermostat field, with another operator than equal or not equal, or a value bit outside the field              | Converts the value with any operator. A flag reads 1 for any value other than 0.                                                                        | Converts only an equal or not-equal term inside the field, and shifts the value down to the field. Any other term gives a raw predicate.     |
+| A 2-byte value term on an odd byte                                                                                                  | A fractional io.                                                                                                                                        | An unresolved predicate. A 2-byte value starts at byte 2, 4 or 6.                                                                            |
+| A value term whose width does not match the value                                                                                   | Converts the value as if the width matched.                                                                                                             | An unresolved predicate. A term on a field is checked by its mask.                                                                           |
+| An io at or past the io offset plus the io count of its layout                                                                      | Names the leaf of that io, which can be a leaf of another layout.                                                                                       | An unresolved predicate or link member. The screens and inputs of a panel, the buttons of a remote and the blocks have no such limit.        |
+| A record whose broadcast function does not match its layout, for example a broadcast function from 0 to 5 on a typed-value layout   | Gives no state, reads the bits of another layout, or names a leaf from the block.                                                                       | One unresolved predicate for the whole record.                                                                                               |
+| The unit of a light level                                                                                                           | V                                                                                                                                                       | lux                                                                                                                                          |
+| An event trigger                                                                                                                    | The value of the first term, for any byte, mask, operator and other terms. A trigger without a term shows -1. A signed term can show a negative number. | An event number only for one equal term on the 16 bits from byte 2, read unsigned. Any other record has no event number.                     |
+| A link entry whose source no device entry has as its user mac                                                                       | Reads the map of the module whose factory mac is the address.                                                                                           | Does not look in a module map, so `via` is not `module`. `known_source` is false.                                                            |
+| A link table that is not a whole number of entries                                                                                  | Drops the table, so no link of the module names a leaf.                                                                                                 | Reads each whole entry at its index. An index past them dangles.                                                                             |
+| A link index after an entry that names no leaf                                                                                      | Skips that entry, so the later indexes shift.                                                                                                           | Reads the table as it is stored.                                                                                                             |
+| A trigger or a link on a module whose map the decoder cannot build                                                                  | Stops loading at that module, so the later modules are unknown.                                                                                         | Uses a fixed layout where one exists. Else, an unresolved predicate or link member with a reason that holds the `map_refusal` of the module. |
+
+### Action departures
+
+Designer's view and the form that Designer writes can read the bytes of one
+action in different ways. The decoder reads the bytes in the form that Designer
+writes, because the module reads that form. Designer's view can then show other
+values or other targets.
+
+An action that the decoder cannot read is undecoded, and its `data` keeps every
+byte. This occurs when the data is too short for the layout. It also occurs when
+the function number or a selector byte names no layout. The function number is
+the low 4 bits of the first byte of the action head. For such an action,
+Designer's view can show a part of its values, 0 for a missing value, or the
+function -1. It can also ignore the function number and read the data.
+[Undecoded action reasons](#undecoded-action-reasons) gives each reason.
+
+A target mask without a fixed width takes the bytes that the fixed fields after
+it leave. A mask without bytes gives no target. Designer's view can read a mask
+of one byte, or a width from the module type. It then reads the later fields
+from other bytes. A target can be past the output count of the module. The
+`unknown-target` finding reports a target outside the leaf tree.
+
+The bytes past the end of the layout stay in `extra`. Designer's view ignores
+them in most cases.
+
+The graph gives the values of the stored bytes. When Designer writes a condition
+again, it can change these bytes. For example, Designer can:
+
+- write a time or a value one unit lower
+- clamp a level, or build an address or a length byte again
+- write 0 or a fixed value to a byte that it does not show
+- write a target mask in another width
+- drop the bytes past the layout
+- write another destination or function number
+- drop a condition that it cannot write, for example a condition without a
+  target
+
+The graph does not show these changes.
+
+| Case                                                                              | Designer's view                                                                                  | The graph                                                                                                                   |
+| --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------- |
+| A group target                                                                    | The group number plus 1, and a target leaf that no module holds.                                 | The group number as the module counts its groups, 1 lower than in Designer's view.                                          |
+| The `source_value_number` param                                                   | The stored byte minus 1 for some small bytes, else 0.                                            | The stored byte.                                                                                                            |
+| A color                                                                           | One 24-bit number.                                                                               | Separate params for red, green and blue, and for white where the layout has it.                                             |
+| The color of a backlight or a status light for sub-function 0                     | Hides the color, or does not read its bytes.                                                     | The color from the data.                                                                                                    |
+| A KNX datapoint                                                                   | One signed 32-bit number. It is negative when the main number is 0x8000 or more.                 | Two unsigned params, `datapoint_main` and `datapoint_sub`.                                                                  |
+| The zones of a zone line on a panel screen                                        | A list of zone numbers.                                                                          | One 32-bit param, `zone_mask`.                                                                                              |
+| A frame or a payload after a length byte                                          | Every byte after the length byte.                                                                | The count of bytes that the length byte gives. More bytes stay in `extra`, and fewer bytes leave the action undecoded.      |
+| The zone mask of some alarm zone actions                                          | Only the zones of the two bytes after the selector.                                              | A mask over every byte after the selector.                                                                                  |
+| The `speed_up` and `speed_down` params of a 16-bit value action                   | One byte for each speed, so later fields overlap.                                                | Two bytes for each speed, as Designer writes them.                                                                          |
+| Some color range actions                                                          | The color from 4 bytes, and no other channels.                                                   | A minimum and a maximum for each channel.                                                                                   |
+| Some thermostat actions                                                           | Only the first temperature for some sub-functions, and no value for others.                      | All four values that Designer writes.                                                                                       |
+| An action that sets a value from a source, with a selector byte other than 0 or 1 | Reads targets from the bytes after the selector.                                                 | No targets. The bytes after the selector stay in `extra`.                                                                   |
+| A color action with the function id 5                                             | Targets only when the first byte is 1.                                                           | Targets for any first byte. The mask starts at the third byte.                                                              |
+| The function label and the sub-function name                                      | The condition list can show another sub-function name, or no function label for an event action. | The label from the catalogue. The sub-function name comes through the number list of the function, as in Designer's editor. |
+
+### Graph departures
+
+| Case                                                                                      | Designer's view                                   | The graph                                                                                                      |
+| ----------------------------------------------------------------------------------------- | ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| A record that Designer's view cannot read, for example an alarm output action of one byte | Fails, and loses every condition of the module.   | An unresolved form or an unsupported entry for that record. The decoder reads the other records of the module. |
+| A group without a name row                                                                | A default name.                                   | A null `name`.                                                                                                 |
+| A device entry without its condition memory size                                          | Uses 1024.                                        | A null `condition_capacity`.                                                                                   |
+| A description row that no condition uses                                                  | Does not show it, and does not delete it.         | An item of `orphan_descriptions`.                                                                              |
+| A module without a descriptions field                                                     | Stops loading that module and every later module. | No CAN names for that module. The other modules keep their names.                                              |
+
+## What the decoder does not decode
+
+This section lists the parts of the logic that the decoder does not decode, and
+the reasons that the graph gives for them.
+[Trigger departures](#trigger-departures) tells when a predicate or a link
+member is unresolved. [The catalogue](#the-catalogue) gives the limit of the
+catalogue reader.
+
+### The protocol-25 container
+
+A module with protocol 25 or more keeps its conditions in another container. The
+decoder does not read this container. Such a module has `decoded` false, and it
+gives the unsupported entry `protocol 25 condition container`.
+
+A broadcast type from 240 to 255 belongs to protocol 25. A trigger or a link
+entry on such a type gives an unresolved predicate or link member. The action
+types of protocol 25 have no parser, so an action of such a type is undecoded.
+
+### Unsupported entry reasons
+
+Each unsupported entry gives one of these reasons. In a reason, `<i>` is a
+position from 0, `<n>` is a number and `<mac>` is a mac. Another placeholder
+stands for text.
+
+| Reason                                               | When                                                                                                                             |
+| ---------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `device entry <i> is not an object`                  | The entry at position `<i>` of the device list is not a JSON object.                                                             |
+| `device entry <i> has no factory mac`                | The factory mac of the entry is missing, or it is not an integer of 0 or more.                                                   |
+| `device entry <i> repeats the factory mac <mac>`     | An earlier entry has the same factory mac.                                                                                       |
+| `protocol 25 condition container`                    | The module has protocol 25 or more.                                                                                              |
+| `the conditions field is missing`                    | The entry has no conditions field.                                                                                               |
+| `the conditions field is not base64`                 | The conditions are not a base64 string.                                                                                          |
+| `the linkedConditions field is not base64`           | The link table is not a base64 string. Each link member of the module dangles.                                                   |
+| `the link table is not a whole number of entries`    | The length of the link table is not a multiple of 6 bytes. `links` is null.                                                      |
+| `the descriptions field is not base64`               | The module gives no CAN names.                                                                                                   |
+| `the condition container stops at an invalid record` | The decoder stops at `offset`, and it reads no later record of the module.                                                       |
+| `short record: <n> bytes`                            | The record has fewer than 3 bytes.                                                                                               |
+| `no action head: offset <n> in <n> bytes`            | The action offset of the record is at its end.                                                                                   |
+| `trigger past the tail: <field>`                     | The trigger and the middle function do not fit before the action. `<field>` names the part that does not fit.                    |
+| `cut action head`                                    | The record ends after the first byte of a 2-byte action head.                                                                    |
+| `data row <i>: <reason>`                             | The decoder cannot read row `<i>` of the data table. `<reason>` names the field. The row gives no description and no group name. |
+| `object <id> has a leaf that is not a leaf key`      | The object stays in `objects`, and it adds no leaf.                                                                              |
+| `integration row <i>: <reason>`                      | Row `<i>` of the integration table has a field of the wrong type, or the id of an earlier row. It gives no integration.          |
+| `scene row <i>: <reason>`                            | Row `<i>` of the scene table has a field or a list item of the wrong form, or the id of an earlier row. It gives no scene.       |
+
+### Undecoded action reasons
+
+An undecoded action gives one of these reasons. In a reason, `<n>` is a number,
+`<type>` is the name of an action type and `<layout>` is a layout key.
+
+| Reason                                      | When                                                                                                                                               |
+| ------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `no action type for destination <n>`        | The action map of the module and the catalogue name no action type for the destination.                                                            |
+| `the holder has no user mac`                | The module that holds the condition has no user mac, so a target has no leaf key.                                                                  |
+| `no parser for the action type <type>`      | The decoder has no layouts for the action type. The protocol-25 action types are such types.                                                       |
+| `no <type> layout for func <n>`             | The function number names no layout of the action type.                                                                                            |
+| `no <type> layout for selector <n>`         | A selector byte of the data names no layout of the action type.                                                                                    |
+| `no <type> layout for selector <n>-<n>`     | The two selector bytes of the data name no layout of the action type.                                                                              |
+| `no <type> layout for special function <n>` | The action type has layouts for one special function only, and the destination names another.                                                      |
+| `data too short for the <layout> layout`    | The data ends before the end of the layout, or before its selector byte. `<layout>` can also name the set of layouts that the selector picks from. |
+
+A reason can hold a selector byte or the function number. These numbers pick the
+layout, and the masked graph keeps them.
+
+### Unverified layouts
+
+A decoded action has `unverified`. It is false only for a layout that a record
+from a live installation decodes to. Most layouts have no such record. For such
+a layout, the decoder reads the form that Designer writes, and no live record
+confirms it.

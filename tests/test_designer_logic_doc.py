@@ -1,8 +1,9 @@
 """docs/designer-logic.md and the logic documents pin each other.
 
 The page's tables give the keys of the snapshot, the graph and the findings,
-and the finding codes. Each table is compared with the documents that the
-library writes for invented witnesses, each decoded masked and revealed.
+the finding codes, and the reasons of unsupported entries and undecoded
+actions. Each table is compared with the documents that the library writes for
+invented witnesses, each decoded masked and revealed.
 """
 
 from __future__ import annotations
@@ -10,7 +11,7 @@ from __future__ import annotations
 import functools
 import json
 import re
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -60,11 +61,14 @@ from ampio_mqtt.logic import (
     dump_graph,
     dump_snapshot,
 )
+from ampio_mqtt.logic._actions._decode import REGISTRY, decode_data
+from ampio_mqtt.logic._actions._layout import Context
 from ampio_mqtt.logic._catalogue import action_fallback, broadcast_set
 from ampio_mqtt.logic._checks import _CODES
 from ampio_mqtt.logic._codec import ConditionRecord, Int32Value, encode_record
 from ampio_mqtt.logic._graph_integrations import _FIELDS, _TRIGGERS
 from ampio_mqtt.logic._graph_scenes import _KNOWN_VERBS, _NUMERIC_VERBS, _PIN_VERBS
+from ampio_mqtt.logic._legacy import check_names
 
 _PAGE = Path(__file__).resolve().parents[1] / "docs" / "designer-logic.md"
 _NAME = re.compile(r"`([^`]+)`")
@@ -581,6 +585,53 @@ def snapshot_witnesses() -> tuple[LogicSnapshot, ...]:
     return present, absent
 
 
+def entry_snapshot() -> LogicSnapshot:
+    """Device entries that give no module item, and a link table that is not
+    a whole number of entries."""
+    return logic_snapshot(
+        [
+            "not an object",
+            device(ABSENT, 0xB1),
+            device(0xA2, 0xB2, links=bytes(5)),
+            device(0xA2, 0xB3),
+        ]
+    )
+
+
+# A dispatch type, a func nibble and data for each undecoded-action reason
+# that the graph witnesses do not reach.
+ACTION_WITNESSES: tuple[tuple[str, int, bytes], ...] = (
+    ("nope", 0, b""),
+    ("rol", 9, b""),
+    ("rol", 0, b""),
+    ("MP3", 0, bytes([9])),
+    ("Satel", 1, bytes([5, 6])),
+    ("i16", 0, b""),
+)
+
+
+@functools.cache
+def produced_reasons() -> tuple[frozenset[str], frozenset[str]]:
+    """The reasons of the unsupported entries and of the undecoded actions
+    that the witnesses give."""
+    unsupported: set[str] = set()
+    actions: set[str] = set()
+    entries = decode(entry_snapshot(), GRAPH_CATALOGUE, library="0.81.0")
+    graphs = [masked for masked, _ in witness_graphs()]
+    for document in (*graphs, json.loads(dump_graph(entries))):
+        unsupported.update(found["reason"] for found in document["unsupported"])
+        for condition in document["conditions"]:
+            if "unresolved" in condition["action"]:
+                actions.add(condition["action"]["reason"])
+    names = check_names(GRAPH_CATALOGUE, REGISTRY.catalogue_members())
+    context = Context(SOURCE, 0, None, names)
+    for kind, func, data in ACTION_WITNESSES:
+        reason = decode_data(kind, 0, func, data, context).reason
+        assert reason is not None, kind
+        actions.add(reason)
+    return frozenset(unsupported), frozenset(actions)
+
+
 # --- the pins ---------------------------------------------------------------------
 
 _SNAPSHOT = "The snapshot"
@@ -594,6 +645,13 @@ _FIELDS_HEADING = "Integration fields"
 _FIELDS_HEADER = ("Field", "Integrations", "Masked form")
 _VERBS_HEADING = "Scene actions"
 _VERBS_HEADER = ("Verbs", "Args")
+_UNSUPPORTED_REASONS = "Unsupported entry reasons"
+_ACTION_REASONS = "Undecoded action reasons"
+_REASONS_HEADER = ("Reason", "When")
+# The pattern of each number placeholder in a reason template. Any other
+# placeholder stands for any text.
+_NUMBERS = {"<i>": "[0-9]+", "<n>": "[0-9]+", "<mac>": "0x[0-9A-F]+"}
+_PLACEHOLDER = re.compile(r"<[a-z]+>")
 
 
 def _graph_tables(text: str) -> dict[str, Rows]:
@@ -664,6 +722,65 @@ def check_codes(text: str) -> None:
     documented = {_name(cells[0]): (_name(cells[1]), _flag(cells[2])) for cells in body}
     assert len(documented) == len(body)
     assert documented == dict(_CODES)
+
+
+def reason_pattern(template: str) -> re.Pattern[str]:
+    """The pattern of a reason template with its placeholders."""
+    holes = [_NUMBERS.get(hole, ".+") for hole in _PLACEHOLDER.findall(template)]
+    first, *rest = (re.escape(part) for part in _PLACEHOLDER.split(template))
+    tail = "".join(hole + part for hole, part in zip(holes, rest, strict=True))
+    return re.compile(first + tail)
+
+
+def check_reasons(text: str, heading: str, produced: Collection[str]) -> None:
+    """Each template of the reason table under ``heading`` fits a reason the
+    witnesses give, and each reason they give fits one template."""
+    body = _table(text, heading, _REASONS_HEADER)
+    templates = {_name(cells[0]): reason_pattern(_name(cells[0])) for cells in body}
+    assert len(templates) == len(body), heading
+    for template, pattern in templates.items():
+        assert any(pattern.fullmatch(reason) for reason in produced), template
+    for reason in produced:
+        fits = [t for t, pattern in templates.items() if pattern.fullmatch(reason)]
+        assert len(fits) == 1, (reason, fits)
+
+
+def _unsupported_check(text: str) -> None:
+    check_reasons(text, _UNSUPPORTED_REASONS, produced_reasons()[0])
+
+
+def _action_check(text: str) -> None:
+    check_reasons(text, _ACTION_REASONS, produced_reasons()[1])
+
+
+def test_the_reason_tables_give_the_reasons_the_code_gives() -> None:
+    text = _PAGE.read_text()
+    _unsupported_check(text)
+    _action_check(text)
+
+
+def test_a_reason_pattern_reads_its_placeholders() -> None:
+    pattern = reason_pattern("entry <i> repeats <mac> for <type>")
+    assert pattern.fullmatch("entry 12 repeats 0xC0DE for any text")
+    assert not pattern.fullmatch("entry 1-2 repeats 0xC0DE for x")
+    assert not pattern.fullmatch("entry 1 repeats 0xc0de for x")
+
+
+@pytest.mark.parametrize(
+    ("check", "first"),
+    [
+        (_unsupported_check, "cut action head"),
+        (_action_check, "the holder has no user mac"),
+    ],
+)
+def test_each_reason_check_fails_on_a_missing_and_an_extra_row(
+    check: Callable[[str], None], first: str
+) -> None:
+    text = _PAGE.read_text()
+    check(text)
+    for changed in (_dropped(text, first), _added(text, first)):
+        with pytest.raises(AssertionError):
+            check(changed)
 
 
 def test_the_code_table_pins_every_finding_code() -> None:
