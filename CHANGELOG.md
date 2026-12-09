@@ -12,7 +12,15 @@ The prior 1.x.x stream (`1.0.0` through `1.7.0`) was a development series cut
 while the HA integration was taking shape; it has been retired in favour of the
 explicit beta posture above and is no longer the supported upgrade path.
 
-## Unreleased
+## 0.81.0
+
+This release reads the logic that an installer builds in Ampio Designer, and it
+checks that logic. The wheel now installs the `ampio-mqtt` command. Its `logic`
+commands capture the logic as the administrator account, decode it into one JSON
+graph and write the findings. `docs/designer-logic.md` describes these
+documents.
+
+`ampio-mqtt probe` replaces `tools/dump.py`, which this release removes.
 
 ### Added
 
