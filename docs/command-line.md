@@ -16,7 +16,7 @@ This rule is an exception to the beta rule in the README. The Python API follows
 the beta rule. When you import the library, pin an exact version.
 
 A consumer that only runs the command line can pin a floor, for example
-`uvx --from 'ampio-mqtt>=0.80.0' ampio-mqtt`.
+`uvx --from 'ampio-mqtt>=0.81.0' ampio-mqtt`.
 
 ## Credentials
 

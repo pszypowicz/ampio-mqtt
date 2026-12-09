@@ -51,6 +51,25 @@ explicit beta posture above and is no longer the supported upgrade path.
   `dump_catalogue()` and `load_catalogue()`, `CatalogueError`, and the cache
   helpers `cached_catalogue()`, `store_catalogue()` and `default_cache_dir()`.
   `capture_logic()` raises `SnapshotError` for a reply that UTF-8 cannot encode.
+- **`ampio-mqtt logic decode`, `logic check` and `logic analyze` (#336).**
+  `logic decode` reads a snapshot file and writes the logic graph, using the
+  catalogue of the bundle that the snapshot names. It masks the values that can
+  hold secrets or show an installer's edits, and `--reveal` writes them
+  verbatim. `logic check` reads a graph file and writes the findings. A finding
+  does not change the exit code. `logic analyze` captures, decodes and checks in
+  one run as the administrator account, and writes `snapshot.json`, `graph.json`
+  and `findings.json` into `--out-dir`. A catalogue without a name that the
+  decoder uses gives exit code 3, and an input file that a command cannot use
+  gives exit code 4. `docs/designer-logic.md` describes the snapshot, the graph,
+  the masking and the findings.
+- **The logic graph and its checks in `ampio_mqtt.logic` (#336).** `decode()`
+  turns a `LogicSnapshot` and a `Catalogue` into a `LogicGraph`, which holds the
+  `ampio-logic-graph/1` document. `check()` returns the `Finding` tuple of a
+  graph, and `dump_findings()` writes it as the `ampio-logic-findings/1` JSON
+  text. `dump_graph()` writes a graph as JSON text, and `load_graph()` reads it
+  and raises `GraphError` for a document that is not a usable graph.
+  `cached_bundle()` and `store_bundle()` read and write the bundle copy in the
+  cache, keyed by its SHA-256 hash.
 
 ### Removed
 

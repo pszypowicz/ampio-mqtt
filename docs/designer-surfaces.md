@@ -3,6 +3,9 @@
 This page continues [`protocol.md`](protocol.md) with the legacy bridge
 endpoints and the surfaces the Designer itself uses.
 
+[`designer-logic.md`](designer-logic.md) covers the logic that the Designer
+stores in the modules.
+
 ## Legacy CAN bridge surfaces
 
 Two request/response endpoints predate the `fromDB` catalogues. The Node-RED

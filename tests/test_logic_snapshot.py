@@ -30,7 +30,7 @@ _TIME = datetime(2026, 11, 19, 10, 0, 0, tzinfo=UTC)
 def _snapshot(**changes: Any) -> LogicSnapshot:
     fields: dict[str, Any] = {
         "captured_at": _TIME,
-        "library": "0.80.0",
+        "library": "0.81.0",
         "server_version": "4.1.2",
         "bundle": None,
         "device_list": {
@@ -81,7 +81,7 @@ def test_the_json_form_has_the_documented_shape() -> None:
     ]
     assert document["format"] == "ampio-logic-snapshot/1"
     assert document["captured_at"] == "2026-11-19T10:00:00Z"
-    assert document["library"] == "0.80.0"
+    assert document["library"] == "0.81.0"
     assert document["server_version"] == "4.1.2"
     assert document["bundle"] == {"asset": "index-abc.js", "sha256": "0" * 64}
     assert list(document["replies"]) == [

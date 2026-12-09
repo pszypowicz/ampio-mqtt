@@ -124,12 +124,24 @@ than to build one by hand.
 
 ## Command line
 
-The wheel installs the `ampio-mqtt` command. `ampio-mqtt probe` subscribes to a
-topic filter, publishes requests, and prints every message. Without a clone, run
-`uvx ampio-mqtt probe --help`. The command line changes only by addition, so a
-consumer that only runs it can pin a version floor instead of an exact version.
-[`docs/command-line.md`](docs/command-line.md) lists every command, flag,
-default and exit code.
+The wheel installs the `ampio-mqtt` command. Without a clone, run it with
+`uvx ampio-mqtt <command> --help`. The command line changes only by addition, so
+a consumer that only runs it can pin a version floor instead of an exact
+version, for example `uvx --from 'ampio-mqtt>=0.81.0' ampio-mqtt`.
+
+- `probe` subscribes to a topic filter, publishes requests, and prints every
+  message.
+- `logic catalogue` writes the function catalogue of the Designer web bundle.
+- `logic snapshot` captures the Designer logic from the M-SERV.
+- `logic decode` decodes a snapshot into the logic graph.
+- `logic check` checks a graph and writes its findings.
+- `logic analyze` captures, decodes and checks in one run.
+
+Exit code 3 means that the Designer bundle changed shape and this release cannot
+read its catalogue. Exit code 4 means that an input file or a cache entry cannot
+be used. [`docs/command-line.md`](docs/command-line.md) lists every command,
+flag, default and exit code. [`docs/designer-logic.md`](docs/designer-logic.md)
+describes the logic that the `logic` commands read.
 
 ## Supported M-SERV versions
 

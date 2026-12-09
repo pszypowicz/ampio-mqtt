@@ -67,6 +67,38 @@ meaning of every one of those sections is unverified. Each needs a live proof
 before it can ship:
 [tracker](https://github.com/pszypowicz/ampio-mqtt/issues/195).
 
+**Protocol 25 condition container.** A module with protocol 25 or later stores
+its conditions in a tag-length format. The legacy container is different. That
+firmware also adds blocks and module groups. The logic decoder reports such a
+module as unsupported and decodes the rest of the bus. The baseline install has
+no such module, so the format has no live specimen. A reader and a writer need a
+byte-exact round trip and a live specimen before they can ship. Scope notes:
+[tracker](https://github.com/pszypowicz/ampio-mqtt/issues/337).
+
+**Logic writes.** The library only reads the Designer logic. The codec can
+already encode every condition record and every action layout. A write path
+needs the upload that Designer uses to store the conditions of a module. It also
+needs the description key and the `data` table rows to follow each edited
+condition. The upload needs a live proof on a spare module. A dry run that
+prints the bytes would help. Scope notes:
+[tracker](https://github.com/pszypowicz/ampio-mqtt/issues/338).
+
+**App automation table.** The M-SERV serves a `conditions` table on the admin
+config surface. It holds the automations that an installer makes in the Ampio
+app. The table is empty on the baseline install, so its row shape is unknown.
+The logic decoder leaves it out. A parser needs a live specimen of a filled
+table. Checks for a conflict between an app automation and a CAN condition that
+drive the same object also need it. Scope notes:
+[tracker](https://github.com/pszypowicz/ampio-mqtt/issues/339).
+
+**Integrations triggered by a flag edge.** A row in the `flag_conditions` table
+can fire on an event or on a rising or falling edge of a flag. The flag number
+is in `nrFlagi`. The logic decoder lists such a row in its graph and runs no
+check on it. The baseline install has no such row. A check needs a live
+specimen. It must find a flag that does not exist and a flag that no condition
+or object sets. Scope notes:
+[tracker](https://github.com/pszypowicz/ampio-mqtt/issues/340).
+
 Picking one up takes three steps.
 
 1. Find the topic. The M-SERV serves the Designer at its own root. That bundle
