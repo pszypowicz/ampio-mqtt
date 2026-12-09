@@ -16,6 +16,7 @@ import signal
 import stat
 import subprocess
 import sys
+import threading
 from collections.abc import Callable, Iterator, Mapping
 from datetime import UTC, datetime
 from importlib.metadata import entry_points
@@ -310,6 +311,9 @@ def test_probe_stops_quietly_when_a_reader_closes_stdout(tmp_path: Path) -> None
     assert child.stdin is not None
     assert child.stdout is not None
     assert child.stderr is not None
+    # A child that hangs is killed, so a regression fails within seconds.
+    watchdog = threading.Timer(10, child.kill)
+    watchdog.start()
     with child:
         # Both lines written before the first message are read, then the
         # reader goes away and the stream is released.
@@ -319,7 +323,8 @@ def test_probe_stops_quietly_when_a_reader_closes_stdout(tmp_path: Path) -> None
         child.stdin.write(b"x")
         child.stdin.close()
         stderr = child.stderr.read()
-        code = child.wait(timeout=30)
+        code = child.wait()
+    watchdog.cancel()
     assert (code, stderr) == (0, b"")
     assert outfile.read_text(encoding="utf-8") == " \tt/0\tx\n"
 
