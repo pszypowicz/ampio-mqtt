@@ -256,6 +256,74 @@ async def test_probe_subscribes_before_it_publishes_the_request() -> None:
     assert broker.subscribed_qos == [1]
 
 
+def test_probe_exits_0_when_the_reader_closes_stdout_early(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    broker = FakeBroker()
+    broker.scripted_messages = [Message(f"t/{n}", b"x") for n in range(3)]
+    a = _probe_args("--topic", "t/#")
+    read, write = os.pipe()
+    os.close(read)
+    with open(write, "wb") as pipe:
+        monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(pipe, encoding="utf-8"))
+        code = asyncio.run(_probe.run(a, _CONN, client_factory=broker.factory))
+        assert code == 0
+        assert os.path.samestat(os.fstat(write), os.stat(os.devnull))
+        monkeypatch.undo()
+    assert capsys.readouterr().err == ""
+
+
+_PROBE_CHILD = """\
+import asyncio, sys
+sys.path.insert(0, sys.argv[1])
+from conftest import FakeBroker, Message
+from ampio_mqtt.cli import _probe, build_parser
+from ampio_mqtt.cli._common import Connection
+
+
+class GatedBroker(FakeBroker):
+    # The stream waits for one byte on stdin, so the parent closes its end of
+    # stdout before the first message arrives.
+    async def __anext__(self):
+        await asyncio.to_thread(sys.stdin.buffer.read, 1)
+        return await super().__anext__()
+
+
+broker = GatedBroker()
+broker.scripted_messages = [Message(f"t/{n}", b"x") for n in range(3)]
+args = build_parser().parse_args(
+    ["probe", "--topic", "t/#", "--request", "r", "--outfile", sys.argv[2]]
+)
+conn = Connection(host="h", port=1, username=None, password=None)
+sys.exit(asyncio.run(_probe.run(args, conn, client_factory=broker.factory)))
+"""
+
+
+def test_probe_stops_quietly_when_a_reader_closes_stdout(tmp_path: Path) -> None:
+    outfile = tmp_path / "capture.tsv"
+    child = subprocess.Popen(
+        [sys.executable, "-c", _PROBE_CHILD, str(Path(__file__).parent), str(outfile)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    assert child.stdin is not None
+    assert child.stdout is not None
+    assert child.stderr is not None
+    with child:
+        # Both lines written before the first message are read, then the
+        # reader goes away and the stream is released.
+        assert child.stdout.readline().startswith(b"Subscribed to")
+        assert child.stdout.readline().startswith(b"Published")
+        child.stdout.close()
+        child.stdin.write(b"x")
+        child.stdin.close()
+        stderr = child.stderr.read()
+        code = child.wait(timeout=30)
+    assert (code, stderr) == (0, b"")
+    assert outfile.read_text(encoding="utf-8") == " \tt/0\tx\n"
+
+
 async def test_probe_max_zero_means_no_limit(
     capsys: pytest.CaptureFixture[str],
 ) -> None:

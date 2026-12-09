@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import os
+import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TextIO
@@ -48,6 +50,19 @@ EXIT_CODES = (
     EXIT_INPUT,
     EXIT_INTERRUPTED,
 )
+
+
+def silence_stdout() -> None:
+    """Point stdout at the null device after its reader closed it.
+
+    The flush at exit then raises nothing, and no "Exception ignored" line
+    reaches stderr.
+    """
+    devnull = os.open(os.devnull, os.O_WRONLY)
+    try:
+        os.dup2(devnull, sys.stdout.fileno())
+    finally:
+        os.close(devnull)
 
 
 class UsageError(Exception):

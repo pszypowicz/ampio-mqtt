@@ -35,6 +35,7 @@ from ampio_mqtt.cli._common import (
     UsageError,
     add_connection_arguments,
     connection,
+    silence_stdout,
 )
 from ampio_mqtt.logic import (
     BundleRef,
@@ -375,9 +376,7 @@ def _to_stdout(text: str) -> None:
         sys.stdout.buffer.write(text.encode("utf-8"))
         sys.stdout.buffer.flush()
     except BrokenPipeError:
-        devnull = os.open(os.devnull, os.O_WRONLY)
-        os.dup2(devnull, sys.stdout.fileno())
-        os.close(devnull)
+        silence_stdout()
 
 
 @contextlib.contextmanager

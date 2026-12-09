@@ -25,6 +25,7 @@ from ampio_mqtt.cli._common import (
     UsageError,
     add_connection_arguments,
     connection,
+    silence_stdout,
 )
 
 _EXAMPLES = """\
@@ -35,6 +36,22 @@ examples:
       --request device_api/to/list --request-payload 0 --duration 15
   ampio-mqtt probe --topic 'ampio/from/+/state/f/+' --qos 0 --duration 5
 """
+
+
+class _StdoutClosed(Exception):
+    """The reader of stdout closed it."""
+
+
+def _say(text: str) -> None:
+    """Print one line and flush it, so a closed reader shows at once.
+
+    Raises :class:`_StdoutClosed` after stdout points at the null device.
+    """
+    try:
+        print(text, flush=True)
+    except BrokenPipeError:
+        silence_stdout()
+        raise _StdoutClosed from None
 
 
 def _count(text: str) -> int:
@@ -209,19 +226,19 @@ async def run(
     )
     count = 0
     retained = 0
-    with contextlib.ExitStack() as stack:
-        capture = _line_sink(stack, args.outfile)
-        try:
+    try:
+        with contextlib.ExitStack() as stack:
+            capture = _line_sink(stack, args.outfile)
             async with factory() as client:
                 await client.subscribe(args.topic, qos=args.qos)
-                print(
+                _say(
                     f"Subscribed to {args.topic!r} at QoS {args.qos}. "
                     f"Listening {args.duration}s ..."
                 )
                 started = time.monotonic()
                 for request in args.request or ():
                     await client.publish(request, args.request_payload.encode(), qos=1)
-                    print(f"Published {args.request_payload!r} to {request!r}")
+                    _say(f"Published {args.request_payload!r} to {request!r}")
 
                 async def reader() -> None:
                     nonlocal count, retained
@@ -235,15 +252,17 @@ async def run(
                         shown = (
                             payload[: args.max_payload] if args.max_payload else payload
                         )
-                        print(f"  +{elapsed:7.3f}s {flag} {topic}  =  {shown}")
                         capture(f"{flag}\t{topic}\t{payload}\n")
+                        _say(f"  +{elapsed:7.3f}s {flag} {topic}  =  {shown}")
                         if args.max > 0 and count >= args.max:
                             return
 
                 with contextlib.suppress(TimeoutError):
                     await asyncio.wait_for(reader(), args.duration)
-        except aiomqtt.MqttError as err:
-            print(f"MQTT error: {err}", file=sys.stderr)
-            return EXIT_CONNECTION
-    print(f"\nTotal messages received: {count} ({retained} retained)")
+        _say(f"\nTotal messages received: {count} ({retained} retained)")
+    except _StdoutClosed:
+        return EXIT_OK
+    except aiomqtt.MqttError as err:
+        print(f"MQTT error: {err}", file=sys.stderr)
+        return EXIT_CONNECTION
     return EXIT_OK
