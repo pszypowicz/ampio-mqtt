@@ -321,7 +321,16 @@ def test_a_constant_ends_at_a_separator_or_the_end_of_the_text() -> None:
 
 
 @pytest.mark.parametrize(
-    "assignment", ["function g(Ref=1){}", "Ref=f();", "Ref = [2];"]
+    "assignment",
+    [
+        "function g(Ref=1){}",
+        "Ref=f();",
+        "Ref = [2];",
+        "yield*Ref=1;",
+        "yield* Ref=1;",
+        "[...Ref=x];",
+        "f(...Ref=x);",
+    ],
 )
 def test_every_assignment_of_a_name_counts(assignment: str) -> None:
     bundle = BundleText(f"const Ref={{}};{assignment}const Y={{a:Ref}};")
@@ -401,6 +410,11 @@ _WRITTEN_CONSTANT = "constant Ref is written outside its definition"
         "delete Ref[0];",
         "delete(Ref.a);",
         "f(),delete Ref .a;",
+        "yield*Ref.k=1;",
+        "yield*Ref+=1;",
+        "[...Ref.k=x];",
+        "[...Ref[0]=x];",
+        "[...Ref+=1];",
     ],
 )
 def test_a_write_to_a_constant_refuses_its_read(write: str) -> None:
@@ -427,6 +441,8 @@ def test_a_write_to_a_constant_refuses_its_read(write: str) -> None:
         "deleted(Ref.a),Objects.assign(Ref);",
         "x=Ref.a+1,y=Ref[0]-1,z=Ref.a?1:2;",
         "x=Ref[0],a[1]=2,o[Ref[0]]=3,o[Ref.a[0]]=4;",
+        "x=y*Ref,z=y*Ref.a,w=[...Ref];",
+        "a.Ref=1,a.Ref.k=2,a.Ref+=1,a. ..Ref=3;",
     ],
 )
 def test_a_read_or_a_write_to_another_name_leaves_a_constant_readable(
@@ -445,7 +461,16 @@ def test_a_gap_after_the_dot_is_no_member_write(write: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "write", ["Me.B=6;", "Me[5]=6;", "Me.B+=1;", "delete Me.B;", "Object.assign(Me);"]
+    "write",
+    [
+        "Me.B=6;",
+        "Me[5]=6;",
+        "Me.B+=1;",
+        "delete Me.B;",
+        "Object.assign(Me);",
+        "yield*Me.B=6;",
+        "[...Me.B=6];",
+    ],
 )
 def test_a_write_to_an_enum_refuses_its_use(write: str) -> None:
     bundle = BundleText(_ENUMS + write + "const Y={a:Me.B},K={[Me.B]:1},N=[-Me.B];")
@@ -549,7 +574,10 @@ def test_a_written_name_quotes_at_most_40_characters() -> None:
     )
 
 
-@pytest.mark.parametrize("assignment", ["Me={};", "Me = f();", "function g(Me=1){}"])
+@pytest.mark.parametrize(
+    "assignment",
+    ["Me={};", "Me = f();", "function g(Me=1){}", "yield*Me=1;", "[...Me=x];"],
+)
 def test_a_reassigned_enum_refuses_its_use(assignment: str) -> None:
     bundle = BundleText(_ENUMS + assignment + "const Y={a:Me.B},K={[Me.B]:1};")
     reason = _reason("enum Me is assigned 2 times")
@@ -634,3 +662,10 @@ def test_an_enum_iife_assigned_to_its_own_variable_is_collected(
 ) -> None:
     bundle = BundleText(declaration + '(e=>(e[e.A=0]="A",e))(Me||{});')
     assert bundle.enums == {"Me": {"A": 0}}
+
+
+def test_a_member_write_on_another_name_after_a_single_dot_is_no_write_to_a_name() -> (
+    None
+):
+    bundle = BundleText("const Ref={a:1};a.Ref=1;x*Ref;const Y={a:Ref};")
+    assert bundle.read_constant("Y") == {"a": {"a": 1}}

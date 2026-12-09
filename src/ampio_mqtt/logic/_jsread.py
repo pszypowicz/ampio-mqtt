@@ -53,13 +53,16 @@ _CONSTANT = re.compile(
     rf"(?:,|(?<![A-Za-z0-9_$])(?:const|let|var)[ \t\n\r]){_WS}({_ID}){_WS}="
     rf"{_WS}(?=[{{\[])"
 )
-# The start of an assigned or written name. The first lookbehind refuses a
-# start inside a name or after a dot. The second admits only the start of the
-# text, whitespace, or a character that can come before an assignment target in
-# valid JavaScript. A name in a string or a comment after one of these still
-# matches, so the scan errs toward a refusal. Each lookbehind tests one
-# character, so the scans stay linear.
-_TARGET = r"(?<![\w$.])(?<![^\s,;(){}\[\]:?=>/])"
+# The start of an assigned or written name. The first alternative refuses a
+# start inside a name or after a dot with its first lookbehind. Its second
+# lookbehind admits only the start of the text, whitespace, or a character that
+# can come before an assignment target in valid JavaScript, which includes the
+# "*" of `yield*NAME=1`. The second alternative admits a name right after a
+# spread of exactly three dots, as in `[...NAME=x]` and `[...NAME.k=x]`. A
+# single dot still makes a member write on the name before it. A name in a
+# string or a comment after one of these still matches, so the scan errs toward
+# a refusal. Each lookbehind tests a fixed width, so the scans stay linear.
+_TARGET = r"(?:(?<![\w$.])(?<![^\s,;(){}\[\]:?=>/*])|(?<=\.\.\.))"
 # Every assignment of a name, whatever value follows. Each match of `_CONSTANT`
 # must also match here, so a name with a literal site counts at least once.
 _ASSIGNMENT = re.compile(rf"{_TARGET}({_ID}){_WS}=(?![=>])")
