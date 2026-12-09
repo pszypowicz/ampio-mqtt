@@ -415,6 +415,27 @@ _WRITTEN_CONSTANT = "constant Ref is written outside its definition"
         "[...Ref.k=x];",
         "[...Ref[0]=x];",
         "[...Ref+=1];",
+        "Ref++;",
+        "Ref--;",
+        "++Ref;",
+        "--Ref;",
+        "Ref.a++;",
+        "Ref.a--;",
+        "++Ref.a;",
+        "--Ref[k].a;",
+        "Ref.a --;",
+        "Ref .a [ 0 ]\t++;",
+        "Ref\n.a++;",
+        "-- Ref.a;",
+        "++\nRef.a;",
+        "++(Ref.a);",
+        "n&&Ref.a++;",
+        "x=a+Ref.a++;",
+        "x=-Ref.a--;",
+        "x=a+ ++Ref.a;",
+        "x=a- --Ref;",
+        "for(;;)++Ref.a;",
+        "[...Ref.a++];",
     ],
 )
 def test_a_write_to_a_constant_refuses_its_read(write: str) -> None:
@@ -452,6 +473,27 @@ def test_a_read_or_a_write_to_another_name_leaves_a_constant_readable(
     assert bundle.read_constant("Y") == {"a": {"a": 1}}
 
 
+@pytest.mark.parametrize(
+    "other",
+    [
+        "i++,--j,k --,++ l;",
+        "o.Ref++,++o.Ref,o.Ref.a--,--o.Ref[0],o[Ref.a]++,--o[Ref.a];",
+        "Ref2++,$Ref--,_Ref++,++Ref2,--$Ref;",
+        "x=a+++Ref.a,y=a---Ref.a,z=a +++Ref.a;",
+        "x=Ref+ +1,y=Ref- -1,z=Ref+-1;",
+        "Ref\n++i;",
+        "Ref.a\n--i;",
+        "a++\nRef.a;",
+        "f().Ref++,(o).Ref--,--f().Ref;",
+    ],
+)
+def test_an_increment_of_another_name_leaves_a_constant_readable(
+    other: str,
+) -> None:
+    bundle = BundleText(f"const Ref={{a:1}};{other}const Y={{a:Ref}};")
+    assert bundle.read_constant("Y") == {"a": {"a": 1}}
+
+
 @pytest.mark.parametrize("write", ["Ref. a=2;", "Ref.\na=2;", "Ref . a [ 0 ]\n= 2;"])
 def test_a_gap_after_the_dot_is_no_member_write(write: str) -> None:
     # The scan takes a member name only right after its dot, as a minifier
@@ -470,6 +512,8 @@ def test_a_gap_after_the_dot_is_no_member_write(write: str) -> None:
         "Object.assign(Me);",
         "yield*Me.B=6;",
         "[...Me.B=6];",
+        "Me.B++;",
+        "--Me[5];",
     ],
 )
 def test_a_write_to_an_enum_refuses_its_use(write: str) -> None:
@@ -531,6 +575,10 @@ def test_a_write_after_each_code_boundary_is_found(write: str) -> None:
         "var u='delete Me.A';",
         "var u=`delete Ref.a`;",
         'var u="#Object.assign(Ref)";',
+        "var u='Ref++';",
+        'var u="#Ref.a--";',
+        'var u="C++Ref";',
+        "var u=`Me--Ref`;",
     ],
 )
 def test_a_name_in_a_string_after_no_code_boundary_changes_nothing(
