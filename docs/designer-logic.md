@@ -535,24 +535,24 @@ how the graph masks it.
 
 #### Decoded action
 
-| Path                                  | Type                        | Masked | Meaning                                                                                         |
-| ------------------------------------- | --------------------------- | ------ | ----------------------------------------------------------------------------------------------- |
-| `conditions[].action.dispatch_type`   | `string`                    | no     | The name from the catalogue of the action type that chose the layout.                           |
-| `conditions[].action.type`            | `string`                    | no     | The action type that the layout gives. It can differ from `dispatch_type`.                      |
-| `conditions[].action.layout`          | `string`                    | no     | The key of the layout that decoded the action.                                                  |
-| `conditions[].action.function_id`     | `string`, `integer`         | yes    | The function id.                                                                                |
-| `conditions[].action.function`        | `string`, `null`            | yes    | The label of the function from the catalogue, or null.                                          |
-| `conditions[].action.sub_function_id` | `string`, `integer`, `null` | yes    | The sub-function id, or null when the layout has none.                                          |
-| `conditions[].action.sub_function`    | `string`, `null`            | yes    | The name of the sub-function from the catalogue, or null.                                       |
-| `conditions[].action.targets`         | `array`                     | no     | The leaves and the groups that the action acts on, in the order of the layout.                  |
-| `conditions[].action.params`          | `integer`, `number`         | no     | An open map. Each key is the name of a number in the layout.                                    |
-| `conditions[].action.arrays`          | `string`, `array`           | yes    | An open map. Each key is the name of a byte array in the layout, and its value lists the bytes. |
-| `conditions[].action.extra`           | `string`, `array`           | yes    | The data bytes past the end of the layout.                                                      |
-| `conditions[].action.extra[]`         | `integer`                   | no     | One byte.                                                                                       |
-| `conditions[].action.event`           | `integer`, `null`           | no     | The event number that the action fires, or null.                                                |
-| `conditions[].action.unverified`      | `boolean`                   | no     | True unless a capture from a live installation proved the layout.                               |
-| `conditions[].action.rewrite_gate`    | `string`, `boolean`         | yes    | True when the action passes the gate of Designer's rewrite check.                               |
-| `conditions[].action.rewrite`         | `string`, `boolean`         | yes    | True when the gate passes and the sub-function is a rewrite.                                    |
+| Path                                  | Type                        | Masked | Meaning                                                                                                  |
+| ------------------------------------- | --------------------------- | ------ | -------------------------------------------------------------------------------------------------------- |
+| `conditions[].action.dispatch_type`   | `string`                    | no     | The name from the catalogue of the action type that chose the layout.                                    |
+| `conditions[].action.type`            | `string`                    | no     | The action type that the layout gives. It can differ from `dispatch_type`.                               |
+| `conditions[].action.layout`          | `string`                    | no     | The key of the layout that decoded the action.                                                           |
+| `conditions[].action.function_id`     | `string`, `integer`         | yes    | The function id.                                                                                         |
+| `conditions[].action.function`        | `string`, `null`            | yes    | The label of the function from the catalogue, or null.                                                   |
+| `conditions[].action.sub_function_id` | `string`, `integer`, `null` | yes    | The sub-function id, or null when the layout has none.                                                   |
+| `conditions[].action.sub_function`    | `string`, `null`            | yes    | The name of the sub-function from the catalogue, or null.                                                |
+| `conditions[].action.targets`         | `array`                     | no     | The leaves and the groups that the action acts on, in the order of the layout.                           |
+| `conditions[].action.params`          | `integer`, `number`         | no     | An open map. Each key is the name of a number in the layout.                                             |
+| `conditions[].action.arrays`          | `string`, `array`           | yes    | An open map. Each key is the name of a byte array in the layout, and its value lists the bytes.          |
+| `conditions[].action.extra`           | `string`, `array`           | yes    | The data bytes past the end of the layout.                                                               |
+| `conditions[].action.extra[]`         | `integer`                   | no     | One byte.                                                                                                |
+| `conditions[].action.event`           | `integer`, `null`           | no     | The event number that the action fires, or null.                                                         |
+| `conditions[].action.unverified`      | `boolean`                   | no     | False when the release holds the layout as proven. [Unverified layouts](#unverified-layouts) tells more. |
+| `conditions[].action.rewrite_gate`    | `string`, `boolean`         | yes    | True when the action passes the gate of Designer's rewrite check.                                        |
+| `conditions[].action.rewrite`         | `string`, `boolean`         | yes    | True when the gate passes and the sub-function is a rewrite.                                             |
 
 #### Undecoded action
 
@@ -950,7 +950,12 @@ from other bytes. A target can be past the output count of the module. The
 `unknown-target` finding reports a target outside the leaf tree.
 
 The bytes past the end of the layout stay in `extra`. Designer's view ignores
-them in most cases.
+these bytes, except in two cases of the table below:
+
+- A frame or a payload after a length byte. Designer's view shows these bytes as
+  a part of the frame.
+- An action that sets a value from a source, with a selector byte other than 0
+  or 1. Designer's view reads targets from these bytes.
 
 The graph gives the values of the stored bytes. When Designer writes a condition
 again, it can change these bytes. For example, Designer can:
@@ -966,22 +971,22 @@ again, it can change these bytes. For example, Designer can:
 
 The graph does not show these changes.
 
-| Case                                                                              | Designer's view                                                                                  | The graph                                                                                                                   |
-| --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------- |
-| A group target                                                                    | The group number plus 1, and a target leaf that no module holds.                                 | The group number as the module counts its groups, 1 lower than in Designer's view.                                          |
-| The `source_value_number` param                                                   | The stored byte minus 1 for some small bytes, else 0.                                            | The stored byte.                                                                                                            |
-| A color                                                                           | One 24-bit number.                                                                               | Separate params for red, green and blue, and for white where the layout has it.                                             |
-| The color of a backlight or a status light for sub-function 0                     | Hides the color, or does not read its bytes.                                                     | The color from the data.                                                                                                    |
-| A KNX datapoint                                                                   | One signed 32-bit number. It is negative when the main number is 0x8000 or more.                 | Two unsigned params, `datapoint_main` and `datapoint_sub`.                                                                  |
-| The zones of a zone line on a panel screen                                        | A list of zone numbers.                                                                          | One 32-bit param, `zone_mask`.                                                                                              |
-| A frame or a payload after a length byte                                          | Every byte after the length byte.                                                                | The count of bytes that the length byte gives. More bytes stay in `extra`, and fewer bytes leave the action undecoded.      |
-| The zone mask of some alarm zone actions                                          | Only the zones of the two bytes after the selector.                                              | A mask over every byte after the selector.                                                                                  |
-| The `speed_up` and `speed_down` params of a 16-bit value action                   | One byte for each speed, so later fields overlap.                                                | Two bytes for each speed, as Designer writes them.                                                                          |
-| Some color range actions                                                          | The color from 4 bytes, and no other channels.                                                   | A minimum and a maximum for each channel.                                                                                   |
-| Some thermostat actions                                                           | Only the first temperature for some sub-functions, and no value for others.                      | All four values that Designer writes.                                                                                       |
-| An action that sets a value from a source, with a selector byte other than 0 or 1 | Reads targets from the bytes after the selector.                                                 | No targets. The bytes after the selector stay in `extra`.                                                                   |
-| A color action with the function id 5                                             | Targets only when the first byte is 1.                                                           | Targets for any first byte. The mask starts at the third byte.                                                              |
-| The function label and the sub-function name                                      | The condition list can show another sub-function name, or no function label for an event action. | The label from the catalogue. The sub-function name comes through the number list of the function, as in Designer's editor. |
+| Case                                                                              | Designer's view                                                                  | The graph                                                                                                                                                                                                                 |
+| --------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A group target                                                                    | The group number plus 1, and a target leaf that no module holds.                 | The group number as the module counts its groups, 1 lower than in Designer's view.                                                                                                                                        |
+| The `source_value_number` param                                                   | The stored byte minus 1 for some small bytes, else 0.                            | The stored byte.                                                                                                                                                                                                          |
+| A color                                                                           | One 24-bit number.                                                               | Separate params for red, green and blue, and for white where the layout has it.                                                                                                                                           |
+| The color of a backlight or a status light for sub-function 0                     | Hides the color, or does not read its bytes.                                     | The color from the data.                                                                                                                                                                                                  |
+| A KNX datapoint                                                                   | One signed 32-bit number. It is negative when the main number is 0x8000 or more. | Two unsigned params, `datapoint_main` and `datapoint_sub`.                                                                                                                                                                |
+| The zones of a zone line on a panel screen                                        | A list of zone numbers.                                                          | One 32-bit param, `zone_mask`.                                                                                                                                                                                            |
+| A frame or a payload after a length byte                                          | Every byte after the length byte.                                                | The count of bytes that the length byte gives. More bytes stay in `extra`, and fewer bytes leave the action undecoded.                                                                                                    |
+| The zone mask of some alarm zone actions                                          | Only the zones of the two bytes after the selector.                              | A mask over every byte after the selector.                                                                                                                                                                                |
+| The `speed_up` and `speed_down` params of a 16-bit value action                   | One byte for each speed, so later fields overlap.                                | Two bytes for each speed, as Designer writes them.                                                                                                                                                                        |
+| Some color range actions                                                          | The color from 4 bytes, and no other channels.                                   | A minimum and a maximum for each channel.                                                                                                                                                                                 |
+| Some thermostat actions                                                           | Only the first temperature for some sub-functions, and no value for others.      | All four values that Designer writes.                                                                                                                                                                                     |
+| An action that sets a value from a source, with a selector byte other than 0 or 1 | Reads targets from the bytes after the selector.                                 | No targets. The bytes after the selector stay in `extra`.                                                                                                                                                                 |
+| A color action with the function id 5                                             | Targets only when the first byte is 1.                                           | Targets for any first byte. The mask starts at the third byte.                                                                                                                                                            |
+| The sub-function name                                                             | The name at the sub-function id as a position in the names of the function.      | The function label comes from the catalogue. The sub-function name is the name whose number in the number list of the function is the id, as in Designer's editor. Else, it is the name at the id as a position, or null. |
 
 ### Graph departures
 
@@ -1014,29 +1019,29 @@ types of protocol 25 have no parser, so an action of such a type is undecoded.
 ### Unsupported entry reasons
 
 Each unsupported entry gives one of these reasons. In a reason, `<i>` is a
-position from 0, `<n>` is a number and `<mac>` is a mac. Another placeholder
-stands for text.
+position from 0, `<n>` is a number, `<id>` is an object id and `<mac>` is a mac.
+Another placeholder stands for text.
 
-| Reason                                               | When                                                                                                                             |
-| ---------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `device entry <i> is not an object`                  | The entry at position `<i>` of the device list is not a JSON object.                                                             |
-| `device entry <i> has no factory mac`                | The factory mac of the entry is missing, or it is not an integer of 0 or more.                                                   |
-| `device entry <i> repeats the factory mac <mac>`     | An earlier entry has the same factory mac.                                                                                       |
-| `protocol 25 condition container`                    | The module has protocol 25 or more.                                                                                              |
-| `the conditions field is missing`                    | The entry has no conditions field.                                                                                               |
-| `the conditions field is not base64`                 | The conditions are not a base64 string.                                                                                          |
-| `the linkedConditions field is not base64`           | The link table is not a base64 string. Each link member of the module dangles.                                                   |
-| `the link table is not a whole number of entries`    | The length of the link table is not a multiple of 6 bytes. `links` is null.                                                      |
-| `the descriptions field is not base64`               | The module gives no CAN names.                                                                                                   |
-| `the condition container stops at an invalid record` | The decoder stops at `offset`, and it reads no later record of the module.                                                       |
-| `short record: <n> bytes`                            | The record has fewer than 3 bytes.                                                                                               |
-| `no action head: offset <n> in <n> bytes`            | The action offset of the record is at its end.                                                                                   |
-| `trigger past the tail: <field>`                     | The trigger and the middle function do not fit before the action. `<field>` names the part that does not fit.                    |
-| `cut action head`                                    | The record ends after the first byte of a 2-byte action head.                                                                    |
-| `data row <i>: <reason>`                             | The decoder cannot read row `<i>` of the data table. `<reason>` names the field. The row gives no description and no group name. |
-| `object <id> has a leaf that is not a leaf key`      | The object stays in `objects`, and it adds no leaf.                                                                              |
-| `integration row <i>: <reason>`                      | Row `<i>` of the integration table has a field of the wrong type, or the id of an earlier row. It gives no integration.          |
-| `scene row <i>: <reason>`                            | Row `<i>` of the scene table has a field or a list item of the wrong form, or the id of an earlier row. It gives no scene.       |
+| Reason                                               | When                                                                                                                                                     |
+| ---------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `device entry <i> is not an object`                  | The entry at position `<i>` of the device list is not a JSON object.                                                                                     |
+| `device entry <i> has no factory mac`                | The factory mac of the entry is missing, or it is not an integer of 0 or more.                                                                           |
+| `device entry <i> repeats the factory mac <mac>`     | An earlier entry has the same factory mac.                                                                                                               |
+| `protocol 25 condition container`                    | The module has protocol 25 or more.                                                                                                                      |
+| `the conditions field is missing`                    | The entry has no conditions field.                                                                                                                       |
+| `the conditions field is not base64`                 | The conditions are not a base64 string.                                                                                                                  |
+| `the linkedConditions field is not base64`           | The link table is not a base64 string. Each link member of the module dangles.                                                                           |
+| `the link table is not a whole number of entries`    | The length of the link table is not a multiple of 6 bytes. `links` is null.                                                                              |
+| `the descriptions field is not base64`               | The descriptions field is not a base64 string. The module then gives no CAN names.                                                                       |
+| `the condition container stops at an invalid record` | A record has no valid action offset, or the conditions end inside the record. The decoder stops at `offset`, and it reads no later record of the module. |
+| `short record: <n> bytes`                            | The record has fewer than 3 bytes.                                                                                                                       |
+| `no action head: offset <n> in <n> bytes`            | The action offset of the record is at its end.                                                                                                           |
+| `trigger past the tail: <field>`                     | The trigger and the middle function do not fit before the action. `<field>` names the part that does not fit.                                            |
+| `cut action head`                                    | The record ends after the first byte of a 2-byte action head.                                                                                            |
+| `data row <i>: <reason>`                             | The decoder cannot read row `<i>` of the data table. `<reason>` names the field. The row gives no description and no group name.                         |
+| `object <id> has a leaf that is not a leaf key`      | The leaf of the object does not have the form of a leaf key. The object stays in `objects`, and it adds no leaf.                                         |
+| `integration row <i>: <reason>`                      | Row `<i>` of the integration table has a field of the wrong type, or the id of an earlier row. It gives no integration.                                  |
+| `scene row <i>: <reason>`                            | Row `<i>` of the scene table has a field or a list item of the wrong form, or the id of an earlier row. It gives no scene.                               |
 
 ### Undecoded action reasons
 
@@ -1059,7 +1064,9 @@ layout, and the masked graph keeps them.
 
 ### Unverified layouts
 
-A decoded action has `unverified`. It is false only for a layout that a record
-from a live installation decodes to. Most layouts have no such record. For such
-a layout, the decoder reads the form that Designer writes, and no live record
+A decoded action has `unverified`. Each release holds a fixed set of proven
+layouts. A layout is proven when a record from a live installation decoded to it
+before the release. `unverified` is false for a proven layout and true for every
+other layout. The flag does not change with the snapshot. For an unverified
+layout, the decoder reads the form that Designer writes, and no live record
 confirms it.

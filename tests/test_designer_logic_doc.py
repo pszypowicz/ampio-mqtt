@@ -650,7 +650,12 @@ _ACTION_REASONS = "Undecoded action reasons"
 _REASONS_HEADER = ("Reason", "When")
 # The pattern of each number placeholder in a reason template. Any other
 # placeholder stands for any text.
-_NUMBERS = {"<i>": "[0-9]+", "<n>": "[0-9]+", "<mac>": "0x[0-9A-F]+"}
+_NUMBERS = {
+    "<i>": "[0-9]+",
+    "<n>": "[0-9]+",
+    "<id>": "-?[0-9]+",
+    "<mac>": "0x[0-9A-F]+",
+}
 _PLACEHOLDER = re.compile(r"<[a-z]+>")
 
 
