@@ -874,18 +874,27 @@ read `***`, and the check counts them as false.
 
 ## Where the graph differs from Designer's view
 
-Designer's view and the decoder read the same records. The decoder gives what
-the module reads, from the layouts of the catalogue and from the form that
-Designer writes. Where Designer's view reads a record in another way, the graph
-can differ from it. This section lists these differences.
+Designer's view and the decoder read the same records. The decoder reads each
+record by the layouts that it picks:
+
+- The broadcast type of a trigger picks a layout from the catalogue or from the
+  map of the module. `via` tells which.
+- The action type of the destination, the function number and a selector byte
+  pick the layout of an action. The release holds these layouts in the form that
+  Designer writes.
+
+An action layout is unverified unless the release holds it as proven.
+[Unverified layouts](#unverified-layouts) tells more. Where Designer's view
+reads a record in another way, the graph can differ from it. This section lists
+these differences.
 
 ### Trigger departures
 
-The decoder reads each term as the module compares it. When a term does not
-convert exactly to leaf states, the graph keeps it as a raw predicate. A term
-that the decoder cannot place gives an unresolved predicate with the reason.
-Designer's view can instead drop the term, change its operator or name another
-leaf.
+The decoder reads each term on the layout of its broadcast type. When a term
+does not convert exactly to leaf states, the graph keeps it as a raw predicate.
+A term that the decoder cannot place gives an unresolved predicate with the
+reason. Designer's view can instead drop the term, change its operator or name
+another leaf.
 
 A term on one-bit or two-bit ios splits exactly when all of these hold:
 
@@ -932,8 +941,7 @@ two-bit io keeps the operator of the term.
 
 Designer's view and the form that Designer writes can read the bytes of one
 action in different ways. The decoder reads the bytes in the form that Designer
-writes, because the module reads that form. Designer's view can then show other
-values or other targets.
+writes. Designer's view can then show other values or other targets.
 
 An action that the decoder cannot read is undecoded, and its `data` keeps every
 byte. This occurs when the data is too short for the layout. It also occurs when
@@ -973,7 +981,7 @@ The graph does not show these changes.
 
 | Case                                                                              | Designer's view                                                                                                                        | The graph                                                                                                                                                                                                                 |
 | --------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A group target                                                                    | The group number plus 1, and a target leaf that no module holds.                                                                       | The group number as the module counts its groups, 1 lower than in Designer's view.                                                                                                                                        |
+| A group target                                                                    | The group number plus 1, and a target leaf that no module holds.                                                                       | The group number as the record stores it, 1 lower than in Designer's view.                                                                                                                                                |
 | The `source_value_number` param of an action that sets a value from a source      | The stored byte minus 1 when the byte is from 2 to 7, else 0. For an 8-bit value action with the selector byte 1, the range is 2 to 8. | The stored byte.                                                                                                                                                                                                          |
 | A color                                                                           | One 24-bit number.                                                                                                                     | Separate params for red, green and blue, and for white where the layout has it.                                                                                                                                           |
 | The color of a backlight or a status light for sub-function 0                     | Hides the color, or does not read its bytes.                                                                                           | The color from the data.                                                                                                                                                                                                  |
