@@ -33,7 +33,7 @@ class Context:
 
 @dataclass(frozen=True, slots=True)
 class Group:
-    """A group target, numbered as the module counts groups."""
+    """A group target, numbered as the record stores it."""
 
     number: int
 

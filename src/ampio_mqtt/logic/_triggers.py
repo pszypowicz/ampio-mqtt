@@ -7,9 +7,9 @@ function picks a resolver, which turns each term into states of the source
 module's leaves. A link entry resolves through the same lookup to one
 single-bit leaf.
 
-The resolvers report what the module compares, from the layouts and the
-record writer. Where Designer's condition view reads a term another way, the
-term's own meaning wins.
+The resolvers read each term on the layout of its broadcast type, in the form
+that Designer's record writer stores. Where Designer's condition view reads a
+term another way, the resolvers keep the stored form.
 """
 
 from __future__ import annotations
