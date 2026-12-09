@@ -723,9 +723,9 @@ The graph masks these values:
 - The `action` of an unparsed scene action reads `*** (N chars)`.
 - Each `schedules` list reads `*** (N items)`.
 
-The graph does not mask names, descriptions, group names, CAN names or scene
-selectors, because the analysis needs them. Before you publish a graph, remove
-these values.
+The graph does not mask names, descriptions, group names, CAN names, scene
+selectors or scene idents, because the analysis needs them. A masked `url` also
+keeps its host and its port. Before you publish a graph, remove these values.
 
 ### Integration fields
 
