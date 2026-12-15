@@ -47,7 +47,7 @@ dev = [
   "pytest-cov>=4",
   "mypy>=1.10",
   "pyright==1.1.414",
-  "ruff==0.17.6",
+  "ruff==0.17.7",
   # The discovery extra, so the test suite covers the discovery module.
   "zeroconf>=0.142",
 ]
