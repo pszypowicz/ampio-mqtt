@@ -745,6 +745,8 @@ def test_parse_stan_json_reads_a_fallback_blob_as_no_seed() -> None:
         json.dumps({"state": "1", "on": "now"}),  # a stamp nothing can order by
         json.dumps({"state": "1", "on": None}),  # a null stamp is not an absent one
         json.dumps({"state": "0", "on": None, "fallback": True}),
+        json.dumps({"fallback": True}),  # a placeholder still carries its value
+        json.dumps({"state": None, "fallback": True}),
     ],
 )
 def test_parse_stan_json_refuses_a_payload_of_the_wrong_shape(payload: str) -> None:

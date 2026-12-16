@@ -1179,7 +1179,7 @@ def parse_stan_json(stan_json: str) -> StanJsonSeed | None:
     `on` key that carries `"fallback": true` is a placeholder for an object
     with no report, and returns None. Raises :class:`AmpioProtocolError` for
     a blob that is not a JSON object, carries an `on` that is not a number,
-    or carries a null `state`.
+    or carries no `state` or a null one, a placeholder included.
     """
     try:
         data = json.loads(stan_json)
@@ -1192,16 +1192,15 @@ def parse_stan_json(stan_json: str) -> StanJsonSeed | None:
             f"An Ampio {_SNAPSHOT} row's `stan_json` is not a JSON object"
         )
     raw_on = data.get("on")
-    if "on" not in data:
-        if data.get("fallback") is True:
-            return None
-    elif not isinstance(raw_on, (int, float)):
+    if "on" in data and not isinstance(raw_on, (int, float)):
         raise AmpioProtocolError(
             f"The `on` stamp of an Ampio {_SNAPSHOT} row is not a number"
         )
     raw_state = _column(data, "state", _SNAPSHOT)
     if raw_state is None:
         raise AmpioProtocolError(f"An Ampio {_SNAPSHOT} row carries a null `state`")
+    if "on" not in data and data.get("fallback") is True:
+        return None
     return StanJsonSeed(
         state=str(raw_state),
         on_ms=raw_on,
