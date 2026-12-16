@@ -118,7 +118,8 @@ class StanJsonSeed:
     """Initial `state` value and server timestamp extracted from `stan_json`."""
 
     state: str
-    on_ms: int | float
+    # None for a row without an `on` key.
+    on_ms: int | float | None
     lammel: int | None
     # Roller lock bits, present only on cover rows.
     block: int | None = None
@@ -1171,11 +1172,14 @@ def parse_color_temp_frame(
     return tuple(edges) if edges else None
 
 
-def parse_stan_json(stan_json: str) -> StanJsonSeed:
+def parse_stan_json(stan_json: str) -> StanJsonSeed | None:
     """Parse a `stan_json` blob into an initial state and server timestamp.
 
-    Raises :class:`AmpioProtocolError` for a blob that is not a JSON object,
-    lacks a numeric `on` stamp, or carries a null `state`.
+    A blob without an `on` key is a seed with no stamp. A blob without an
+    `on` key that carries `"fallback": true` is a placeholder for an object
+    with no report, and returns None. Raises :class:`AmpioProtocolError` for
+    a blob that is not a JSON object, carries an `on` that is not a number,
+    or carries no `state` or a null one, a placeholder included.
     """
     try:
         data = json.loads(stan_json)
@@ -1187,14 +1191,16 @@ def parse_stan_json(stan_json: str) -> StanJsonSeed:
         raise AmpioProtocolError(
             f"An Ampio {_SNAPSHOT} row's `stan_json` is not a JSON object"
         )
-    raw_on = _column(data, "on", _SNAPSHOT)
-    if not isinstance(raw_on, (int, float)):
+    raw_on = data.get("on")
+    if "on" in data and not isinstance(raw_on, (int, float)):
         raise AmpioProtocolError(
             f"The `on` stamp of an Ampio {_SNAPSHOT} row is not a number"
         )
     raw_state = _column(data, "state", _SNAPSHOT)
     if raw_state is None:
         raise AmpioProtocolError(f"An Ampio {_SNAPSHOT} row carries a null `state`")
+    if "on" not in data and data.get("fallback") is True:
+        return None
     return StanJsonSeed(
         state=str(raw_state),
         on_ms=raw_on,

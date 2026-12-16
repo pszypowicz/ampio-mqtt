@@ -452,8 +452,8 @@ class AmpioStore:
         if seed is not None and (created or meta.id not in self._previous_seeds):
             updated, seeded = self._apply_stan_json(updated, seed)
             changed |= seeded
-        # Replay a buffered push under the same stamp-supersedes rule the
-        # seed follows: both carry the M-SERV's own clock.
+        # Replay a buffered push under the same stamp-supersedes rule a
+        # stamped seed follows: both carry the M-SERV's own clock.
         update = self._pending_state.pop(meta.id, None)
         if update is not None:
             stamp = float(update.on_ms) / 1000.0
@@ -534,12 +534,16 @@ class AmpioStore:
         The snapshot answers both tiers, so neither catalogue needs to seed
         a value. Every row parses before any field changes, so a reply
         with one malformed row is refused whole and the held table stays.
-        An id no catalogue established stays out of the store, and its
-        seed waits here for the catalogue row that may establish it.
+        A row without an `on` stamp is not malformed. It seeds an object
+        that holds no value, and a fallback row seeds nothing. An id no
+        catalogue established stays out of the store, and its seed waits
+        here for the catalogue row that may establish it.
         """
         entries = _protocol.parse_states_snapshot(data)
         seeds = {
-            entry.id: _protocol.parse_stan_json(entry.stan_json) for entry in entries
+            entry.id: seed
+            for entry in entries
+            if (seed := _protocol.parse_stan_json(entry.stan_json)) is not None
         }
         # No code below this line raises.
         self._stan_by_id = seeds
@@ -601,12 +605,20 @@ class AmpioStore:
         on the same value). A raw-owned object is skipped outright: its
         resync is the broker's retained raw table, and a DB snapshot may be
         staler than that raw truth with no comparable clock to prove it.
+        A seed without a stamp fills only an object that holds no value, so
+        it never replaces a locally stamped one. It applies with no stamp,
+        and any stamped report replaces it.
         """
         if self._raw_owns(obj.id):
             return obj, False
-        reported_at = float(seed.on_ms) / 1000.0
-        if not self._supersedes(obj, reported_at):
-            return obj, False
+        if seed.on_ms is None:
+            if obj.state is not None:
+                return obj, False
+            reported_at = None
+        else:
+            reported_at = float(seed.on_ms) / 1000.0
+            if not self._supersedes(obj, reported_at):
+                return obj, False
         changed = (
             obj.state != seed.state
             or (seed.lammel is not None and obj.lammel != seed.lammel)
@@ -630,15 +642,17 @@ class AmpioStore:
     def _supersedes(self, obj: AmpioObject, reported_at: float) -> bool:
         """Whether a report stamped by the M-SERV should replace what `obj` holds.
 
-        A snapshot row and a buffered live push each carry the M-SERV stamp
-        they were reported at, so
+        A stamped snapshot row and a buffered live push each carry the M-SERV
+        stamp they were reported at, so
         stamp-versus-stamp compares that one clock on both sides and RTC
         skew cancels out. A locally-stamped value is never stamp-compared -
         this process's clock is not comparable to a server `on` stamp.
         Instead the snapshot request is the ordering boundary: a live value
         received after the latest request (guarded) outranks every seed, and
-        one received before it loses to the seed that request produced. A
-        value with no stamp of its own is one nothing has reported yet.
+        one received before it loses to the stamped seed that request
+        produced. A
+        value with no stamp came from no report or from a snapshot row
+        without a stamp, and any stamped report replaces it.
         Raw-owned objects never reach this comparison: their snapshot rows
         are skipped before it.
         """

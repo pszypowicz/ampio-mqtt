@@ -558,17 +558,175 @@ def test_the_echo_of_a_raw_edge_is_ignored_whole() -> None:
     assert store.objects[10].updated_at == before
 
 
-def test_a_snapshot_row_with_no_stamp_is_refused() -> None:
-    """The stamp is what orders a seed against a live value, so a blob
-    without one seeds nothing. The held value stands."""
+def test_a_snapshot_row_with_no_stamp_keeps_a_held_value() -> None:
+    """A row without a stamp fills only an object that holds no value. The
+    held value stands, after a reconnect too (#352)."""
     store = _store()
     _feed_catalogue(store, {"id": 10})
     _apply(
         store, f"ampio/fromDB/{USER}/ob/10/state", '{"state":"live","on":1789000000000}'
     )
-    with pytest.raises(AmpioProtocolError, match="on"):
-        _apply(store, STATES_TOPIC, _snapshot("undated", None))
+    store.begin_refresh()
+    applied = _apply(store, STATES_TOPIC, _snapshot("undated", None))
+    assert _updated(applied) == []
     assert store.objects[10].state == "live"
+    assert store.objects[10].updated_at == 1789000000.0
+
+
+# Rows an M-SERV serves for objects with no report since it started. The
+# fallback row is a placeholder that newer server builds write at start.
+_UNSTAMPED_ROW = {"stan_json": json.dumps({"state": "0"}), "upTime": 0}
+_FALLBACK_ROW = {
+    "stan_json": json.dumps({"desc": "00", "state": "0", "fallback": True}),
+    "upTime": None,
+}
+_UNSTAMPED_SENSOR_ROW = {"stan_json": json.dumps({"state": "-100.0"})}
+
+
+def test_a_mixed_snapshot_applies_every_row() -> None:
+    """A row without a stamp no longer refuses the reply. It seeds with no
+    stamp, and a fallback row seeds nothing (#352)."""
+    store = _store()
+    _feed_catalogue(store, {"id": 41}, {"id": 42}, {"id": 43}, {"id": 44})
+    applied = _apply(
+        store,
+        STATES_TOPIC,
+        snapshot(
+            {"id": 41, "stan_json": json.dumps({"state": "1", "on": 1789000000000})},
+            {"id": 42, **_UNSTAMPED_ROW},
+            {"id": 43, **_FALLBACK_ROW},
+            {"id": 44, **_UNSTAMPED_SENSOR_ROW},
+        ),
+    )
+    assert sorted(o.id for o in _updated(applied)) == [41, 42, 44]
+    assert (store.objects[41].state, store.objects[41].updated_at) == (
+        "1",
+        1789000000.0,
+    )
+    assert (store.objects[42].state, store.objects[42].updated_at) == ("0", None)
+    assert (store.objects[43].state, store.objects[43].updated_at) == (None, None)
+    assert (store.objects[44].state, store.objects[44].updated_at) == ("-100.0", None)
+
+
+def test_a_fallback_row_applies_no_state() -> None:
+    """The placeholder carries no report, so it neither starts an object nor
+    replaces what one holds (#352)."""
+    store = _store()
+    _feed_catalogue(store, {"id": 41}, {"id": 42})
+    _apply(
+        store, f"ampio/fromDB/{USER}/ob/42/state", '{"state":"255","on":1789000000000}'
+    )
+    applied = _apply(
+        store,
+        STATES_TOPIC,
+        snapshot({"id": 41, **_FALLBACK_ROW}, {"id": 42, **_FALLBACK_ROW}),
+    )
+    assert _updated(applied) == []
+    assert store.objects[41].state is None
+    assert store.objects[42].state == "255"
+
+
+def test_a_null_stamp_still_refuses_the_snapshot_whole() -> None:
+    """An `on` key that is there but null is a malformed row, unlike an
+    absent one (#352)."""
+    store = _store()
+    _feed_catalogue(store, {"id": 41}, {"id": 42})
+    _apply(store, STATES_TOPIC, _snapshot("7", 1779560000000, oid=41))
+    with pytest.raises(AmpioProtocolError, match="on"):
+        _apply(
+            store,
+            STATES_TOPIC,
+            snapshot(
+                {"id": 41, **_UNSTAMPED_ROW},
+                {"id": 42, "stan_json": json.dumps({"state": "1", "on": None})},
+            ),
+        )
+    assert store.objects[41].state == "7"
+    assert store.objects[42].state is None
+
+
+def test_a_live_push_replaces_an_unstamped_seed() -> None:
+    store = _store()
+    _feed_catalogue(store, {"id": 42})
+    _apply(store, STATES_TOPIC, snapshot({"id": 42, **_UNSTAMPED_ROW}))
+    applied = _apply(
+        store, f"ampio/fromDB/{USER}/ob/42/state", '{"state":"255","on":1000}'
+    )
+    assert [o.state for o in _updated(applied)] == ["255"]
+    assert store.objects[42].updated_at == 1.0
+
+
+def test_a_stamped_seed_replaces_an_unstamped_one() -> None:
+    """Any stamp outranks no stamp, an old one included (#352)."""
+    store = _store()
+    _feed_catalogue(store, {"id": 42})
+    _apply(store, STATES_TOPIC, snapshot({"id": 42, **_UNSTAMPED_ROW}))
+    store.begin_refresh()
+    applied = _apply(store, STATES_TOPIC, _snapshot("1", 1000, oid=42))
+    assert [o.state for o in _updated(applied)] == ["1"]
+    assert store.objects[42].updated_at == 1.0
+
+
+def test_an_unstamped_seed_never_replaces_a_value() -> None:
+    """A second row without a stamp leaves the value the first one seeded."""
+    store = _store()
+    _feed_catalogue(store, {"id": 42})
+    _apply(store, STATES_TOPIC, snapshot({"id": 42, **_UNSTAMPED_ROW}))
+    store.begin_refresh()
+    applied = _apply(store, STATES_TOPIC, _snapshot("1", None, oid=42))
+    assert _updated(applied) == []
+    assert store.objects[42].state == "0"
+
+
+@pytest.mark.parametrize("row", [_UNSTAMPED_ROW, _FALLBACK_ROW])
+def test_a_catalogue_after_the_snapshot_follows_the_unstamped_rules(row: dict) -> None:
+    """The buffered seed starts the object as the snapshot would have, and
+    a fallback row leaves it with no value (#352)."""
+    store = _store()
+    _apply(store, STATES_TOPIC, snapshot({"id": 42, **row}))
+    _feed_catalogue(store, {"id": 42})
+    expected = None if row is _FALLBACK_ROW else "0"
+    assert (store.objects[42].state, store.objects[42].updated_at) == (expected, None)
+
+
+@pytest.mark.parametrize("row", [_UNSTAMPED_ROW, _FALLBACK_ROW])
+def test_a_buffered_push_outranks_a_buffered_unstamped_seed(row: dict) -> None:
+    """A push that waits for its catalogue row carries a stamp, so it wins
+    over a row without one whatever order the two arrived in (#352)."""
+    for push_first in (True, False):
+        store = _store()
+        push = (f"ampio/fromDB/{USER}/ob/42/state", '{"state":"255","on":1000}')
+        if push_first:
+            _apply(store, *push)
+            _apply(store, STATES_TOPIC, snapshot({"id": 42, **row}))
+        else:
+            _apply(store, STATES_TOPIC, snapshot({"id": 42, **row}))
+            _apply(store, *push)
+        _feed_catalogue(store, {"id": 42})
+        assert store.objects[42].state == "255", push_first
+        assert store.objects[42].updated_at == 1.0, push_first
+
+
+def test_an_unstamped_seed_leaves_a_raw_value_and_its_guard() -> None:
+    """A value a raw edge stamped locally never loses to a row without a
+    stamp, and the row does not lift the guard either (#352)."""
+    store = _store()
+    _raw_owned_flag(store)
+    retyped = {"id": 10, "typ_komponentu": "roleta_procenty", "leafId": "0_cafe_3_0_2"}
+    _feed_catalogue(store, retyped)
+    assert 10 not in store._raw_owned
+    applied = _apply(store, STATES_TOPIC, _snapshot("0", None))
+    assert _updated(applied) == []
+    assert store.objects[10].state == "1"
+    assert 10 in store._guarded and 10 in store._local_stamped
+
+
+def test_an_unstamped_seed_skips_a_raw_owned_object() -> None:
+    store = _store()
+    _raw_owned_flag(store)
+    applied = _apply(store, STATES_TOPIC, _snapshot("0", None))
+    assert _updated(applied) == []
+    assert store.objects[10].state == "1"
 
 
 def test_a_newer_snapshot_corrects_a_value_that_changed_during_an_outage() -> None:
