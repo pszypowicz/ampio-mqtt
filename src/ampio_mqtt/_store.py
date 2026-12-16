@@ -534,12 +534,16 @@ class AmpioStore:
         The snapshot answers both tiers, so neither catalogue needs to seed
         a value. Every row parses before any field changes, so a reply
         with one malformed row is refused whole and the held table stays.
-        An id no catalogue established stays out of the store, and its
-        seed waits here for the catalogue row that may establish it.
+        A row without an `on` stamp is not malformed. It seeds an object
+        that holds no value, and a fallback row seeds nothing. An id no
+        catalogue established stays out of the store, and its seed waits
+        here for the catalogue row that may establish it.
         """
         entries = _protocol.parse_states_snapshot(data)
         seeds = {
-            entry.id: _protocol.parse_stan_json(entry.stan_json) for entry in entries
+            entry.id: seed
+            for entry in entries
+            if (seed := _protocol.parse_stan_json(entry.stan_json)) is not None
         }
         # No code below this line raises.
         self._stan_by_id = seeds
@@ -601,12 +605,20 @@ class AmpioStore:
         on the same value). A raw-owned object is skipped outright: its
         resync is the broker's retained raw table, and a DB snapshot may be
         staler than that raw truth with no comparable clock to prove it.
+        A seed without a stamp fills only an object that holds no value, so
+        it never replaces a locally stamped one. It applies with no stamp,
+        and any stamped report replaces it.
         """
         if self._raw_owns(obj.id):
             return obj, False
-        reported_at = float(seed.on_ms) / 1000.0
-        if not self._supersedes(obj, reported_at):
-            return obj, False
+        if seed.on_ms is None:
+            if obj.state is not None:
+                return obj, False
+            reported_at = None
+        else:
+            reported_at = float(seed.on_ms) / 1000.0
+            if not self._supersedes(obj, reported_at):
+                return obj, False
         changed = (
             obj.state != seed.state
             or (seed.lammel is not None and obj.lammel != seed.lammel)
@@ -638,7 +650,8 @@ class AmpioStore:
         Instead the snapshot request is the ordering boundary: a live value
         received after the latest request (guarded) outranks every seed, and
         one received before it loses to the seed that request produced. A
-        value with no stamp of its own is one nothing has reported yet.
+        value with no stamp came from no report or from a snapshot row
+        without a stamp, and any stamped report replaces it.
         Raw-owned objects never reach this comparison: their snapshot rows
         are skipped before it.
         """

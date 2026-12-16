@@ -12,6 +12,23 @@ The prior 1.x.x stream (`1.0.0` through `1.7.0`) was a development series cut
 while the HA integration was taking shape; it has been retired in favour of the
 explicit beta posture above and is no longer the supported upgrade path.
 
+## 0.81.1
+
+In this release, a `data/states` row without an `on` stamp no longer stops
+discovery.
+
+### Fixed
+
+- **A states snapshot row without an `on` stamp no longer refuses the reply
+  (#352).** One such row refused the whole reply. No snapshot value applied, and
+  `wait_for_initial_discovery()` timed out. A row without `on` now fills an
+  object that holds no value, and `AmpioObject.updated_at` stays None. The next
+  stamped snapshot row or live push replaces that value. A row without `on` that
+  carries `"fallback": true` applies no value. An `on` key that is null or not a
+  number still refuses the reply, and a live push on `ob/<id>/state` still needs
+  its stamp. If a row has no stamp after a reconnect, its object keeps the value
+  it holds.
+
 ## 0.81.0
 
 This release reads the logic that an installer builds in Ampio Designer, and it

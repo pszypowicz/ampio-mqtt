@@ -382,10 +382,11 @@ class AmpioObject:
     # The state payload's `state` key, verbatim.
     state: str | None = None
     # Epoch seconds of the report `state` came from: the M-SERV's own `on`
-    # stamp, which every per-object push and snapshot row carries, or the
-    # local receive time for a raw channel edge, which carries no stamp of
-    # its own. Lets a later bulk snapshot be compared against what is held
-    # instead of applied or dropped blind. None until any report arrives.
+    # stamp, which every per-object push carries, or the local receive time
+    # for a raw channel edge, which carries no stamp of its own. Lets a later
+    # bulk snapshot be compared against what is held instead of applied or
+    # dropped blind. None until a stamped report arrives: a snapshot row
+    # without a stamp can set `state` and leave this None.
     updated_at: float | None = None
     # Slat angle percent. Only tilt-capable covers report it.
     lammel: int | None = None

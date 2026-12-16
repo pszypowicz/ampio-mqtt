@@ -43,8 +43,8 @@ number names no M-SENS measurement classifies as a `value_<n>` slot.
   value before the wire. Neither flag honors a `setValue` time argument. Both
   take the timed form, set the value and hold it, so `pulsable` is False and
   `AmpioClient.set_value` refuses a `pulse_ms` for them.
-- `roleta_lamelki` is what the Ampio app writes when a cover's type is set to
-  "blinds - slats". The same cover reads back as `roleta_procenty` while it is
+- If you set a cover's type to "blinds - slats" in the Ampio app, the app writes
+  `roleta_lamelki`. The same cover reads back as `roleta_procenty` while it is
   set to "blinds - percentage". Only the slats variant reports a `lammel` angle
   in its state payload, exposed as `AmpioObject.lammel`. Both variants report a
   `block` lock, exposed as `AmpioObject.block`. A locked cover refuses commands
@@ -110,7 +110,7 @@ two derived properties.
   hand-typed format can hold the unit while the "Unit" field stays empty.
 - `AmpioObject.unit` is the text after the last conversion in `format`, else the
   stripped `url`, else None. Designer's editor states that the format overwrites
-  the unit, so the format tail wins when the two disagree.
+  the unit. If the two disagree, the format tail wins.
 - `AmpioObject.decimals` is the explicit precision of a fixed-point conversion
   (`%.3f` reads 3). Every other conversion reads None.
 
@@ -133,8 +133,8 @@ no divider. The divider explains the float noise on the inputs that carry one.
 
 ## Platform shapes
 
-What each `OutputKind.key` maps to on the consumer side - guidance the code
-deliberately does not encode:
+This table gives the consumer-side platform shape for each `OutputKind.key`. It
+is guidance only, and the library does not encode it.
 
 | `OutputKind.key` | Platform shape                              |
 | ---------------- | ------------------------------------------- |
@@ -151,11 +151,12 @@ reads `state` as a boolean for inputs and outputs. It is off for None, an empty
 string, or `"0"`, and on otherwise. `numeric_value` reads `state` as a float for
 sensors. It is None for a missing, unparseable, or non-finite value. `position`
 is the travel percent of a position-capable cover, 0 closed to 100 open. It is
-None elsewhere, or when the value is not an integer in 0-100. `supports_tilt`
-says whether the object has a slat axis. `updated_at` is the epoch time of the
-report `state` came from. It is the M-SERV's own `on` stamp, or the local
-receive time for a raw edge, which carries no stamp. It is None until a report
-arrives.
+None for any other kind, and for a value that is not an integer in 0-100.
+`supports_tilt` says whether the object has a slat axis. `updated_at` is the
+epoch time of the report `state` came from. It is the M-SERV's own `on` stamp,
+or the local receive time for a raw edge, which carries no stamp. It is None
+until a stamped report arrives. A snapshot row without a stamp can set `state`
+and leave `updated_at` None.
 
 ## The kind-key vocabulary
 
@@ -174,27 +175,27 @@ map.
 
 Classification uses exactly four wire fields:
 
-- **`typ_komponentu`** - the object type, the primary discriminator. It alone
+- `typ_komponentu` is the object type and the primary discriminator. It alone
   decides the kind class: sensor, input, output or thermostat.
-- **`interpretacja`** - a refinement. For a `lin_wej` on an M-SENS leaf class it
-  selects the measurement when the map holds the number. For every other
+- `interpretacja` is a refinement. For a `lin_wej` on an M-SENS leaf class, it
+  selects the measurement that the map holds for its number. For every other
   `lin_wej`, and for `bit8`, `bit16`, `sbit16`, and `bit32`, it names the
   `value_<n>` key.
-- **`sub_sf_id`** - a refinement for `satel_alarm` only, read from
+- `sub_sf_id` is a refinement for `satel_alarm` only, read from
   `address.sub_sf_id`. It names the armed half or the alarmed half.
-- **`sf_id`** - a refinement for `lin_wej` only, read from `address.sf_id`. The
+- `sf_id` is a refinement for `lin_wej` only, read from `address.sf_id`. The
   M-SENS classes 73, 74 and 75 select the M-SENS map. Any other class makes the
   object a `value_<n>` measurement.
 
-It does **not** use:
+It does not use:
 
-- **`name` (the `opis_menu` column)** - display only. A consumer uses it as the
-  entity's friendly name, and it never affects the kind. A renamed channel does
-  not change what it is.
-- **`funkcja` (the channel index)** - the physical channel index within the
-  module. It routes raw channel events to the object, and it never affects the
-  kind. It is not part of the object identity key. Use `object_key` for identity
-  (see [`identity.md`](identity.md)).
+- `name`, the `opis_menu` column, which is for display only. A consumer uses it
+  as the entity's friendly name, and it never affects the kind. A renamed
+  channel does not change what it is.
+- `funkcja`, the physical channel index within the module. It routes raw channel
+  events to the object, and it never affects the kind. It is not part of the
+  object identity key. Use `object_key` for identity (see
+  [`identity.md`](identity.md)).
 
 `typ_komponentu` must be the primary discriminator. On an M-SENS the
 **temperature** object and the **humidity** object both carry `interpretacja=1`.

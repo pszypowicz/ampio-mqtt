@@ -352,6 +352,7 @@ def test_parse_states_snapshot_refuses_a_row_without_a_served_column(
         "not json at all",
         json.dumps([1, 2]),
         json.dumps({"state": "1"}),  # no `on` stamp
+        json.dumps({"state": "0", "fallback": True}),  # a snapshot placeholder
         json.dumps({"state": "1", "on": "now"}),  # a stamp nothing can order by
         json.dumps({"on": 1700}),  # no value
         json.dumps({"state": None, "on": 1700}),  # a null value is no value
@@ -710,14 +711,28 @@ def test_parse_stan_json_coerces_numeric_state_to_str(
     assert isinstance(seed.state, str)
 
 
-@pytest.mark.parametrize("field", ["state", "on"])
-def test_parse_stan_json_refuses_a_blob_without_a_served_field(field: str) -> None:
-    """Every snapshot row's blob carries the value and the server stamp it
-    was reported at. A blob without either cannot seed anything."""
-    blob = {"state": "21.0", "on": 1700000000000}
-    del blob[field]
-    with pytest.raises(AmpioProtocolError, match=field):
-        parse_stan_json(json.dumps(blob))
+def test_parse_stan_json_refuses_a_blob_without_a_state() -> None:
+    with pytest.raises(AmpioProtocolError, match="state"):
+        parse_stan_json(json.dumps({"on": 1700000000000}))
+
+
+@pytest.mark.parametrize(
+    "blob",
+    [
+        pytest.param({"state": "0"}, id="relay"),
+        pytest.param({"state": "-100.0"}, id="sensor"),
+    ],
+)
+def test_parse_stan_json_reads_a_blob_without_a_stamp_as_undated(blob: dict) -> None:
+    seed = parse_stan_json(json.dumps(blob))
+    assert seed is not None
+    assert seed.state == blob["state"]
+    assert seed.on_ms is None
+
+
+def test_parse_stan_json_reads_a_fallback_blob_as_no_seed() -> None:
+    blob = {"desc": "00", "state": "0", "fallback": True}
+    assert parse_stan_json(json.dumps(blob)) is None
 
 
 @pytest.mark.parametrize(
@@ -728,6 +743,8 @@ def test_parse_stan_json_refuses_a_blob_without_a_served_field(field: str) -> No
         json.dumps([1, 2]),
         json.dumps({"state": None, "on": 1}),  # a null value seeds nothing
         json.dumps({"state": "1", "on": "now"}),  # a stamp nothing can order by
+        json.dumps({"state": "1", "on": None}),  # a null stamp is not an absent one
+        json.dumps({"state": "0", "on": None, "fallback": True}),
     ],
 )
 def test_parse_stan_json_refuses_a_payload_of_the_wrong_shape(payload: str) -> None:
