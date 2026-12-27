@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import signal
 
@@ -24,7 +25,7 @@ from conftest import (
     snapshot,
 )
 
-from ampio_mqtt import AmpioAdminClient
+from ampio_mqtt import AmpioAdminClient, AmpioConnectionError
 from ampio_mqtt.cli import _module, build_parser
 from ampio_mqtt.cli._common import Connection, UsageError
 
@@ -71,13 +72,19 @@ On now:
   Guests (object 13)
 Covers:
   Hall blind (object 14)
-After a restart, a relay module has its outputs and flags off, and the \
+After a restart, a relay module has its outputs and on/off flags off, and the \
 positions of its covers are lost.
-Outputs without an object in the app are not listed.
+Outputs, flags and covers that are hidden, have no object in the app or have a \
+type unknown to this library are not listed.
 """
-_PREVIEW = (
-    _LIST + "The module was not restarted. To restart it, run the command again "
-    "with --confirm.\n"
+_NOT_RESTARTED = (
+    "The module was not restarted. To restart it, run the command again with "
+    "--confirm.\n"
+)
+_PREVIEW = _LIST + _NOT_RESTARTED
+_UNREAD = (
+    "Some objects of the installation cannot be read, and they can be on this "
+    "module. They are not listed.\n"
 )
 
 
@@ -194,6 +201,41 @@ def test_an_object_without_a_name_shows_its_id(
     assert "On now:\n  object 11\nCovers: none\n" in capsys.readouterr().out
 
 
+def test_a_light_with_power_and_an_analog_flag_that_is_not_0_are_on(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    broker = _Broker(
+        objects=(
+            _object(21, "ledww", "Desk strip"),
+            _object(22, "flaga_liniowa", "Level"),
+            _object(23, "flaga_liniowa", "Idle level"),
+        ),
+        states={21: "25800", 22: "7", 23: "0"},
+    )
+    assert _run(broker) == 0
+    assert (
+        "On now:\n  Desk strip (object 21)\n  Level (object 22)\nCovers: none\n"
+        in capsys.readouterr().out
+    )
+
+
+def test_an_object_without_a_state_is_listed_as_not_known(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    states = {i: s for i, s in _STATES.items() if i not in (11, 14, 15)}
+    broker = _Broker(states=states)
+    assert _run(broker) == 0
+    assert (
+        "On now:\n"
+        "  Guests (object 13)\n"
+        "State not known:\n"
+        "  Hall light (object 11)\n"
+        "  Hall strip (object 15)\n"
+        "Covers:\n"
+        "  Hall blind (object 14)\n" in capsys.readouterr().out
+    )
+
+
 def test_confirm_sends_one_frame_and_waits_for_the_proof(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -237,7 +279,7 @@ def test_a_failure_after_the_message_is_exit_6(
     captured = capsys.readouterr()
     (line,) = captured.err.splitlines()
     assert line.startswith("module restart: ")
-    assert "the restart message can have been sent" in line
+    assert "check the module, because it can have restarted: " in line
     assert error in line
     assert "restarted." not in captured.out
     assert len(broker.restarts) == 1
@@ -258,6 +300,45 @@ def test_ctrl_c_before_the_message_interrupts() -> None:
     with pytest.raises(KeyboardInterrupt):
         _run(broker, "--confirm")
     assert broker.restarts == []
+
+
+def test_ctrl_c_that_is_due_after_the_list_sends_no_message(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    write = _module.to_stdout
+
+    def write_and_interrupt(text: str) -> None:
+        write(text)
+        _interrupt()
+
+    monkeypatch.setattr(_module, "to_stdout", write_and_interrupt)
+    broker = _Broker()
+    with pytest.raises(KeyboardInterrupt):
+        _run(broker, "--confirm")
+    assert broker.restarts == []
+
+
+@pytest.mark.parametrize("failure", ["fails", "is interrupted"])
+def test_the_proof_holds_when_the_disconnect_does_not_complete(
+    capsys: pytest.CaptureFixture[str], failure: str
+) -> None:
+    class Unclean(AmpioAdminClient):
+        async def disconnect(self) -> None:
+            await super().disconnect()
+            if failure == "fails":
+                raise AmpioConnectionError("disconnect failed")
+            _interrupt()
+            await asyncio.sleep(0)
+
+    broker = _Broker()
+    code = _module.run_restart(
+        _args("--confirm"),
+        _CONN,
+        client_factory=lambda _conn: Unclean("h", mqtt_client_factory=broker.factory),
+        timeout=0.1,
+    )
+    assert code == 0
+    assert capsys.readouterr() == (_LIST + "Module 0xB11D restarted.\n", "")
 
 
 def test_a_refused_connection_is_exit_1(capsys: pytest.CaptureFixture[str]) -> None:
@@ -299,11 +380,53 @@ def test_an_incomplete_discovery_is_exit_1(
     assert broker.restarts == []
 
 
-def test_a_refused_row_elsewhere_does_not_stop_the_command(
+@pytest.mark.parametrize("leaf", ["", "nonsense"], ids=["leafless", "unrecognized"])
+def test_the_preview_says_that_some_objects_cannot_be_read(
+    capsys: pytest.CaptureFixture[str], leaf: str
+) -> None:
+    refused = {**_object(20, "przekaznik", "Loose"), "leafId": leaf}
+    broker = _Broker(objects=(*_OBJECTS, refused), states={**_STATES, 20: "255"})
+    assert _run(broker) == 0
+    assert capsys.readouterr().out == _LIST + _UNREAD + _NOT_RESTARTED
+
+
+@pytest.mark.parametrize(
+    "others",
+    [(), ({"id": 9, "mac": 0x200, "mac_global": 0xB11D, "macGroup": 1},)],
+    ids=["no row", "a row outside the CAN group"],
+)
+def test_a_module_that_a_shared_override_mac_can_hide_is_refused(
+    capsys: pytest.CaptureFixture[str], others: tuple[dict, ...]
+) -> None:
+    broker = _Broker(
+        modules=(
+            {"id": 7, "mac": 0xB1D, "mac_global": 0xB11D},
+            {"id": 8, "mac": 0xB1D, "mac_global": 0xC0DE},
+            *others,
+        )
+    )
+    assert _run(broker, "--confirm") == 5
+    assert capsys.readouterr() == (
+        "",
+        (
+            "module restart: module 0xB11D: some modules share an override mac, "
+            "and this module can be one of them. The installer fixes this in "
+            "Designer.\n"
+        ),
+    )
+    assert broker.restarts == []
+
+
+def test_a_shared_override_mac_elsewhere_does_not_stop_the_command(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    leafless = {**_object(20, "przekaznik", "Loose"), "leafId": ""}
-    broker = _Broker(objects=(*_OBJECTS, leafless))
+    broker = _Broker(
+        modules=(
+            *_MODULES,
+            {"id": 30, "mac": 0x300, "mac_global": 0xD1},
+            {"id": 31, "mac": 0x300, "mac_global": 0xD2},
+        )
+    )
     assert _run(broker) == 0
     assert capsys.readouterr().out == _PREVIEW
 
@@ -333,10 +456,18 @@ def test_module_takes_hex_with_and_without_prefix(text: str) -> None:
     assert _args(module=text).module == 0xB11D
 
 
+@pytest.mark.parametrize("text", ["xyz", "-1", "b_1", " B11D", "0x"])
 def test_module_refuses_a_value_that_is_not_hex(
-    capsys: pytest.CaptureFixture[str],
+    capsys: pytest.CaptureFixture[str], text: str
 ) -> None:
     with pytest.raises(SystemExit) as stopped:
-        _args(module="xyz")
+        build_parser().parse_args(["module", "restart", f"--module={text}"])
     assert stopped.value.code == 2
-    assert "not a hex mac: 'xyz'" in capsys.readouterr().err
+    assert f"not a hex mac: {text!r}" in capsys.readouterr().err
+
+
+def test_an_object_on_a_mac_without_a_row_is_not_a_shared_mac() -> None:
+    orphan = _object(20, "przekaznik", "Orphan", mac=0x999)
+    broker = _Broker(objects=(*_OBJECTS, orphan))
+    with pytest.raises(UsageError, match="no module has the mac 0xC0DE"):
+        _run(broker, module="C0DE")

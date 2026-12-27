@@ -145,16 +145,19 @@ for example `uvx --from 'ampio-mqtt>=0.82.0' ampio-mqtt`.
 - `logic plan` turns a change file into a plan and prints a preview.
 - `logic apply` writes a plan to the modules, after a backup.
 - `logic restore` puts a backup back.
+- `module restart` shows what is on in a module, and restarts it with
+  `--confirm`.
 
 Exit code 3 means that this release cannot use the catalogue of the Designer
 bundle. It cannot extract the catalogue, or the catalogue does not have a name
 that the decoder uses. Exit code 4 means that an input file or a cache entry
-cannot be used. Exit code 5 means that nothing was written, and exit code 6 that
-a write did not complete. [`docs/command-line.md`](docs/command-line.md) lists
-every command, flag, default and exit code.
-[`docs/designer-logic.md`](docs/designer-logic.md) describes the logic that the
-`logic` commands read. [`docs/logic-changes.md`](docs/logic-changes.md)
-describes how to change it.
+cannot be used. Exit code 5 means that a write or a restart was refused, so
+nothing was written and no restart message was sent. Exit code 6 means that a
+write did not complete, or that a restart is not proven.
+[`docs/command-line.md`](docs/command-line.md) lists every command, flag,
+default and exit code. [`docs/designer-logic.md`](docs/designer-logic.md)
+describes the logic that the `logic` commands read.
+[`docs/logic-changes.md`](docs/logic-changes.md) describes how to change it.
 
 ## Supported M-SERV versions
 

@@ -1,5 +1,5 @@
-"""What the logic commands share: their stderr lines, their input files, their
-output files and the choice of a catalogue."""
+"""What the commands share: their stderr lines, their input files, their output
+files and the choice of a catalogue."""
 
 from __future__ import annotations
 

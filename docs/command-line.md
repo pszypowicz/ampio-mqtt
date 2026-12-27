@@ -625,13 +625,16 @@ restarts a module.
 
 ## `ampio-mqtt module restart`
 
-`module restart` shows what a restart of one module switches off. It restarts
-the module only when you give `--confirm`. `--module` takes the factory mac, as
-`logic leaves --module` does, with or without `0x`.
+`module restart` prints the outputs and flags of one module that are on, and its
+covers. It restarts the module only when you give `--confirm`. `--module` takes
+the factory mac, as `logic leaves --module` does. For `module restart`, the `0x`
+is optional.
 
-The command prints the module, its outputs and flags that are on, and its
-covers. Outputs without an object in the app are not listed. The command asks
-for the object list when it connects, so the M-SERV raises
+An output or a flag without a known state is in the list `State not known`.
+Outputs, flags and covers that are hidden, have no object in the app or have a
+type unknown to this library are not listed. If some objects of the installation
+cannot be read, the command says that they can be on this module. The command
+asks for the object list when it connects, so the M-SERV raises
 [bus event 254](bus-events.md).
 
 Without `--confirm`, the command does not send the restart message, and the exit
@@ -647,8 +650,11 @@ are lost. Nobody measured the effects on other types.
 
 If no module has the `--module` mac, the command stops with exit code `2`. If
 the module is the M-SERV or is outside the CAN group, it stops with exit code
-`5` and does not print the list. If the connection fails or the initial
-discovery does not complete, it stops with exit code `1`.
+`5` and does not print the list. Modules that share an override mac are not in
+the catalogue. If such modules exist and the command does not find the module in
+the CAN group, it also stops with exit code `5`. The installer fixes this in
+Designer. If the connection fails or the initial discovery does not complete, it
+stops with exit code `1`.
 
 After the command starts to send the restart message, each failure gives exit
 code `6`. Ctrl-C then also gives exit code `6`. The module can have restarted,
@@ -679,6 +685,6 @@ ampio-mqtt module restart --host 192.0.2.10 --module 0xC0DE --confirm
 | `2`   | A flag, a setting or a topic is missing or wrong, or an output file or directory cannot be created, opened or written.                                                          |
 | `3`   | This release cannot extract the catalogue from the Designer bundle, or the catalogue does not have a name that the decoder uses. A later release can read the bundle.           |
 | `4`   | An input file or a cache entry cannot be used. It is unreadable, its format is unknown, its content is not a valid snapshot, graph, plan or backup, or no catalogue matches it. |
-| `5`   | The change or the restore must not be written, or its id is wrong. Nothing was written. Or the module cannot be restarted, and the restart message was not sent.                |
+| `5`   | The change or the restore must not be written, or its id is wrong. Nothing was written. Or the restart is refused, and the restart message was not sent.                        |
 | `6`   | A write did not complete, or Ctrl-C stopped it. A module can have changed. Or the restart message can have been sent, and the command has no proof of the restart.              |
 | `130` | Ctrl-C or another interrupt stopped the command.                                                                                                                                |

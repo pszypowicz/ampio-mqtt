@@ -1,7 +1,7 @@
 """ampio-mqtt module: act on one CAN module of the live M-SERV.
 
-``module restart`` prints what a restart switches off, and it restarts the
-module only with ``--confirm``.
+``module restart`` prints the outputs and flags of a module that are on, and
+its covers, and it restarts the module only with ``--confirm``.
 """
 
 from __future__ import annotations
@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import os
+import re
 import sys
 from collections.abc import Callable, Iterable
 
@@ -63,8 +64,9 @@ def add_parser(commands: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     restart = module.add_parser(
         "restart",
         help="Restart one module",
-        description="Print what a restart of one module switches off. With "
-        "--confirm, restart\nthe module and wait until it shows the restart.",
+        description="Print the outputs and flags of one module that are on, and "
+        "its covers.\nWith --confirm, restart the module and wait until it shows "
+        "the restart.",
         epilog=_MODULE_EXAMPLES,
         formatter_class=argparse.RawDescriptionHelpFormatter,
         allow_abbrev=False,
@@ -82,10 +84,9 @@ def add_parser(commands: argparse._SubParsersAction[argparse.ArgumentParser]) ->
 
 
 def _mac(text: str) -> int:
-    try:
-        return int(text, 16)
-    except ValueError:
-        raise argparse.ArgumentTypeError(f"not a hex mac: {text!r}") from None
+    if re.fullmatch(r"(0[xX])?[0-9a-fA-F]+", text) is None:
+        raise argparse.ArgumentTypeError(f"not a hex mac: {text!r}")
+    return int(text, 16)
 
 
 def restart_main(args: argparse.Namespace) -> int:
@@ -101,7 +102,7 @@ def run_restart(
     client_factory: Callable[[Connection], AmpioAdminClient] = admin_client,
     timeout: float = 30.0,
 ) -> int:
-    """Print what a restart switches off, and restart on ``--confirm``.
+    """Print what is on and the covers, and restart on ``--confirm``.
 
     ``client_factory`` is the test seam, and ``timeout`` bounds the wait for
     the proof of the restart.
@@ -109,17 +110,24 @@ def run_restart(
     # Set directly before the restart message can go out. From then on a
     # failure does not show that the module did not restart.
     sent = asyncio.Event()
+    # Set when the module has shown the restart. A failure or a Ctrl-C while
+    # the client disconnects does not take that back.
+    proven = asyncio.Event()
     try:
-        code = asyncio.run(_restart(args, conn, client_factory, timeout, sent))
+        code = asyncio.run(_restart(args, conn, client_factory, timeout, sent, proven))
     except AmpioError as err:
-        if not sent.is_set():
-            return failed(_RESTART, str(err), EXIT_CONNECTION)
-        return _unproven(str(err))
+        if not proven.is_set():
+            if not sent.is_set():
+                return failed(_RESTART, str(err), EXIT_CONNECTION)
+            return _unproven(str(err))
+        code = EXIT_OK
     except KeyboardInterrupt:
-        if not sent.is_set():
-            raise
-        return _unproven("interrupted")
-    if code == EXIT_OK and args.confirm:
+        if not proven.is_set():
+            if not sent.is_set():
+                raise
+            return _unproven("interrupted")
+        code = EXIT_OK
+    if proven.is_set():
         to_stdout(f"Module {format_mac(args.module)} restarted.\n")
     return code
 
@@ -129,7 +137,7 @@ def _unproven(reason: str) -> int:
     # the broker did not acknowledge, so the line has to be true for both.
     return failed(
         _RESTART,
-        f"check the module, because the restart message can have been sent: {reason}",
+        f"check the module, because it can have restarted: {reason}",
         EXIT_INCOMPLETE,
     )
 
@@ -140,8 +148,10 @@ async def _restart(
     client_factory: Callable[[Connection], AmpioAdminClient],
     timeout: float,
     sent: asyncio.Event,
+    proven: asyncio.Event,
 ) -> int:
     client = client_factory(conn)
+    refused: AmpioNotConfigured | None = None
     try:
         try:
             if not await client.connect():
@@ -150,16 +160,35 @@ async def _restart(
                     "discovery did not complete, so the list of objects is incomplete",
                     EXIT_CONNECTION,
                 )
-        except AmpioNotConfigured:
+        except AmpioNotConfigured as err:
             # The connection stays up and the admitted rows are served.
-            pass
+            refused = err
         module = _find(client.modules.values(), args.module)
+        # Rows that share an override mac are not admitted, so the CAN row of
+        # this module can be one of them. A collision with fewer than two ids
+        # is a mac without a module row.
+        shared = refused is not None and any(
+            len(ids) > 1 for _, ids in refused.collisions
+        )
+        if shared and (module is None or module.mac_group != 0):
+            return failed(
+                _RESTART,
+                f"module {format_mac(args.module)}: some modules share an override "
+                "mac, and this module can be one of them. The installer fixes this "
+                "in Designer.",
+                EXIT_REFUSED,
+            )
+        if module is None:
+            raise UsageError(
+                f"--module: no module has the mac {format_mac(args.module)}"
+            )
         reason = restart_refusal(module)
         if reason is not None:
             return failed(
                 _RESTART, f"module {format_mac(args.module)}: {reason}", EXIT_REFUSED
             )
-        text = _describe(module, client.objects.values())
+        unread = refused is not None and bool(refused.leafless or refused.unrecognized)
+        text = _describe(module, client.objects.values(), unread=unread)
         if not args.confirm:
             to_stdout(
                 f"{text}The module was not restarted. To restart it, run the "
@@ -167,24 +196,31 @@ async def _restart(
             )
             return EXIT_OK
         to_stdout(text)
+        # A cancellation from Ctrl-C arrives only where the task waits, so let
+        # one that is due take effect while nothing has been sent.
+        await asyncio.sleep(0)
         sent.set()
         await client.restart(module.id, confirm=timeout)
+        proven.set()
         return EXIT_OK
     finally:
         await client.disconnect()
 
 
-def _find(modules: Iterable[AmpioModule], mac: int) -> AmpioModule:
-    """The module with the factory mac ``mac``. A row outside the CAN group can
-    carry the factory mac of its CAN module, so the CAN row wins."""
-    for module in sorted(modules, key=lambda module: module.mac_group != 0):
-        if module.mac_global == mac:
-            return module
-    raise UsageError(f"--module: no module has the mac {format_mac(mac)}")
+def _find(modules: Iterable[AmpioModule], mac: int) -> AmpioModule | None:
+    """The module with the factory mac ``mac``, or None. A row outside the CAN
+    group can carry the factory mac of its CAN module, so the CAN row wins."""
+    rows = sorted(modules, key=lambda module: module.mac_group != 0)
+    return next((module for module in rows if module.mac_global == mac), None)
 
 
-def _describe(module: AmpioModule, objects: Iterable[AmpioObject]) -> str:
-    """The module, what is on, its covers and the limits of this list."""
+def _describe(
+    module: AmpioModule, objects: Iterable[AmpioObject], *, unread: bool
+) -> str:
+    """The module, what is on, its covers and the limits of this list.
+
+    ``unread`` says that the catalogue holds objects the library cannot read.
+    """
     own = sorted(
         (obj for obj in objects if obj.address.mac == module.mac),
         key=lambda obj: obj.id,
@@ -192,16 +228,28 @@ def _describe(module: AmpioModule, objects: Iterable[AmpioObject]) -> str:
     name = f' "{module.nazwa_urzadzenia}"' if module.nazwa_urzadzenia else ""
     model = module.model or f"type {module.typ_urzadzenia}"
     lines = [f"Module {format_mac(module.mac_global)}{name} ({model})"]
-    lines += _section("On now", "nothing", [obj for obj in own if _is_on(obj)])
+    switched = [obj for obj in own if _can_be_on(obj)]
+    lines += _section("On now", "nothing", [obj for obj in switched if _is_on(obj)])
+    unknown = [obj for obj in switched if obj.state is None]
+    if unknown:
+        lines += _section("State not known", "none", unknown)
     covers = [obj for obj in own if isinstance(obj.kind, OutputKind) and obj.kind.cover]
     lines += _section("Covers", "none", covers)
     lines.append(
-        "After a restart, a relay module has its outputs and flags off, and the "
-        "positions of its covers are lost."
+        "After a restart, a relay module has its outputs and on/off flags off, "
+        "and the positions of its covers are lost."
     )
     if module.typ_urzadzenia != _MEASURED_TYPE:
         lines.append("Nobody measured the effects on this type of module.")
-    lines.append("Outputs without an object in the app are not listed.")
+    lines.append(
+        "Outputs, flags and covers that are hidden, have no object in the app or "
+        "have a type unknown to this library are not listed."
+    )
+    if unread:
+        lines.append(
+            "Some objects of the installation cannot be read, and they can be on "
+            "this module. They are not listed."
+        )
     return "".join(f"{line}\n" for line in lines)
 
 
@@ -214,14 +262,19 @@ def _section(title: str, empty: str, objects: list[AmpioObject]) -> list[str]:
     ]
 
 
-def _is_on(obj: AmpioObject) -> bool:
-    """Whether ``obj`` is an output or a flag that is on."""
+def _can_be_on(obj: AmpioObject) -> bool:
+    """Whether ``obj`` is an output or a flag. A cover is neither here."""
     kind = obj.kind
     if isinstance(kind, OutputKind):
-        if kind.color_temp:
-            # The state packs the color temperature above the power.
-            return obj.cct is not None and obj.cct[0] > 0
-        return not kind.cover and obj.is_on
+        return not kind.cover
     if isinstance(kind, InputKind):
-        return (kind.switchable or kind.value_range is not None) and obj.is_on
+        return kind.switchable or kind.value_range is not None
     return False
+
+
+def _is_on(obj: AmpioObject) -> bool:
+    """Whether an output or a flag is on."""
+    if isinstance(obj.kind, OutputKind) and obj.kind.color_temp:
+        # The state packs the color temperature above the power.
+        return obj.cct is not None and obj.cct[0] > 0
+    return obj.is_on

@@ -42,8 +42,8 @@ EXIT_USAGE = 2
 EXIT_CATALOGUE = 3
 # An input file cannot be used.
 EXIT_INPUT = 4
-# A change that must not be written, so nothing was written, or a module that
-# cannot be restarted, so no restart message went out.
+# A change that must not be written, so nothing was written, or a restart that
+# is refused, so no restart message went out.
 EXIT_REFUSED = 5
 # A write did not complete, and a module may have changed, or a restart message
 # can have been sent and there is no proof of the restart.
