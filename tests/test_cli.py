@@ -34,12 +34,14 @@ from ampio_mqtt import (
     AmpioTimeoutError,
     __version__,
 )
-from ampio_mqtt.cli import _logic, _probe, build_parser, main
+from ampio_mqtt.cli import _files, _logic, _probe, build_parser, main
 from ampio_mqtt.cli._bundle import BundleFetchError, FetchedBundle
 from ampio_mqtt.cli._common import (
     EXIT_CATALOGUE,
     EXIT_CODES,
+    EXIT_INCOMPLETE,
     EXIT_INPUT,
+    EXIT_REFUSED,
     Connection,
     UsageError,
     add_connection_arguments,
@@ -127,7 +129,8 @@ def test_a_command_with_an_account_setting_reads_it() -> None:
 
 def test_the_exit_codes_cover_the_catalogue_and_input_failures() -> None:
     assert (EXIT_CATALOGUE, EXIT_INPUT) == (3, 4)
-    assert EXIT_CODES == (0, 1, 2, 3, 4, 130)
+    assert (EXIT_REFUSED, EXIT_INCOMPLETE) == (5, 6)
+    assert EXIT_CODES == (0, 1, 2, 3, 4, 5, 6, 130)
 
 
 def test_connection_reads_the_environment() -> None:
@@ -718,6 +721,8 @@ def test_logic_needs_a_subcommand() -> None:
         ("decode", "--snapshot", "s.json"),
         ("check", "--graph", "g.json"),
         ("analyze", "--out-dir", "d"),
+        ("leaves", "--snapshot", "s.json"),
+        ("plan", "--snapshot", "s.json", "--change", "c.json", "--out", "p.json"),
     ],
 )
 def test_every_logic_parser_shows_examples(path: tuple[str, ...]) -> None:
@@ -727,8 +732,14 @@ def test_every_logic_parser_shows_examples(path: tuple[str, ...]) -> None:
 
 @pytest.mark.parametrize(
     "path",
-    [("snapshot",), ("decode", "--snapshot", "s.json"), ("check", "--graph", "g.json")],
-    ids=["snapshot", "decode", "check"],
+    [
+        ("snapshot",),
+        ("decode", "--snapshot", "s.json"),
+        ("check", "--graph", "g.json"),
+        ("leaves", "--snapshot", "s.json"),
+        ("plan", "--snapshot", "s.json", "--change", "c.json", "--out", "p.json"),
+    ],
+    ids=["snapshot", "decode", "check", "leaves", "plan"],
 )
 def test_each_out_file_is_readable_by_its_owner_only(path: tuple[str, ...]) -> None:
     parser = _logic_args(*path).command_parser
@@ -1470,8 +1481,8 @@ def test_a_supplied_catalogue_is_selected(
     path = tmp_path / "catalogue.json"
     path.write_text(dump_catalogue(expected), encoding="utf-8")
     cache = tmp_path / "cache"
-    monkeypatch.setattr(_logic, "extract_catalogue", _forbidden)
-    assert _logic.select_catalogue(_DECODE, bundle, str(path), cache) == expected
+    monkeypatch.setattr(_files, "extract_catalogue", _forbidden)
+    assert _files.select_catalogue(_DECODE, bundle, str(path), cache) == expected
     assert not cache.exists()
     assert capsys.readouterr().err == ""
 
@@ -1482,7 +1493,7 @@ def test_a_supplied_catalogue_of_another_bundle_exits_4(
     path = tmp_path / "catalogue.json"
     path.write_text(dump_catalogue(extract_catalogue(_MINI)), encoding="utf-8")
     other = BundleRef(asset="index-Other.js", sha256="0" * 64)
-    selected = _logic.select_catalogue(_DECODE, other, str(path), tmp_path / "cache")
+    selected = _files.select_catalogue(_DECODE, other, str(path), tmp_path / "cache")
     assert selected == EXIT_INPUT
     assert capsys.readouterr().err == (
         "logic decode: the catalogue was read from another bundle\n"
@@ -1518,7 +1529,7 @@ def test_a_supplied_catalogue_that_cannot_be_used_exits_4(
     path = tmp_path / "catalogue.json"
     if content is not None:
         path.write_bytes(content())
-    selected = _logic.select_catalogue(_DECODE, _REF, str(path), tmp_path / "cache")
+    selected = _files.select_catalogue(_DECODE, _REF, str(path), tmp_path / "cache")
     assert selected == EXIT_INPUT
     assert capsys.readouterr().err == (
         f"logic decode: {message.format(path=str(path))}\n"
@@ -1529,7 +1540,7 @@ def test_no_supplied_catalogue_and_no_bundle_exits_4(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     store_catalogue(tmp_path, extract_catalogue(_MINI))
-    assert _logic.select_catalogue(_DECODE, None, None, tmp_path) == EXIT_INPUT
+    assert _files.select_catalogue(_DECODE, None, None, tmp_path) == EXIT_INPUT
     assert capsys.readouterr().err == (
         "logic decode: the snapshot names no bundle, so pass --catalogue\n"
     )
@@ -1540,9 +1551,9 @@ def test_the_cached_catalogue_is_selected(
 ) -> None:
     expected = extract_catalogue(_MINI)
     store_catalogue(tmp_path, expected)
-    monkeypatch.setattr(_logic, "cached_bundle", _forbidden)
-    monkeypatch.setattr(_logic, "extract_catalogue", _forbidden)
-    assert _logic.select_catalogue(_DECODE, _REF, None, tmp_path) == expected
+    monkeypatch.setattr(_files, "cached_bundle", _forbidden)
+    monkeypatch.setattr(_files, "extract_catalogue", _forbidden)
+    assert _files.select_catalogue(_DECODE, _REF, None, tmp_path) == expected
     assert capsys.readouterr().err == ""
 
 
@@ -1554,7 +1565,7 @@ def test_a_cached_bundle_is_extracted_and_its_catalogue_cached(
     store_bundle(tmp_path, _MINI)
     if stale:
         (tmp_path / f"{_MINI_SHA256}.json").write_bytes(_other_extractor())
-    assert _logic.select_catalogue(_DECODE, _REF, None, tmp_path) == expected
+    assert _files.select_catalogue(_DECODE, _REF, None, tmp_path) == expected
     assert cached_catalogue(tmp_path, _MINI_SHA256) == expected
     assert capsys.readouterr().err == ""
 
@@ -1566,7 +1577,7 @@ def test_an_extracted_catalogue_the_cache_refuses_is_still_selected(
     store_bundle(cache, _MINI)
     cache.chmod(0o500)
     try:
-        selected = _logic.select_catalogue(_DECODE, _REF, None, cache)
+        selected = _files.select_catalogue(_DECODE, _REF, None, cache)
     finally:
         cache.chmod(0o700)
     assert selected == extract_catalogue(_MINI)
@@ -1581,7 +1592,7 @@ def test_a_cached_bundle_that_changed_shape_exits_3(
 ) -> None:
     store_bundle(tmp_path, _CHANGED)
     changed = BundleRef(asset="index-Changed.js", sha256=_CHANGED_SHA256)
-    assert _logic.select_catalogue(_DECODE, changed, None, tmp_path) == EXIT_CATALOGUE
+    assert _files.select_catalogue(_DECODE, changed, None, tmp_path) == EXIT_CATALOGUE
     err = capsys.readouterr().err
     assert err.startswith("logic decode: ")
     assert err.count("\n") == 1
@@ -1598,7 +1609,7 @@ def test_no_cached_catalogue_or_bundle_exits_4(
     if bundle is not None:
         cache.mkdir()
         (cache / f"{_MINI_SHA256}.js").write_bytes(bundle)
-    assert _logic.select_catalogue(_DECODE, _REF, None, cache) == EXIT_INPUT
+    assert _files.select_catalogue(_DECODE, _REF, None, cache) == EXIT_INPUT
     assert capsys.readouterr().err == (
         "logic decode: no catalogue matches the snapshot's bundle\n"
     )
@@ -1610,7 +1621,7 @@ def test_a_cache_entry_that_cannot_be_read_exits_4(
 ) -> None:
     entry = tmp_path / f"{_MINI_SHA256}{suffix}"
     entry.mkdir()
-    assert _logic.select_catalogue(_DECODE, _REF, None, tmp_path) == EXIT_INPUT
+    assert _files.select_catalogue(_DECODE, _REF, None, tmp_path) == EXIT_INPUT
     err = capsys.readouterr().err
     assert err.startswith(
         f"logic decode: cannot use the cache entry for this bundle in {tmp_path}: "
@@ -1624,7 +1635,7 @@ def test_a_corrupt_cached_catalogue_names_its_file_to_remove(
 ) -> None:
     entry = tmp_path / f"{_MINI_SHA256}.json"
     entry.write_text("not json", encoding="utf-8")
-    assert _logic.select_catalogue(_DECODE, _REF, None, tmp_path) == EXIT_INPUT
+    assert _files.select_catalogue(_DECODE, _REF, None, tmp_path) == EXIT_INPUT
     assert capsys.readouterr().err == (
         f"logic decode: cannot use the cache entry for this bundle in {tmp_path}: "
         f"the catalogue is not JSON. Remove {entry} and run the command again\n"
@@ -1732,7 +1743,7 @@ def test_logic_decode_writes_the_graph_with_the_cached_catalogue(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store_catalogue(tmp_path, _DECODABLE)
-    monkeypatch.setattr(_logic, "extract_catalogue", _forbidden)
+    monkeypatch.setattr(_files, "extract_catalogue", _forbidden)
     snapshot = _snapshot_file(tmp_path)
     args = _decode_args("--snapshot", str(snapshot), "--cache-dir", str(tmp_path))
     assert _logic.run_decode(args, {}) == 0
@@ -1825,7 +1836,7 @@ def test_logic_decode_takes_a_supplied_catalogue(
     monkeypatch: pytest.MonkeyPatch,
     bundle: BundleRef | None,
 ) -> None:
-    monkeypatch.setattr(_logic, "extract_catalogue", _forbidden)
+    monkeypatch.setattr(_files, "extract_catalogue", _forbidden)
     snapshot = dataclasses.replace(_LOGIC, bundle=bundle)
     cache = tmp_path / "cache"
     args = _decode_args(
@@ -2239,7 +2250,7 @@ def test_logic_analyze_writes_what_the_three_commands_write(
 ) -> None:
     cache = tmp_path / "cache"
     store_catalogue(cache, _DECODABLE)
-    monkeypatch.setattr(_logic, "extract_catalogue", _forbidden)
+    monkeypatch.setattr(_files, "extract_catalogue", _forbidden)
     out_dir = tmp_path / "analysis"
     fake = _FakeAdmin(captured=_LIVE)
     argv = ("--reveal",) if reveal else ()
@@ -2302,7 +2313,7 @@ def test_logic_analyze_runs_its_steps_in_order(
         note("check")
         return check(graph)
 
-    monkeypatch.setattr(_logic, "extract_catalogue", extract)
+    monkeypatch.setattr(_files, "extract_catalogue", extract)
     monkeypatch.setattr(_logic, "decode", decoding)
     monkeypatch.setattr(_logic, "check", checking)
     fake = Capturing(captured=_LIVE)
@@ -2442,8 +2453,8 @@ def test_logic_analyze_extracts_the_bundle_it_holds_when_the_cache_refuses_it(
         extracted.append(data)
         return _DECODABLE
 
-    monkeypatch.setattr(_logic, "cached_bundle", _forbidden)
-    monkeypatch.setattr(_logic, "extract_catalogue", extract)
+    monkeypatch.setattr(_files, "cached_bundle", _forbidden)
+    monkeypatch.setattr(_files, "extract_catalogue", extract)
     out_dir = tmp_path / "analysis"
     assert _analyze(out_dir, read_only_cache) == 0
     assert extracted == [_MINI]
@@ -2606,8 +2617,8 @@ def test_an_interrupted_analyze_download_exits_130_and_writes_no_file(
 def test_a_cache_miss_extracts_the_bundle_in_hand(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(_logic, "cached_bundle", _forbidden)
-    selected = _logic.select_catalogue(_ANALYZE, _REF, None, tmp_path, data=_MINI)
+    monkeypatch.setattr(_files, "cached_bundle", _forbidden)
+    selected = _files.select_catalogue(_ANALYZE, _REF, None, tmp_path, data=_MINI)
     assert selected == _LACKING
     assert cached_catalogue(tmp_path, _MINI_SHA256) == _LACKING
     assert capsys.readouterr().err == ""

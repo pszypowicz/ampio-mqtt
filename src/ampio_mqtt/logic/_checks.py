@@ -51,7 +51,9 @@ _CODES: Mapping[str, tuple[Severity, bool]] = {
 # The middle functions under which Designer's repeat check holds.
 _RESTARTING = frozenset({"counter", "differentPrevState", "belowTime", "differentPrev"})
 # An event number from this one up fires an integration.
-_INTEGRATION_EVENTS = 60000
+INTEGRATION_EVENTS = 60000
+# The event that the M-SERV raises when a client asks it for a refresh.
+REFRESH_EVENT = 254
 # The start of every leaf key in the CAN mac group.
 _CAN_LEAF = f"leaf_{CAN_GROUP}_"
 # A number run of a ref: `0x` and uppercase hex digits, the written form of a
@@ -135,7 +137,7 @@ def _finding(code: str, subjects: Iterable[str], message: str) -> Finding:
     return Finding(code, severity, tuple(subjects), message, designer)
 
 
-def _listed(items: Sequence[object]) -> str:
+def listed(items: Sequence[object]) -> str:
     """The items joined by commas, with "and" before the last one."""
     words = [str(item) for item in items]
     if len(words) == 1:
@@ -145,7 +147,7 @@ def _listed(items: Sequence[object]) -> str:
 
 def _named(items: Sequence[object], one: str, many: str) -> str:
     """The items after the noun that fits their count."""
-    return f"{one if len(items) == 1 else many} {_listed(items)}"
+    return f"{one if len(items) == 1 else many} {listed(items)}"
 
 
 def _counted(count: int, one: str, many: str) -> str:
@@ -301,7 +303,7 @@ def _events(document: _Item) -> Iterator[Finding]:
         if row["trigger"]["kind"] == "event"
     }
     for number, refs in sorted(enabled.items()):
-        if number < _INTEGRATION_EVENTS:
+        if number < INTEGRATION_EVENTS:
             if number not in heard and number not in integrated:
                 yield _finding(
                     "unheard-event",
@@ -327,7 +329,7 @@ def _events(document: _Item) -> Iterator[Finding]:
     for row in document["integrations"]:
         ref = f"integration:{row['id']}"
         kind, number = row["trigger"]["kind"], row["trigger"]["number"]
-        if kind == "event" and number >= _INTEGRATION_EVENTS and number not in enabled:
+        if kind == "event" and number >= INTEGRATION_EVENTS and number not in enabled:
             yield _finding(
                 "orphan-integration",
                 (ref,),
@@ -388,7 +390,7 @@ def _conditions(document: _Item) -> Iterator[Finding]:
                 "unresolved",
                 (ref,),
                 "The decoder could not resolve part of the condition's "
-                f"{_listed(parts)}.",
+                f"{listed(parts)}.",
             )
 
 

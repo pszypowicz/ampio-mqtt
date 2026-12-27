@@ -20,7 +20,7 @@ from enum import StrEnum
 
 from ._catalogue import Catalogue
 from ._codec import OPERATOR_NAMES, ConditionRecord, LinkEntry, LinkTable, Term
-from ._leaves import CAN_GROUP, leaf_key
+from ._leaves import CAN_GROUP, leaf_key, parse_leaf_key
 from ._legacy import INPUTS, OUTPUTS, Member, Names, SubId, check_names
 from ._modulemap import LeafTrees, ModuleMap, ModuleMaps
 
@@ -508,9 +508,11 @@ LUX_FUNCTIONS = ("DALI_LUX_CNT", "LIGHT")
 VOLT_FUNCTION = "MRDN_VOLTAGE"
 
 
-def _unit(scope: _Scope, sub_sf_id: int, io: int) -> str | None:
+def leaf_unit(
+    catalogue: Catalogue, names: Names, sf_id: int, sub_sf_id: int, io: int
+) -> str | None:
     """The unit of a leaf's value, from its visual type and its function."""
-    function = scope.catalogue.special_functions[scope.sf_id]
+    function = catalogue.special_functions[sf_id]
     if sub_sf_id == 0:
         visual = function.visual_type
     else:
@@ -522,10 +524,10 @@ def _unit(scope: _Scope, sub_sf_id: int, io: int) -> str | None:
             return units[io] if io < len(units) else None
         if visual in _UNIT_BY_VISUAL:
             return _UNIT_BY_VISUAL[visual]
-    special = scope.names.special_function
-    if scope.sf_id in (special[name] for name in LUX_FUNCTIONS):
+    special = names.special_function
+    if sf_id in (special[name] for name in LUX_FUNCTIONS):
         return "lux"
-    if visual == "valueU16" or scope.sf_id == special[VOLT_FUNCTION]:
+    if visual == "valueU16" or sf_id == special[VOLT_FUNCTION]:
         return "V"
     return None
 
@@ -582,7 +584,7 @@ def _value(
     else:
         return scope.raw(index, [(sub_sf_id, io)], term)
     op = OPERATOR_NAMES[operator]
-    unit = _unit(scope, sub_sf_id, io)
+    unit = leaf_unit(scope.catalogue, scope.names, scope.sf_id, sub_sf_id, io)
     return scope.predicate(index, sub_sf_id, io, op, convert(raw), unit, byte=byte)
 
 
@@ -627,7 +629,7 @@ def _block_state(scope: _Scope, number: int, operator: int, value: int) -> State
     layout = scope.layout
     io = layout.io_offset + number
     op = OPERATOR_NAMES[operator]
-    unit = _unit(scope, layout.sub_sf_id, io)
+    unit = leaf_unit(scope.catalogue, scope.names, scope.sf_id, layout.sub_sf_id, io)
     return scope.predicate(None, layout.sub_sf_id, io, op, value, unit, byte=None)
 
 
@@ -696,7 +698,7 @@ def _field(
     shift = (term.mask & -term.mask).bit_length() - 1
     field = pattern >> shift
     op = OPERATOR_NAMES[term.operator]
-    unit = _unit(scope, sub_sf_id, io)
+    unit = leaf_unit(scope.catalogue, scope.names, scope.sf_id, sub_sf_id, io)
     value = convert(field)
     return [scope.predicate(index, sub_sf_id, io, op, value, unit, byte=byte)]
 
@@ -975,6 +977,17 @@ class TriggerResolver:
         self._functions = frozenset(catalogue.enums["special_function"].values())
         self._trees = trees
 
+    def unit(self, leaf: str) -> str | None:
+        """The unit of the value of ``leaf``, or None when it has none."""
+        address = parse_leaf_key(leaf)
+        return leaf_unit(
+            self._catalogue,
+            self._names,
+            address.sf_id,
+            address.sub_sf_id,
+            address.io,
+        )
+
     def trigger(self, record: ConditionRecord) -> BroadcastTrigger | EventTrigger:
         """The leaf states a record's trigger tests, or the event it hears."""
         source = record.address
@@ -1005,20 +1018,50 @@ class TriggerResolver:
                 members.append(DanglingLink(index))
                 continue
             entry = LinkEntry(chunk)
-            module = self._maps.source(entry.address)
             members.append(
                 LinkMember(
                     index,
                     entry.negated,
                     entry.address,
-                    module is not None,
+                    self._maps.source(entry.address) is not None,
                     entry.broadcast_type,
                     entry.byte_number,
                     entry.bit,
-                    self._link_state(entry, module),
+                    self.link_state(entry),
                 )
             )
         return tuple(members)
+
+    def link_state(self, entry: LinkEntry) -> Predicate | Unresolved:
+        """The single-bit leaf state that a link entry names, before its
+        negation, or why it names none."""
+        module = self._maps.source(entry.address)
+        broadcast_type, byte, bit = entry.broadcast_type, entry.byte_number, entry.bit
+        if not _FIRST_DATA_BYTE <= byte <= _LAST_DATA_BYTE or bit > 7:
+            return Unresolved(None, NO_LINK_BIT, broadcast_type, byte, bit)
+        found = lookup(broadcast_type, module, self._catalogue)
+        if isinstance(found, str):
+            return Unresolved(None, found, broadcast_type, byte, bit)
+        if found.data_type == "binInOut":
+            place = _in_out_place(self._names, found)
+        elif found.data_type == "bin":
+            place = _bin_place(found)
+        else:
+            return Unresolved(None, NOT_ONE_BIT, broadcast_type, byte, bit, found.via)
+        spot = place(byte, bit)
+        if spot is None:
+            return Unresolved(None, BIT_OUTSIDE, broadcast_type, byte, bit, found.via)
+        leaf = leaf_key(CAN_GROUP, entry.address, found.sf_id, *spot)
+        in_tree = leaf in self._tree(module, entry.address)
+        return Predicate(None, leaf, "equal", 1, None, found.via, in_tree, byte, bit)
+
+    def link_offset(self, entry: LinkEntry) -> int:
+        """The io offset that Designer does not add when it shows a link entry."""
+        module = self._maps.source(entry.address)
+        found = lookup(entry.broadcast_type, module, self._catalogue)
+        if isinstance(found, str) or found.data_type != "bin":
+            return 0
+        return found.io_offset
 
     def _resolve(
         self,
@@ -1060,28 +1103,6 @@ class TriggerResolver:
             self._catalogue,
         )
         return resolve(scope)
-
-    def _link_state(
-        self, entry: LinkEntry, module: ModuleMap | None
-    ) -> Predicate | Unresolved:
-        broadcast_type, byte, bit = entry.broadcast_type, entry.byte_number, entry.bit
-        if not _FIRST_DATA_BYTE <= byte <= _LAST_DATA_BYTE or bit > 7:
-            return Unresolved(None, NO_LINK_BIT, broadcast_type, byte, bit)
-        found = lookup(broadcast_type, module, self._catalogue)
-        if isinstance(found, str):
-            return Unresolved(None, found, broadcast_type, byte, bit)
-        if found.data_type == "binInOut":
-            place = _in_out_place(self._names, found)
-        elif found.data_type == "bin":
-            place = _bin_place(found)
-        else:
-            return Unresolved(None, NOT_ONE_BIT, broadcast_type, byte, bit, found.via)
-        spot = place(byte, bit)
-        if spot is None:
-            return Unresolved(None, BIT_OUTSIDE, broadcast_type, byte, bit, found.via)
-        leaf = leaf_key(CAN_GROUP, entry.address, found.sf_id, *spot)
-        in_tree = leaf in self._tree(module, entry.address)
-        return Predicate(None, leaf, "equal", 1, None, found.via, in_tree, byte, bit)
 
     def _tree(self, module: ModuleMap | None, source: int) -> frozenset[str]:
         """The leaf tree of ``module``, the source module at ``source``, and

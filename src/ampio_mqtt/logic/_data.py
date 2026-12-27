@@ -61,7 +61,7 @@ def _is_description_key(key: str) -> bool:
     return key.startswith("0|")
 
 
-def _read_value(value: object) -> tuple[int | None, str | None, str | None]:
+def read_value(value: object) -> tuple[int | None, str | None, str | None]:
     """Return ``(created, description, refusal)`` for a row's value."""
     if value is None:
         return None, None, None
@@ -116,7 +116,7 @@ def read_data(reply: Mapping[str, Any]) -> DataTable:
         group = _GROUP.fullmatch(key)
         if group is None and not _is_description_key(key):
             continue
-        created, description, refusal = _read_value(row.get("value"))
+        created, description, refusal = read_value(row.get("value"))
         if refusal is not None:
             refused.append((position, refusal))
         elif group is not None:

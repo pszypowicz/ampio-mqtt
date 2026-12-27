@@ -69,6 +69,15 @@ every account. Every other object, and every timed `set_value()`, takes the base
 path. A test pins the table above to the code: a member without a row fails CI,
 and a row without a member fails CI.
 
+`LogicWriter` writes the Designer logic. It is not a member of the client,
+because it opens a connection of its own and logs in as `admin`. It also reads
+the device list, the object catalogue and the config tables. It asks each module
+of a plan or a backup with `device_api/to/<mac>/get_data`, because the device
+list is a copy on the M-SERV. It also asks each other module whose rules the
+M-SERV did not read back after a save. An open Designer page answers these
+reads, and `LogicWriter` then refuses to write. It does not refresh or reconnect
+by itself. [`logic-changes.md`](logic-changes.md) describes what it can write.
+
 ## What the admin session receives
 
 | Surface                                                                | Wire source                                                                                                               | Complete when                |

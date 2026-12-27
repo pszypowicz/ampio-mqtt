@@ -40,6 +40,10 @@ EXIT_USAGE = 2
 EXIT_CATALOGUE = 3
 # An input file cannot be used.
 EXIT_INPUT = 4
+# A change that must not be written, so nothing was written.
+EXIT_REFUSED = 5
+# A write did not complete, and a module may have changed.
+EXIT_INCOMPLETE = 6
 # Ctrl-C or another interrupt stopped the command.
 EXIT_INTERRUPTED = 130
 EXIT_CODES = (
@@ -48,6 +52,8 @@ EXIT_CODES = (
     EXIT_USAGE,
     EXIT_CATALOGUE,
     EXIT_INPUT,
+    EXIT_REFUSED,
+    EXIT_INCOMPLETE,
     EXIT_INTERRUPTED,
 )
 

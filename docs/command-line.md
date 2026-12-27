@@ -16,16 +16,16 @@ This rule is an exception to the beta rule in the README. The Python API follows
 the beta rule. When you import the library, pin an exact version.
 
 A consumer that only runs the command line can pin a floor, for example
-`uvx --from 'ampio-mqtt>=0.81.0' ampio-mqtt`.
+`uvx --from 'ampio-mqtt>=0.82.0' ampio-mqtt`.
 
 ## Credentials
 
 A command that connects to the broker reads these settings. Its own table lists
-the flags it takes. `logic snapshot` and `logic analyze` connect as the
-administrator account, so they take no account setting. `logic catalogue` does
-not connect to the broker. It reads only the host. `logic decode` and
-`logic check` read only files, so they take no setting. A flag wins over its
-environment variable.
+the flags it takes. `logic snapshot`, `logic analyze`, `logic apply` and
+`logic restore` connect as the administrator account, so they take no account
+setting. `logic catalogue` does not connect to the broker. It reads only the
+host. `logic decode`, `logic check`, `logic leaves` and `logic plan` read only
+files, so they take no setting. A flag wins over its environment variable.
 
 | Setting  | Flag               | Environment                    |
 | -------- | ------------------ | ------------------------------ |
@@ -94,19 +94,29 @@ The `logic` commands read the logic that an installer builds in Ampio Designer.
 snapshot into the logic graph. `logic check` checks a graph and writes its
 findings. `logic analyze` does the capture, the decode and the check in one run.
 
-`logic catalogue`, `logic snapshot`, `logic decode` and `logic check` write JSON
-to standard output as UTF-8. To write the JSON to a file, give `--out`. The
-command creates a temporary file in the directory of that path. It creates this
-file before it reads an input file, downloads a bundle or connects to the
-broker. If the path is empty or names a directory, or the command cannot create
-the file, it stops with exit code `2`. If it cannot write the file or move it to
-the path, it also stops with exit code `2`. When the command completes, it moves
-the temporary file to the path. The new file has mode `0600`, so only its owner
-can read and write it. If the command fails or Ctrl-C stops it, the command
-removes the temporary file. The file at the path then does not change.
+Four commands serve a change of the logic. `logic leaves` lists everything that
+a rule can name. `logic plan` turns a change file into a plan of the bytes to
+write. These two commands read only files. `logic apply` writes a plan to the
+modules. `logic restore` puts a backup back. These two commands write to a
+module only when you give `--confirm` with the id that they printed before.
+
+`logic catalogue`, `logic snapshot`, `logic decode`, `logic check` and
+`logic leaves` write JSON to standard output as UTF-8. To write the JSON to a
+file, give `--out`. `logic plan` prints text for a person, and it writes the
+plan to the `--out` file. The command creates a temporary file in the directory
+of that path. It creates this file before it reads an input file, downloads a
+bundle or connects to the broker. If the path is empty or names a directory, or
+the command cannot create the file, it stops with exit code `2`. If it cannot
+write the file or move it to the path, it also stops with exit code `2`. When
+the command completes, it moves the temporary file to the path. The new file has
+mode `0600`, so only its owner can read and write it. If the command fails or
+Ctrl-C stops it, the command removes the temporary file. The file at the path
+then does not change.
 
 `logic analyze` does not write to standard output and does not take `--out`. It
-writes three files into the `--out-dir` directory.
+writes three files into the `--out-dir` directory. `logic apply` and
+`logic restore` print text for a person, and they write a backup into the
+`--backup-dir` directory.
 
 ## `ampio-mqtt logic catalogue`
 
@@ -313,13 +323,309 @@ ampio-mqtt logic analyze --host 192.0.2.10 --out-dir analysis
 printf '%s\n' "$ADMIN_PASSWORD" | ampio-mqtt logic analyze --password-stdin --out-dir analysis
 ```
 
+## `ampio-mqtt logic leaves`
+
+`logic leaves` lists everything that a rule can name. The command does not
+connect to the broker. The logic graph holds only the leaves that rules and
+objects name. This list also holds the leaves that nothing uses, for example a
+free button.
+
+The command uses the catalogue of the snapshot as `logic decode` does, and it
+takes `--catalogue` and `--cache-dir` in the same way. The exit codes are also
+the same.
+
+The list JSON has the schema `ampio-logic-leaves/1`. Its `leaves` array has one
+entry for each leaf of each module, in the order of the device list.
+
+The whole list of an installation can be large. To get only some leaves, give
+the search flags. A leaf must then fit every flag that you give. A search
+changes only the `leaves` array. If no leaf fits, the array is empty and the
+exit code is `0`.
+
+`--match` looks in the module name, the label, the channel name, the object
+names and the leaf key. Case and accents do not count, so `lazienka` finds
+`Łazienka`. If you give `--match` more than one time, each text must be found.
+If no module has the `--module` mac, the command stops with exit code `2`.
+
+[logic-changes.md](logic-changes.md#find-the-leaves) describes each field of an
+entry and the `unread` array. The list holds names and macs, so keep the file
+private.
+
+| Flag          | Default                                                                      | Meaning                                                                     |
+| ------------- | ---------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| `--snapshot`  | required                                                                     | Read the snapshot from this file.                                           |
+| `--catalogue` | none                                                                         | Read the catalogue from this file. The command then does not use the cache. |
+| `--match`     | none                                                                         | Keep the leaves that hold this text. Repeat it for more texts.              |
+| `--module`    | none                                                                         | Keep the leaves of the module with this factory mac, such as `0xC0DE`.      |
+| `--role`      | none                                                                         | Keep the leaves with this role: `trigger`, `link` or `target`.              |
+| `--out`       | none                                                                         | Write the list to this file.                                                |
+| `--cache-dir` | `$XDG_CACHE_HOME/ampio-mqtt/catalogue`, else `~/.cache/ampio-mqtt/catalogue` | Directory of the catalogue cache.                                           |
+
+For example:
+
+```sh
+ampio-mqtt logic leaves --snapshot snapshot.json --out leaves.json
+ampio-mqtt logic leaves --snapshot snapshot.json --match kitchen --match light --role target
+```
+
+## `ampio-mqtt logic plan`
+
+`logic plan` turns a change file into a plan. A change file has the schema
+`ampio-logic-change/1`. [logic-changes.md](logic-changes.md) describes the
+change file, the preview and each refusal. The plan holds the exact bytes to
+write. The command does not connect to the broker, and it does not write to a
+module.
+
+The command uses the catalogue of the snapshot as `logic decode` does.
+
+The command writes the plan to the `--out` file with mode `0600`. It then prints
+the preview of the plan and the line `Plan id: <id>` on standard output. The
+preview says what each changed rule does. The id approves this plan and no
+other. If `logic apply` will refuse the plan, the command also prints the
+reason, and the exit code is `0`.
+
+The text on standard output is for a person. The plan file is not. It can hold
+alarm digits, so keep it private and do not show its content.
+
+If a change must not be written, the command prints one line on standard error
+and stops with exit code `5`. For example, the change file is not valid, or a
+rule cannot be stored. The file at `--out` then does not change. If the command
+cannot use an input file, it stops with exit code `4`.
+
+| Flag          | Default                                                                      | Meaning                                                                     |
+| ------------- | ---------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| `--snapshot`  | required                                                                     | Read the snapshot from this file.                                           |
+| `--change`    | required                                                                     | Read the change from this file.                                             |
+| `--catalogue` | none                                                                         | Read the catalogue from this file. The command then does not use the cache. |
+| `--out`       | required                                                                     | Write the plan to this file.                                                |
+| `--cache-dir` | `$XDG_CACHE_HOME/ampio-mqtt/catalogue`, else `~/.cache/ampio-mqtt/catalogue` | Directory of the catalogue cache.                                           |
+
+For example:
+
+```sh
+ampio-mqtt logic plan --snapshot snapshot.json --change change.json --out plan.json
+```
+
+## `ampio-mqtt logic apply`
+
+`logic apply` writes a plan to the modules of the live M-SERV. It connects to
+the broker as the administrator account. It reads the plan that `logic plan`
+wrote.
+
+Close Designer before a run, also on other computers, and keep it closed until
+the run ends. The server cannot tell two writers apart. A Designer page that
+stays open also holds the old rules, and its next save can put them back.
+
+The command checks this itself. An open Designer page answers each read of a
+module. If the command sees such an answer before its first write, it stops with
+exit code `5`. A page that opens later does not stop the run. If the command
+sees one, it prints a warning on standard error. Close that page before somebody
+saves in it.
+
+Without `--confirm`, the command writes nothing to a module. It asks each module
+of the plan what it holds. Then it reads the installation and checks that the
+plan still fits. It prints the preview, the line `Plan id: <id>` and the line
+`Nothing was written.`
+
+Read the preview. If it says what you want, run the command again with
+`--confirm` and the id. The command then does these steps in this order:
+
+1. It asks each module of the plan what it holds. Then it reads the installation
+   and checks that the plan still fits.
+2. It saves a backup of everything that the plan changes.
+3. It asks each module of the plan again, and it stops if one of them changed.
+   It then gives an open Designer page half a second to answer.
+4. It writes the names of the new flags. Then it writes the links and the rules
+   of one module after the other. After each write, it asks the written module
+   what it holds and compares the answer with the plan. It compares the other
+   modules of the plan in the device list.
+5. It saves the names of the rules.
+6. It reads the installation again. Then it prints the rules that the modules of
+   the plan hold now, and the path of the backup.
+
+The device list is a copy that the M-SERV holds. After a write, it shows what
+was sent, also when the module did not store it. So the command asks the module
+itself, which takes about one second each time. In step 1, it also asks each
+other module whose rules the M-SERV did not read back after a save.
+
+The backup is `backup-<UTC time>-<id>.json` in the `--backup-dir` directory, for
+example `backup-20260102T030405Z-1a2b3c4d.json`. It has mode `0600`. If a file
+with this name exists, the name of the new file gets a number. The backup can
+hold alarm digits, so keep it private and do not show its content. To put it
+back, use [`logic restore`](#ampio-mqtt-logic-restore). The backup stays in the
+directory, also when the run stops before the first write.
+
+The command prepares the directory before it connects, with and without
+`--confirm`. If the directory or its parents do not exist, the command creates
+them. If the command cannot create a file in the directory, it stops with exit
+code `2`. If it cannot save the backup, it stops with exit code `2` and writes
+nothing to a module.
+
+The command uses the catalogue of the bundle that the plan names. If the cache
+has neither the catalogue nor the bundle, the command downloads the bundle and
+keeps it in the cache. If the M-SERV then serves another bundle, the command
+stops with exit code `4`. Then make a new plan. If the cache has one of the two,
+the command does not check which bundle the M-SERV serves. If the command cannot
+use the plan file or the cache entry, it also stops with exit code `4`. If this
+release cannot extract the catalogue from the bundle, the command stops with
+exit code `3`.
+
+The command stops with exit code `5` in these cases, and writes nothing:
+
+- The `--confirm` id is not the id of the plan.
+- The plan cannot be applied. The message gives the reason.
+- A Designer page is open. Close every Designer page and run the command again.
+- The installation changed after the snapshot of the plan. If a module of the
+  plan changed, the message names it. Run `logic analyze` again and make a new
+  plan.
+
+If the download, the connection or a reply fails before the first write, the
+command stops with exit code `1`. If a module does not answer, the message names
+it. The command also stops with exit code `1` if the device list does not show
+what a module answered. Then run the command again.
+
+If the server does not confirm the save of the names, the command prints a
+warning with the reason on standard error. The rules run, and the printed list
+shows the names as they are now. If the last read fails or does not show the
+rules of a module, the command also prints a warning. It then does not print the
+rules. The exit code is `0` in both cases, because the modules hold the plan.
+
+A plan can write names only, for example a new name for a rule. If the server
+does not confirm the save of the rule names then, the exit code is `6`. If the
+printed list shows the old names, run the command again. A write of names alone
+starts no rule.
+
+### A run that stops
+
+If a write fails, the command stops with exit code `6`. It does not try again,
+and it does not undo a write. It only asks each module of the plan once more
+what it holds. Then it prints this report on standard error:
+
+- The reason.
+- The state of each module of the plan.
+- The path of the backup.
+- The `logic restore` command that undoes the run. The command writes nothing
+  until you add `--confirm`. If you gave `--password-stdin`, the command has it
+  too. Then give the password on standard input again.
+
+The state is one of these:
+
+- `unchanged`: the module holds what it held before the run.
+- `written`: the module holds everything that the plan writes.
+- `different`: the module holds a part of the change, or something else.
+- `unknown`: the module did not confirm its last write, or it cannot be read.
+
+A module that is `unknown` can still finish its last write. Wait a minute before
+you run `logic restore`. If every module is `unchanged`, no restore is needed,
+and the report has no command that undoes the run.
+
+If the command that undoes the run stops because a restore changes nothing, the
+rules are as before the run. Only an unused link or the name of a flag can
+differ. For a module that is `unknown`, this answer counts only after the minute
+of waiting.
+
+Ctrl-C before the first write stops the command with exit code `130`. During the
+writes, Ctrl-C stops the run as a failure does, with the same report and exit
+code `6`. After all modules are written and read back, Ctrl-C does not change
+the exit code `0`. If the plan writes names only, Ctrl-C during the save of the
+rule names gives exit code `6`.
+
+| Flag               | Default                                                                      | Meaning                                                                                      |
+| ------------------ | ---------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `--plan`           | required                                                                     | Read the plan from this file.                                                                |
+| `--backup-dir`     | required                                                                     | Save the backup of this run in this directory.                                               |
+| `--confirm`        | none                                                                         | Write, if this is the id that the preview printed.                                           |
+| `--host`           | `AMPIO_HOST`                                                                 | Broker host. If the cache does not have the bundle, the command downloads it from this host. |
+| `--port`           | `AMPIO_PORT`, else port `1883`                                               | Broker port.                                                                                 |
+| `--password-stdin` | off                                                                          | Read the password from standard input.                                                       |
+| `--cache-dir`      | `$XDG_CACHE_HOME/ampio-mqtt/catalogue`, else `~/.cache/ampio-mqtt/catalogue` | Directory of the catalogue cache.                                                            |
+
+For example:
+
+```sh
+ampio-mqtt logic apply --host 192.0.2.10 --plan plan.json --backup-dir backups
+ampio-mqtt logic apply --host 192.0.2.10 --plan plan.json --backup-dir backups --confirm 1a2b3c4d
+```
+
+## `ampio-mqtt logic restore`
+
+`logic restore` puts the modules of a backup back. It connects to the broker as
+the administrator account. It reads the backup that `logic apply` or an earlier
+`logic restore` saved.
+
+Close Designer before a run. If a Designer page is open, the command refuses as
+[`logic apply`](#ampio-mqtt-logic-apply) does.
+
+Without `--confirm`, the command writes nothing to a module. It asks each module
+of the backup what it holds. Then it reads the installation and finds what the
+restore changes now. It prints the preview, the line `Restore id: <id>` and the
+line `Nothing was written.` If a module does not answer, the command stops with
+exit code `1`.
+
+Read the preview. It shows every rule that disappears or comes back, also a rule
+that somebody made after the backup. If it says what you want, run the command
+again with `--confirm` and the id.
+
+The id fits the backup and the installation as the preview showed them. The time
+of the run does not change it. If the installation changed after the preview,
+the id does not fit any more. The command then prints the new preview with its
+id, writes nothing and stops with exit code `5`.
+
+With the right id, the command writes with the same steps as `logic apply`. It
+saves a new backup in the `--backup-dir` directory first, so you can undo a
+restore too. The warnings, the report of a run that stops and Ctrl-C are also
+the same. The report then shows one more command, which goes on with the stopped
+restore.
+
+A restore has these limits:
+
+- It puts the old rules of a module back in place of all its rules.
+- It adds the links that the old rules need. A link that no rule uses can stay,
+  and it does nothing.
+- It clears the name of a flag that the run claimed. It keeps the name if a rule
+  on another module uses the flag, or if rules that cannot be read can use it.
+  It also keeps the name if somebody gave the flag a room or a device type.
+- A restore of a restore does not bring such a flag name back.
+- It keeps a name that somebody changed or cleared after the run.
+
+The command stops with exit code `5` when the restore must not be written. For
+example, the restore changes nothing, or the module has another type or address
+now. Another example is a module that holds a
+[protected rule](logic-changes.md#protected-rules) that the save can start. If a
+module cannot be written by this release, the command prints the preview and the
+reason, and it also stops with exit code `5`.
+
+The command uses the catalogue of the bundle that the backup names. It finds or
+downloads the bundle as `logic apply` does. If it must download the bundle and
+the M-SERV serves another one, the command stops with exit code `4`. Then run
+the command on the machine where the backup was made, because its cache has the
+bundle. The other exit codes are the same as for `logic apply`.
+
+| Flag               | Default                                                                      | Meaning                                                                                      |
+| ------------------ | ---------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `--backup`         | required                                                                     | Read the backup from this file.                                                              |
+| `--backup-dir`     | required                                                                     | Save the backup of this run in this directory.                                               |
+| `--confirm`        | none                                                                         | Write, if this is the id that the preview printed.                                           |
+| `--host`           | `AMPIO_HOST`                                                                 | Broker host. If the cache does not have the bundle, the command downloads it from this host. |
+| `--port`           | `AMPIO_PORT`, else port `1883`                                               | Broker port.                                                                                 |
+| `--password-stdin` | off                                                                          | Read the password from standard input.                                                       |
+| `--cache-dir`      | `$XDG_CACHE_HOME/ampio-mqtt/catalogue`, else `~/.cache/ampio-mqtt/catalogue` | Directory of the catalogue cache.                                                            |
+
+For example:
+
+```sh
+ampio-mqtt logic restore --host 192.0.2.10 --backup backups/backup-20260102T030405Z-1a2b3c4d.json --backup-dir backups
+```
+
 ## Exit codes
 
-| Code  | Meaning                                                                                                                                                               |
-| ----- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `0`   | The command completed.                                                                                                                                                |
-| `1`   | The broker or the M-SERV refused, dropped or did not answer a connection, a request or a download, or another error stopped the command.                              |
-| `2`   | A flag, a setting or a topic is missing or wrong, or an output file or directory cannot be created, opened or written.                                                |
-| `3`   | This release cannot extract the catalogue from the Designer bundle, or the catalogue does not have a name that the decoder uses. A later release can read the bundle. |
-| `4`   | An input file or a cache entry cannot be used. It is unreadable, its format is unknown, its content is not a valid snapshot or graph, or no catalogue matches it.     |
-| `130` | Ctrl-C or another interrupt stopped the command.                                                                                                                      |
+| Code  | Meaning                                                                                                                                                                         |
+| ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0`   | The command completed.                                                                                                                                                          |
+| `1`   | The broker or the M-SERV refused, dropped or did not answer a connection, a request or a download, or another error stopped the command.                                        |
+| `2`   | A flag, a setting or a topic is missing or wrong, or an output file or directory cannot be created, opened or written.                                                          |
+| `3`   | This release cannot extract the catalogue from the Designer bundle, or the catalogue does not have a name that the decoder uses. A later release can read the bundle.           |
+| `4`   | An input file or a cache entry cannot be used. It is unreadable, its format is unknown, its content is not a valid snapshot, graph, plan or backup, or no catalogue matches it. |
+| `5`   | The change or the restore must not be written, or its id is wrong. Nothing was written.                                                                                         |
+| `6`   | A write did not complete, or Ctrl-C stopped it. A module can have changed.                                                                                                      |
+| `130` | Ctrl-C or another interrupt stopped the command.                                                                                                                                |

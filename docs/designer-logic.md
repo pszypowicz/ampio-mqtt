@@ -8,11 +8,14 @@ This page describes what the library reads, the snapshot, the graph, the masking
 and the findings. It also tells where the graph differs from Designer's view,
 and what the decoder does not decode. [command-line.md](command-line.md)
 describes the commands that write these documents.
+[logic-changes.md](logic-changes.md) describes how to plan and write a change of
+the rules.
 
 ## What the library reads
 
-The library only reads the logic. It does not write the logic, and it does not
-send a frame to a module.
+The library reads the logic, and it can plan and write a change to it. See
+[logic-changes.md](logic-changes.md). The calls and commands on this page only
+read. They do not write the logic, and they do not send a frame to a module.
 
 Each module holds its conditions. A condition has these parts:
 

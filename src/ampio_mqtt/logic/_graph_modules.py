@@ -32,6 +32,8 @@ CONDITIONS_NOT_BASE64 = "the conditions field is not base64"
 LINKS_NOT_BASE64 = "the linkedConditions field is not base64"
 LINKS_NOT_WHOLE = "the link table is not a whole number of entries"
 DESCRIPTIONS_NOT_BASE64 = "the descriptions field is not base64"
+# The ones that leave the rules of the module readable.
+RULES_READ = frozenset({LINKS_NOT_BASE64, LINKS_NOT_WHOLE, DESCRIPTIONS_NOT_BASE64})
 
 
 def base64_bytes(value: object) -> bytes | None:
@@ -110,9 +112,8 @@ class DeviceEntries:
             self._report(None, None, None, reason)
             return None
         user = module.user_mac
-        protocol = _integer(row, "protocol")
         blob = base64_bytes(row.get("conditions"))
-        undecoded = _undecoded(protocol, row, blob)
+        undecoded = undecoded_rules(row)
         table = link_table(row)
         entries = None if table is None else table.entries
         item: JsonObject = {
@@ -120,7 +121,7 @@ class DeviceEntries:
             "user_mac": None if user is None else written_mac(user),
             "name": _name(row),
             "type": _integer(row, "typ"),
-            "protocol": protocol,
+            "protocol": _integer(row, "protocol"),
             "decoded": undecoded is None,
             "map_refusal": module.refusal,
             "user_mac_unique": user is None or len(self.maps.by_user_mac[user]) == 1,
@@ -204,6 +205,23 @@ class DeviceEntries:
         return names
 
 
+def every_leaf(
+    devices: Sequence[object], catalogue: Catalogue, known: Mapping[str, Any]
+) -> JsonObject:
+    """The leaves of every module that has a map, in the form of a graph's leaves.
+    ``known`` holds the leaves of the graph, which stay and give the objects."""
+    trees = LeafTrees(catalogue)
+    entries = DeviceEntries(devices, catalogue, trees, lambda *_: None)
+    named = {
+        leaf
+        for module in entries.maps.modules
+        if module.user_mac is not None
+        for leaf in trees.tree(module, module.user_mac)
+    }
+    objects = {leaf: entry["objects"] for leaf, entry in known.items()}
+    return entries.leaves(named, objects)
+
+
 def _integer(row: Mapping[str, Any], key: str) -> int | None:
     value = row.get(key)
     return value if is_kind(value, int) else None
@@ -216,15 +234,15 @@ def _name(row: Mapping[str, Any]) -> str | None:
     return None if raw is None else raw.decode("utf-8", errors="replace")
 
 
-def _undecoded(
-    protocol: int | None, row: Mapping[str, Any], blob: bytes | None
-) -> str | None:
-    """Why the entry's conditions are not decoded, or None when they are."""
+def undecoded_rules(row: Mapping[str, Any]) -> str | None:
+    """Why the conditions of a device entry are not decoded, or None when they
+    are."""
+    protocol = _integer(row, "protocol")
     if protocol is not None and protocol >= 25:
         return PROTOCOL_25
     if "conditions" not in row:
         return NO_CONDITIONS
-    if blob is None:
+    if base64_bytes(row["conditions"]) is None:
         return CONDITIONS_NOT_BASE64
     return None
 

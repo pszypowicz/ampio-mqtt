@@ -84,6 +84,9 @@ the API detail.
   diagnostics for a consumer's report blob. Per-module health, reported
   capabilities, touch panel settings and cover travel parameters are admin-only
   ([`docs/account-tiers.md`](docs/account-tiers.md)).
+- Changes of the Designer logic. `ampio_mqtt.logic` plans a change offline, and
+  `LogicWriter` writes the plan on the admin account. It writes only to a module
+  of type 4 with protocol 23 ([`docs/logic-changes.md`](docs/logic-changes.md)).
 - LAN discovery of the M-SERV by multicast DNS, self-contained in the process
   ([`docs/discovery-flow.md`](docs/discovery-flow.md)).
 
@@ -127,7 +130,7 @@ than to build one by hand.
 The wheel installs the `ampio-mqtt` command. Without a clone, run it with
 `uvx ampio-mqtt <command> --help`. The command line changes only by addition. A
 consumer that only runs it can pin a version floor instead of an exact version,
-for example `uvx --from 'ampio-mqtt>=0.81.0' ampio-mqtt`.
+for example `uvx --from 'ampio-mqtt>=0.82.0' ampio-mqtt`.
 
 - `probe` subscribes to a topic filter, publishes requests, and prints every
   message.
@@ -136,14 +139,20 @@ for example `uvx --from 'ampio-mqtt>=0.81.0' ampio-mqtt`.
 - `logic decode` decodes a snapshot into the logic graph.
 - `logic check` checks a graph and writes its findings.
 - `logic analyze` captures, decodes and checks in one run.
+- `logic leaves` lists everything that a rule can name.
+- `logic plan` turns a change file into a plan and prints a preview.
+- `logic apply` writes a plan to the modules, after a backup.
+- `logic restore` puts a backup back.
 
 Exit code 3 means that this release cannot use the catalogue of the Designer
 bundle. It cannot extract the catalogue, or the catalogue does not have a name
 that the decoder uses. Exit code 4 means that an input file or a cache entry
-cannot be used. [`docs/command-line.md`](docs/command-line.md) lists every
-command, flag, default and exit code.
+cannot be used. Exit code 5 means that nothing was written, and exit code 6 that
+a write did not complete. [`docs/command-line.md`](docs/command-line.md) lists
+every command, flag, default and exit code.
 [`docs/designer-logic.md`](docs/designer-logic.md) describes the logic that the
-`logic` commands read.
+`logic` commands read. [`docs/logic-changes.md`](docs/logic-changes.md)
+describes how to change it.
 
 ## Supported M-SERV versions
 

@@ -33,6 +33,8 @@ from ._triggers import (
 
 type JsonObject = dict[str, Any]
 
+# The parts of a condition item that say what the rule does.
+RUNS = ("trigger", "middle", "link", "action", "disabled")
 # The sub-name that Designer's rewrite check compares against.
 REWRITE = "REWRITE"
 

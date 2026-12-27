@@ -6,16 +6,23 @@ import asyncio
 import contextlib
 import hashlib
 import json
+import os
+import re
 import shutil
+import signal
 import socket
 import stat
-from collections.abc import AsyncIterator
+import sys
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import Any
 
 import aiomqtt
 import pytest
 from conftest import decodable, details, devices, info, params_table, snapshot
+from logic_write_kit import CATALOGUE, RELAY, RELAY_CONDITIONS
+from test_logic_writer import FULL, LogicBroker
+from test_plan import b64
 
 from ampio_mqtt import (
     AmpioAdminClient,
@@ -23,18 +30,23 @@ from ampio_mqtt import (
     AmpioClient,
     AuthFailed,
     AvailabilityChanged,
+    LogicWriter,
     ObjectUpdated,
+    WriteResult,
 )
 from ampio_mqtt._protocol import (
     DEVICE_API_LIST_PAYLOAD,
     DEVICE_API_LIST_REQUEST,
     DEVICE_API_LIST_TOPIC,
+    saved_device_mac,
 )
-from ampio_mqtt.cli import _logic, build_parser
+from ampio_mqtt.cli import _logic, _logic_write, build_parser
 from ampio_mqtt.cli._bundle import FetchedBundle
-from ampio_mqtt.cli._common import Connection
+from ampio_mqtt.cli._common import EXIT_INCOMPLETE, EXIT_INTERRUPTED, Connection
 from ampio_mqtt.logic import (
     BundleRef,
+    PlanError,
+    dump_plan,
     extract_catalogue,
     load_graph,
     load_snapshot,
@@ -439,3 +451,155 @@ async def test_logic_analyze_writes_its_three_files(
     )
     codes = {finding["code"] for finding in findings["findings"]}
     assert {"mac-collision", "orphan-integration"} <= codes
+
+
+@contextlib.asynccontextmanager
+async def answering(broker: Broker, server: LogicBroker) -> AsyncIterator[None]:
+    """Let ``server`` answer the requests of a write session with ``broker``."""
+
+    async def respond() -> None:
+        with contextlib.suppress(aiomqtt.MqttError):
+            async for message in session.messages:
+                if saved_device_mac(str(message.topic)) is not None:
+                    continue  # what an open Designer page of the server said
+                await server.publish(str(message.topic), message.payload)
+                while not server._queue.empty():
+                    reply = server._queue.get_nowait()
+                    await session.publish(reply.topic, reply.payload, qos=1)
+
+    async with broker.session("admin") as session:
+        await session.subscribe([("ampio/control/admin/#", 1), ("device_api/to/#", 1)])
+        task = asyncio.create_task(respond())
+        try:
+            yield
+        finally:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+
+
+@contextlib.asynccontextmanager
+async def writable(broker: Broker, server: LogicBroker) -> AsyncIterator[LogicWriter]:
+    """A write session with ``broker``, where ``server`` answers."""
+    async with (
+        answering(broker, server),
+        LogicWriter(_HOST, _PASSWORD, port=broker.port, timeout=3) as writer,
+    ):
+        yield writer
+
+
+async def test_a_logic_plan_is_written_over_the_sockets(broker: Broker) -> None:
+    server = LogicBroker()
+    async with writable(broker, server) as writer:
+        result = await writer.apply(
+            FULL, CATALOGUE, confirm=FULL.id, save_backup=lambda backup: None
+        )
+    assert result == WriteResult({RELAY: "written"}, True, None)
+    assert server.operations == [
+        "descriptions_wr",
+        "linked_conditions_wr",
+        "conditions_wr",
+        "save",
+    ]
+
+
+async def test_an_open_designer_page_stops_a_write_over_the_sockets(
+    broker: Broker,
+) -> None:
+    server = LogicBroker()
+    server.designer = 0
+    async with writable(broker, server) as writer:
+        with pytest.raises(PlanError, match="Designer is open"):
+            await writer.apply(
+                FULL, CATALOGUE, confirm=FULL.id, save_backup=lambda backup: None
+            )
+    assert server.operations == []
+
+
+async def test_a_write_reports_a_module_as_unknown_when_the_broker_stops(
+    broker: Broker,
+) -> None:
+    server = LogicBroker()
+    server.silent.add("conditions_wr")
+    stopping: list[asyncio.Task[None]] = []
+    server.on["conditions_wr"] = lambda: stopping.append(
+        asyncio.create_task(broker.stop())
+    )
+    async with writable(broker, server) as writer:
+        result = await writer.apply(
+            FULL, CATALOGUE, confirm=FULL.id, save_backup=lambda backup: None
+        )
+        await stopping[0]
+    assert result.modules == {RELAY: "unknown"}
+    assert result.names_saved is False
+    assert result.failure is not None
+    assert "the connection is lost" in result.failure
+    assert server.operations[-1] == "conditions_wr"
+
+
+async def test_a_write_session_with_a_wrong_password_is_refused(broker: Broker) -> None:
+    with pytest.raises(AmpioAuthError):
+        async with LogicWriter(_HOST, "incorrect-test-password", port=broker.port):
+            pytest.fail("the session opened")
+
+
+def _write_files(directory: Path) -> tuple[list[str], list[str]]:
+    """The arguments of ``logic apply`` and those of its settings, with the plan
+    ``FULL`` and a warm cache in ``directory``."""
+    plan_file, cache = directory / "plan.json", directory / "cache"
+    plan_file.write_text(dump_plan(FULL), encoding="utf-8")
+    store_catalogue(cache, CATALOGUE)
+    settings = ["--backup-dir", str(directory / "backups"), "--cache-dir", str(cache)]
+    return ["logic", "apply", "--plan", str(plan_file)], settings
+
+
+async def test_logic_apply_writes_a_plan_that_logic_restore_takes_back(
+    broker: Broker, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = LogicBroker()
+    apply, settings = _write_files(tmp_path)
+    conn = Connection(host=_HOST, port=broker.port, username=None, password=_PASSWORD)
+
+    async def run(command: Callable[..., int], *argv: str) -> int:
+        args = build_parser().parse_args([*argv, *settings])
+        return await asyncio.to_thread(command, args, conn, {})
+
+    async with answering(broker, server):
+        assert await run(_logic_write.run_apply, *apply, "--confirm", FULL.id) == 0
+        assert server.modules[RELAY]["conditions"] != b64(RELAY_CONDITIONS)
+        (backup,) = (tmp_path / "backups").iterdir()
+        restore = ["logic", "restore", "--backup", str(backup)]
+        capsys.readouterr()
+        assert await run(_logic_write.run_restore, *restore) == 0
+        (found,) = re.findall(
+            r"^Restore id: (\w+)$", capsys.readouterr().out, re.MULTILINE
+        )
+        assert await run(_logic_write.run_restore, *restore, "--confirm", found) == 0
+    assert server.modules[RELAY]["conditions"] == b64(RELAY_CONDITIONS)
+
+
+@pytest.mark.parametrize(
+    ("at", "code"), [("scenes", EXIT_INTERRUPTED), ("conditions_wr", EXIT_INCOMPLETE)]
+)
+async def test_ctrl_c_ends_the_process_of_logic_apply_with_what_it_did(
+    broker: Broker, tmp_path: Path, at: str, code: int
+) -> None:
+    server = LogicBroker()
+    apply, settings = _write_files(tmp_path)
+    server.silent.add(at)
+    server.on[at] = lambda: process.send_signal(signal.SIGINT)
+    async with answering(broker, server), asyncio.timeout(20):
+        process = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-c",
+            "import sys; from ampio_mqtt.cli import main; sys.exit(main())",
+            *(*apply, *settings, "--confirm", FULL.id),
+            *("--host", _HOST, "--port", str(broker.port)),
+            env={**os.environ, "AMPIO_PASSWORD": _PASSWORD},
+            stderr=asyncio.subprocess.PIPE,
+        )
+        _, stderr = await process.communicate()
+    assert process.returncode == code
+    reported = b"Module 0xC0DE: " in stderr and b"ampio-mqtt logic restore " in stderr
+    assert reported == (code == EXIT_INCOMPLETE)
+    assert _PASSWORD.encode() not in stderr

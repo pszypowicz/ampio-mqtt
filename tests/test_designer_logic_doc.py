@@ -72,8 +72,8 @@ from ampio_mqtt.logic._codec import (
     Int32Value,
     encode_record,
 )
-from ampio_mqtt.logic._graph_integrations import _FIELDS, _TRIGGERS
-from ampio_mqtt.logic._graph_scenes import _KNOWN_VERBS, _NUMERIC_VERBS, _PIN_VERBS
+from ampio_mqtt.logic._graph_integrations import _TRIGGERS, FIELDS
+from ampio_mqtt.logic._graph_scenes import _NUMERIC_VERBS, KNOWN_VERBS, PIN_VERBS
 from ampio_mqtt.logic._legacy import check_names
 
 _PAGE = Path(__file__).resolve().parents[1] / "docs" / "designer-logic.md"
@@ -815,7 +815,7 @@ def test_each_graph_table_pins_its_paths() -> None:
 def test_the_field_table_names_every_integration_field() -> None:
     body = _table(_PAGE.read_text(), _FIELDS_HEADING, _FIELDS_HEADER)
     documented = [_name(cells[0]) for cells in body]
-    named = {name for fields in _FIELDS.values() for name, _, _ in fields}
+    named = {name for fields in FIELDS.values() for name, _, _ in fields}
     assert len(documented) == len(set(documented))
     assert set(documented) == named
 
@@ -825,8 +825,8 @@ def test_the_verb_table_names_each_verb_group() -> None:
     groups = [frozenset(_NAME.findall(cells[0])) for cells in body]
     assert groups == [
         _NUMERIC_VERBS,
-        _PIN_VERBS,
-        _KNOWN_VERBS - _NUMERIC_VERBS - _PIN_VERBS,
+        PIN_VERBS,
+        KNOWN_VERBS - _NUMERIC_VERBS - PIN_VERBS,
         frozenset(),
     ]
 
@@ -879,7 +879,7 @@ def test_the_witnesses_reach_every_integration_kind_and_trigger() -> None:
         entry for masked, _ in witness_graphs() for entry in masked["integrations"]
     ]
     kinds = {found["kind"] for found in entries}
-    assert set(_FIELDS) < kinds
+    assert set(FIELDS) < kinds
     triggers = {found["trigger"]["kind"] for found in entries}
     assert triggers == {*_TRIGGERS.values(), "unknown"}
 
