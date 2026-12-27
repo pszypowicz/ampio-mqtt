@@ -84,6 +84,14 @@ def split_container(blob: bytes) -> Container:
     )
 
 
+def without_terminator(blob: bytes) -> bytes:
+    """A conditions blob without its terminator. A blob with other bytes behind the
+    terminator stays whole."""
+    found = split_container(blob)
+    ends = found.stop is Stop.TERMINATOR and len(found.remainder) == 1
+    return blob[:-1] if ends else blob
+
+
 def join_container(container: Container) -> bytes:
     """Rebuild the blob that :func:`split_container` read."""
     return b"".join(container.records) + container.remainder

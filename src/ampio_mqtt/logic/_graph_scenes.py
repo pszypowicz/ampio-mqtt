@@ -45,9 +45,9 @@ _NUMERIC_VERBS = frozenset(
     }
 )
 # The verbs whose args are an alarm PIN.
-_PIN_VERBS = frozenset({"arm", "disarm"})
+PIN_VERBS = frozenset({"arm", "disarm"})
 # The verbs the graph writes in the clear.
-_KNOWN_VERBS = _NUMERIC_VERBS | _PIN_VERBS | {"setText", "setHeatingMode"}
+KNOWN_VERBS = _NUMERIC_VERBS | PIN_VERBS | {"setText", "setHeatingMode"}
 # The fields of a schedule, in the order the graph writes them.
 _SCHEDULE_FIELDS = ("day", "hour", "minute", "action")
 _PREFIX = "set/"
@@ -123,7 +123,7 @@ def _arg(verb: str, arg: str, reveal: bool) -> int | str:
     """An arg as an int when its verb is numeric and it is a decimal, else as a
     string. Unless revealed, a string is masked, and an alarm PIN reads ``***``.
     """
-    if verb in _PIN_VERBS:
+    if verb in PIN_VERBS:
         return arg if reveal else MASKED
     if verb in _NUMERIC_VERBS and _DECIMAL.fullmatch(arg):
         # A decimal past the interpreter's digit limit stays a string.
@@ -145,7 +145,7 @@ def _action(text: str, delay: float | None, reveal: bool) -> JsonObject:
     verb, *args = rest
     return {
         "object": object_id.lstrip("0") or "0",
-        "verb": verb if reveal or verb in _KNOWN_VERBS else masked_text(verb),
+        "verb": verb if reveal or verb in KNOWN_VERBS else masked_text(verb),
         "args": [_arg(verb, arg, reveal) for arg in args],
         "delay": delay,
     }

@@ -35,6 +35,7 @@ from ampio_mqtt.logic._codec import (
     join_container,
     link_table_from_entries,
     split_container,
+    without_terminator,
 )
 
 
@@ -69,6 +70,22 @@ def test_the_container_splits_and_joins(
         records=(V1,), remainder=remainder, stop=stop, stop_offset=len(V1)
     )
     assert join_container(container) == blob
+
+
+@pytest.mark.parametrize(
+    ("tail", "kept"),
+    [
+        (b"", b""),
+        (h("ff"), b""),
+        (h("00"), b""),
+        (h("ff 01"), h("ff 01")),
+        (h("ff ff"), h("ff ff")),
+        (h("05"), h("05")),
+    ],
+)
+def test_only_a_terminator_at_the_end_is_taken_off(tail: bytes, kept: bytes) -> None:
+    for records in (b"", V1):
+        assert without_terminator(records + tail) == records + kept
 
 
 def test_an_empty_blob_has_no_records() -> None:

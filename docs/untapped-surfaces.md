@@ -75,13 +75,11 @@ no such module, so the format has no live specimen. A reader and a writer need a
 byte-exact round trip and a live specimen before they can ship. Scope notes:
 [tracker](https://github.com/pszypowicz/ampio-mqtt/issues/337).
 
-**Logic writes.** The library only reads the Designer logic. The codec can
-already encode every condition record and every action layout. A write path
-needs the upload that Designer uses to store the conditions of a module. It also
-needs the description key and the `data` table rows to follow each edited
-condition. The upload needs a live proof on a spare module. A dry run that
-prints the bytes can help. Scope notes:
-[tracker](https://github.com/pszypowicz/ampio-mqtt/issues/338).
+**Logic writes to other module kinds.** A logic plan can be applied only to a
+module of type 4 with protocol 23. For another module with rules that the
+library can read, `logic plan` prints a preview, but `logic apply` refuses the
+plan. Before the library can write to a further kind, a live test of the writes
+on a spare module of that kind must pass.
 
 **App automation table.** The M-SERV serves a `conditions` table on the admin
 config surface. It holds the automations that an installer makes in the Ampio

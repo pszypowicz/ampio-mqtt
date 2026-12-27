@@ -137,8 +137,16 @@ The per-module pair serves the same record for one module.
 override, lowercase hex on the request and uppercase on the reply. A module with
 a Designer override stays silent on its override mac, the M-SERV's own row
 included. The M-SERV serves those requests one module at a time, at a mean gap
-of 0.75 seconds on the baseline install. The list reply carries the same blobs
-in one message, so the library reads the list.
+of 0.75 seconds on the baseline install.
+
+The list is a copy that the M-SERV holds. After a write to a module, the list
+shows the bytes that were sent, whatever the module did with them. `get_data`
+makes the M-SERV read the module. The reply is one JSON object with the fields
+of a list entry, and the list shows the same data after it.
+
+The list reply carries every module in one message, so the library reads the
+list. `LogicWriter` also asks a module with `get_data`, because it must know
+what the module itself holds before and after a write.
 
 Each account namespace also carries a retained
 `ampio/fromDB/<user>/md5/<keyword>` topic per app-sync table. The tables are

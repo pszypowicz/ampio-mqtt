@@ -12,7 +12,53 @@ The prior 1.x.x stream (`1.0.0` through `1.7.0`) was a development series cut
 while the HA integration was taking shape; it has been retired in favour of the
 explicit beta posture above and is no longer the supported upgrade path.
 
-## Unreleased
+## 0.82.0
+
+This release writes the logic that an installer builds in Ampio Designer. You
+describe a rule in a change file, read a preview of what the modules will do,
+and write it with the id of that preview. A backup is saved first, and
+`logic restore` puts the old rules back. `docs/logic-changes.md` describes the
+change file and how a module runs its rules.
+
+A plan can be written to relay modules (type 4 with protocol 23). For other
+modules, `logic plan` prints the preview only.
+
+### Added
+
+- **`ampio-mqtt logic leaves` and `logic plan` (#338).** `logic leaves` lists
+  every input, output, flag and value that a rule can name, with search flags.
+  `logic plan` turns a change file into the exact bytes to write and prints a
+  preview made from these bytes. A change file can add, edit and delete rules,
+  and it can create named flags. The preview also shows the other rules on the
+  same button and output, what a changed flag or event starts, and which rules
+  the module runs by itself after the save. Both commands read only files.
+- **`ampio-mqtt logic apply` and `logic restore` (#338).** `logic apply` writes
+  a plan only with `--confirm` and the id that the preview printed. It checks
+  that the installation still fits the plan, saves a backup, writes, and reads
+  each module back after each write. If a write fails, it stops, reports what
+  each module holds, and prints the command that undoes the run. `logic restore`
+  makes a plan from a backup and writes it in the same way. Both commands refuse
+  to write while they see an open Designer page.
+- **Protection of the alarm and of door locks (#338).** The library refuses to
+  write a rule that can start an alarm, a PIN, a key lock or a door lock action,
+  directly or through events, flags, links, scenes and integrations. It also
+  refuses each module that already holds such a rule, because a save starts all
+  rules of a module again.
+- **`LogicWriter` and the plan functions of `ampio_mqtt.logic` (#338).**
+  `LogicWriter` is the session behind the two commands. It opens its own
+  connection as the administrator account and returns a `WriteResult`.
+  `make_plan()`, `make_restore_plan()`, `rebuild()` and `make_backup()` work
+  offline, and `Plan`, `Backup` and `Change` have functions that load and dump
+  them. `PlanError`, `CompileError` and `ChangeError` name what was refused.
+- **Exit codes 5 and 6 (#338).** Code 5 means that the change was refused and
+  nothing was written. Code 6 means that a write did not complete.
+
+### Changed
+
+- **The documentation says how a module runs its rules (#338).**
+  `docs/logic-changes.md` states when a linked rule runs, what a second start
+  does to a running time, and what a save starts. `docs/designer-surfaces.md`
+  describes how Designer saves the logic.
 
 ### Fixed
 

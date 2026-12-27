@@ -31,6 +31,7 @@ import logging
 import math
 import re
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import Any, cast
 
@@ -164,7 +165,7 @@ def decode_envelope(payload: str, surface: str) -> dict[str, Any]:
     """
     try:
         data = json.loads(payload)
-    except (ValueError, TypeError) as err:
+    except (ValueError, TypeError, RecursionError) as err:
         raise AmpioProtocolError(f"The Ampio {surface} reply is not JSON") from err
     if not isinstance(data, dict):
         raise AmpioProtocolError(f"The Ampio {surface} reply is not a JSON object")
@@ -609,7 +610,7 @@ def parse_device_list(payload: str) -> DeviceList | None:
     """
     try:
         data = json.loads(payload)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, RecursionError):
         return None
     if not isinstance(data, dict) or not isinstance(data.get("devices"), list):
         return None
@@ -1713,6 +1714,118 @@ RAW_EVENT_WILDCARD = "ampio/from/+/event"
 DEVICE_API_LIST_REQUEST = "device_api/to/list"
 DEVICE_API_LIST_PAYLOAD = b"0"
 DEVICE_API_LIST_TOPIC = "device_api/from/list"
+
+# The list is a copy that the M-SERV holds. After a write it shows the bytes that
+# were sent, whatever the module did with them. The per-module pair makes the
+# M-SERV read the module, answers with the fields of its list entry, and puts them
+# into the copy.
+MODULE_DATA_WILDCARD = "device_api/from/+/info"
+
+
+def module_data_topic(mac: int) -> str:
+    """Topic whose empty message reads the module with the factory mac ``mac``."""
+    return f"device_api/to/{mac:x}/get_data"
+
+
+def module_data_mac(topic: str) -> int | None:
+    """The factory mac of the module that answers a read on ``topic``, or None for
+    any other topic."""
+    match topic.split("/"):
+        case ["device_api", "from", sender, "info"]:
+            with suppress(ValueError):
+                return int(sender, 16)
+    return None
+
+
+# One field of a module is written whole, as base64, to a topic with the factory
+# mac and the operation. The answer comes as statuses on a topic with the mac in
+# upper case. The operation is followed by one more part there, which Designer
+# ignores too.
+WRITE_LINKS = "linked_conditions_wr"
+WRITE_CONDITIONS = "conditions_wr"
+WRITE_DESCRIPTIONS = "descriptions_wr"
+WRITE_STATUS_WILDCARD = "device_api/from/+/status/#"
+
+
+def module_write_topic(mac: int, operation: str) -> str:
+    """Topic that writes one field of the module with the factory mac ``mac``."""
+    return f"device_api/to/{mac:x}/{operation}"
+
+
+@dataclass(slots=True, frozen=True)
+class WriteStatus:
+    """One message about the progress of a module write."""
+
+    mac: int  # the factory mac
+    operation: str
+    progress: int  # in percent
+    status: int  # negative for an error
+
+    @property
+    def final(self) -> bool:
+        """Whether the write ended, well or in an error."""
+        return self.status < 0 or self.progress == 100
+
+
+def parse_write_status(topic: str, payload: str) -> WriteStatus | None:
+    """The status that a message carries, or None for any other message and for
+    one that cannot be read."""
+    match topic.split("/"):
+        case ["device_api", "from", sender, "status", operation, *_]:
+            pass
+        case _:
+            return None
+    try:
+        mac = int(sender, 16)
+        data = json.loads(payload)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    progress, status = data.get("p"), data.get("s")
+    # A JSON boolean reads as an int too.
+    if type(progress) is not int or type(status) is not int:
+        return None
+    return WriteStatus(mac, operation, progress, status)
+
+
+# An open Designer page answers each reply of a module with a save of the row of
+# this module. No other client is known to publish on this tree.
+DEVICE_SAVE_WILDCARD = "ampio/control/admin/config/save/device/#"
+
+
+def saved_device_mac(topic: str) -> int | None:
+    """The factory mac of the module whose row a message on ``topic`` saves, or None
+    for any other topic. The mac is decimal here."""
+    match topic.split("/"):
+        case ["ampio", "control", "admin", "config", "save", "device", mac, *_]:
+            with suppress(ValueError):
+                return int(mac)
+    return None
+
+
+# Rows of the Designer data table are saved as one list. The server answers with
+# a bare number, and 0 is success.
+DATA_SAVED = "0"
+
+
+def data_save_topic(user: str) -> str:
+    """Topic that saves rows of the Designer data table."""
+    return f"ampio/control/{user}/config/save/data"
+
+
+def data_saved_topic(user: str) -> str:
+    """Topic that answers a save of rows of the Designer data table."""
+    return f"ampio/fromDB/{user}/config/statusSave/9"
+
+
+def data_save_payload(rows: Sequence[tuple[int, str, str]]) -> str:
+    """The payload that saves ``rows``, each an id, a key and a stored value."""
+    saved = [
+        {"id": row_id, "type": None, "value": value, "key": key, "modifiedOrNew": 1}
+        for row_id, key, value in rows
+    ]
+    return json.dumps({"List": saved}, separators=(",", ":"))
 
 
 # The description class the Designer gives a roller channel. Named so the

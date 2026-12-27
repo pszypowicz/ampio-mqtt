@@ -8,6 +8,7 @@ if TYPE_CHECKING:
     # Static visibility for the lazily served names below, so type
     # checkers accept them in `__all__` and resolve their types. The
     # runtime import stays inside `__getattr__`.
+    from ._logic_writer import LogicWriter, WriteResult
     from .discovery import DiscoveryResult, discover
 
 from ._address import ModuleAddress
@@ -103,6 +104,7 @@ __all__ = [
     "InputKind",
     "LockRefusal",
     "LockTarget",
+    "LogicWriter",
     "ModuleAddress",
     "ModuleFunction",
     "ModuleRecord",
@@ -122,20 +124,25 @@ __all__ = [
     "StoreEvent",
     "ThermostatKind",
     "ThermostatState",
+    "WriteResult",
     "discover",
     "format_mac",
     "parse_module_address",
 ]
 
-__version__ = "0.81.1"
+__version__ = "0.82.0"
 
 
 def __getattr__(name: str) -> object:
-    """Load the discovery surface lazily: it needs the optional zeroconf
-    dependency (the ``ampio-mqtt[discovery]`` extra), and importing the
-    package must not."""
+    """Load two surfaces lazily, because importing the package must not load what
+    they need: the discovery one the optional zeroconf dependency (the
+    ``ampio-mqtt[discovery]`` extra), and the logic writer the logic package."""
     if name in ("discover", "DiscoveryResult"):
         from . import discovery
 
         return getattr(discovery, name)
+    if name in ("LogicWriter", "WriteResult"):
+        from . import _logic_writer
+
+        return getattr(_logic_writer, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

@@ -200,7 +200,7 @@ _FAMILIES: tuple[tuple[tuple[str, ...], tuple[_Field, ...]], ...] = (
         (("payload", "value1", _text), ("legacy", "ipAddr", _text)),
     ),
 )
-_FIELDS = {kind: fields for kinds, fields in _FAMILIES for kind in kinds}
+FIELDS = {kind: fields for kinds, fields in _FAMILIES for kind in kinds}
 # Any other kind writes each column under its own name, masked.
 _OTHER: tuple[_Field, ...] = (
     ("ipAddr", "ipAddr", _text),
@@ -247,7 +247,7 @@ def read_integrations(
             event_rows.setdefault(number, row["id"])
             fired_by = list(fired.get(number, ()))
         kind = row["akcja"]
-        fields = _FIELDS.get(kind, _OTHER)
+        fields = FIELDS.get(kind, _OTHER)
         entries.append(
             {
                 "id": row["id"],
