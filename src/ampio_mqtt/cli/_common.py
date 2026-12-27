@@ -9,6 +9,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TextIO
 
+from ampio_mqtt import AmpioAdminClient
+
 HOST_ENV = "AMPIO_HOST"
 PORT_ENV = "AMPIO_PORT"
 USERNAME_ENV = "AMPIO_USERNAME"
@@ -40,9 +42,11 @@ EXIT_USAGE = 2
 EXIT_CATALOGUE = 3
 # An input file cannot be used.
 EXIT_INPUT = 4
-# A change that must not be written, so nothing was written.
+# A change that must not be written, so nothing was written, or a module that
+# cannot be restarted, so no restart message went out.
 EXIT_REFUSED = 5
-# A write did not complete, and a module may have changed.
+# A write did not complete, and a module may have changed, or a restart message
+# can have been sent and there is no proof of the restart.
 EXIT_INCOMPLETE = 6
 # Ctrl-C or another interrupt stopped the command.
 EXIT_INTERRUPTED = 130
@@ -139,6 +143,11 @@ def connection(
             args.username if args.username is not None else environ.get(USERNAME_ENV)
         )
     return Connection(host=host, port=port, username=account, password=password)
+
+
+def admin_client(conn: Connection) -> AmpioAdminClient:
+    """The administrator client for the broker of ``conn``."""
+    return AmpioAdminClient(conn.host, conn.password, port=conn.port)
 
 
 def _env_port(environ: Mapping[str, str]) -> int:

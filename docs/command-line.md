@@ -21,11 +21,12 @@ A consumer that only runs the command line can pin a floor, for example
 ## Credentials
 
 A command that connects to the broker reads these settings. Its own table lists
-the flags it takes. `logic snapshot`, `logic analyze`, `logic apply` and
-`logic restore` connect as the administrator account, so they take no account
-setting. `logic catalogue` does not connect to the broker. It reads only the
-host. `logic decode`, `logic check`, `logic leaves` and `logic plan` read only
-files, so they take no setting. A flag wins over its environment variable.
+the flags it takes. `logic snapshot`, `logic analyze`, `logic apply`,
+`logic restore` and `module restart` connect as the administrator account, so
+they take no account setting. `logic catalogue` does not connect to the broker.
+It reads only the host. `logic decode`, `logic check`, `logic leaves` and
+`logic plan` read only files, so they take no setting. A flag wins over its
+environment variable.
 
 | Setting  | Flag               | Environment                    |
 | -------- | ------------------ | ------------------------------ |
@@ -617,6 +618,58 @@ For example:
 ampio-mqtt logic restore --host 192.0.2.10 --backup backups/backup-20260102T030405Z-1a2b3c4d.json --backup-dir backups
 ```
 
+## `ampio-mqtt module`
+
+The `module` commands act on one CAN module of the live M-SERV. `module restart`
+restarts a module.
+
+## `ampio-mqtt module restart`
+
+`module restart` shows what a restart of one module switches off. It restarts
+the module only when you give `--confirm`. `--module` takes the factory mac, as
+`logic leaves --module` does, with or without `0x`.
+
+The command prints the module, its outputs and flags that are on, and its
+covers. Outputs without an object in the app are not listed. The command asks
+for the object list when it connects, so the M-SERV raises
+[bus event 254](bus-events.md).
+
+Without `--confirm`, the command does not send the restart message, and the exit
+code is `0`. With `--confirm`, the command prints the same list and then sends
+the restart message one time. It waits up to 30 seconds for the module to show
+the restart. If the module shows it, the command prints `restarted` and the exit
+code is `0`.
+
+The effects of a restart are measured on a relay module, type 4 with
+protocol 23. Its outputs and on/off flags come back off, and its cover positions
+are lost. Nobody measured the effects on other types.
+[panel-writes.md](panel-writes.md#module-restart) describes the restart.
+
+If no module has the `--module` mac, the command stops with exit code `2`. If
+the module is the M-SERV or is outside the CAN group, it stops with exit code
+`5` and does not print the list. If the connection fails or the initial
+discovery does not complete, it stops with exit code `1`.
+
+After the command starts to send the restart message, each failure gives exit
+code `6`. Ctrl-C then also gives exit code `6`. The module can have restarted,
+so check it before you run the command again. On a type other than the measured
+one, the command can give exit code `6` although the module restarted.
+
+| Flag               | Default                        | Meaning                                |
+| ------------------ | ------------------------------ | -------------------------------------- |
+| `--module`         | required                       | The factory mac, such as `0xC0DE`.     |
+| `--confirm`        | off                            | Restart the module.                    |
+| `--host`           | `AMPIO_HOST`                   | Broker host.                           |
+| `--port`           | `AMPIO_PORT`, else port `1883` | Broker port.                           |
+| `--password-stdin` | off                            | Read the password from standard input. |
+
+For example:
+
+```sh
+ampio-mqtt module restart --host 192.0.2.10 --module 0xC0DE
+ampio-mqtt module restart --host 192.0.2.10 --module 0xC0DE --confirm
+```
+
 ## Exit codes
 
 | Code  | Meaning                                                                                                                                                                         |
@@ -626,6 +679,6 @@ ampio-mqtt logic restore --host 192.0.2.10 --backup backups/backup-20260102T0304
 | `2`   | A flag, a setting or a topic is missing or wrong, or an output file or directory cannot be created, opened or written.                                                          |
 | `3`   | This release cannot extract the catalogue from the Designer bundle, or the catalogue does not have a name that the decoder uses. A later release can read the bundle.           |
 | `4`   | An input file or a cache entry cannot be used. It is unreadable, its format is unknown, its content is not a valid snapshot, graph, plan or backup, or no catalogue matches it. |
-| `5`   | The change or the restore must not be written, or its id is wrong. Nothing was written.                                                                                         |
-| `6`   | A write did not complete, or Ctrl-C stopped it. A module can have changed.                                                                                                      |
+| `5`   | The change or the restore must not be written, or its id is wrong. Nothing was written. Or the module cannot be restarted, and the restart message was not sent.                |
+| `6`   | A write did not complete, or Ctrl-C stopped it. A module can have changed. Or the restart message can have been sent, and the command has no proof of the restart.              |
 | `130` | Ctrl-C or another interrupt stopped the command.                                                                                                                                |

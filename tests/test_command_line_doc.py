@@ -248,6 +248,17 @@ _GOLDEN: dict[tuple[tuple[str, ...], tuple[str, ...]], Shape] = {
         False,
     ),
     (("logic", "restore"), ("--cache-dir",)): (_STORE, None, None, None, False),
+    (("module", "restart"), ("--module",)): (_STORE, "_mac", None, None, True),
+    (("module", "restart"), ("--confirm",)): ("_StoreTrueAction", None, 0, None, False),
+    (("module", "restart"), ("--host",)): (_STORE, None, None, None, False),
+    (("module", "restart"), ("--port",)): (_STORE, "int", None, None, False),
+    (("module", "restart"), ("--password-stdin",)): (
+        "_StoreTrueAction",
+        None,
+        0,
+        None,
+        False,
+    ),
 }
 
 
