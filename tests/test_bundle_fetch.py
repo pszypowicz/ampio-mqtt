@@ -11,6 +11,7 @@ from contextlib import contextmanager
 
 import pytest
 
+from ampio_mqtt.cli import _bundle
 from ampio_mqtt.cli._bundle import BundleFetchError, FetchedBundle, fetch_bundle
 
 _BUNDLE = b"const x={a:1};" * 10
@@ -174,9 +175,7 @@ def test_a_bundle_cut_short_of_its_declared_length_is_refused(length: str) -> No
         fetch_bundle(host)
 
 
-@pytest.mark.parametrize(
-    "length", ["abc", "9" * 5000, "9" * 19], ids=["letters", "5000 digits", "19 digits"]
-)
+@pytest.mark.parametrize("length", ["abc", "9" * 19], ids=["letters", "19 digits"])
 def test_an_unreadable_content_length_reads_by_the_cap(length: str) -> None:
     class Odd(http.server.BaseHTTPRequestHandler):
         def do_GET(self) -> None:
@@ -191,6 +190,18 @@ def test_an_unreadable_content_length_reads_by_the_cap(length: str) -> None:
 
     with _serve(Odd) as host:
         assert fetch_bundle(host).data == _BUNDLE
+
+
+def test_a_content_length_that_cannot_be_converted_is_a_fetch_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Refusing:
+        def open(self, url: str, timeout: float) -> object:
+            raise ValueError("Exceeds the limit for integer string conversion")
+
+    monkeypatch.setattr(_bundle, "_opener", Refusing)
+    with pytest.raises(BundleFetchError, match=r"cannot read http://host/: Exceeds"):
+        fetch_bundle("host")
 
 
 def test_a_malformed_status_line_is_a_fetch_error() -> None:

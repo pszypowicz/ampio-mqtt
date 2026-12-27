@@ -12,6 +12,15 @@ The prior 1.x.x stream (`1.0.0` through `1.7.0`) was a development series cut
 while the HA integration was taking shape; it has been retired in favour of the
 explicit beta posture above and is no longer the supported upgrade path.
 
+## Unreleased
+
+### Fixed
+
+- **A bundle download no longer ends in a traceback when the server sends a
+  `Content-Length` that Python cannot convert.** Recent Python 3.14 releases
+  raise `ValueError` for a length of more than 4300 digits. The download
+  commands now report it as a failed download, with exit code `1`.
+
 ## 0.81.1
 
 In this release, a `data/states` row without an `on` stamp no longer stops
