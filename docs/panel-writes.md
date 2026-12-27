@@ -3,7 +3,7 @@
 This page continues [`protocol.md`](protocol.md) with the raw CAN output frame
 for panel status LEDs, relays, and open-collector outputs. It also covers the
 panel buzzer, the touch field colors, the touch lock, the module identify LED,
-and the cover roller lock.
+the module restart, and the cover roller lock.
 
 ## Panel outputs
 
@@ -195,6 +195,46 @@ wall-mounted panel gives no visible sign of identify.
 No readback exists. The module confirms nothing on any topic, so `identify()`
 and `identify_stop()` take no `confirm=`. Both are `AmpioAdminClient` methods,
 addressed by `AmpioModule.id`, and any catalogued module is a valid address.
+
+## Module restart
+
+`restart()` restarts one module with a frame on the `hw/out` topic. The payload
+is ASCII hex text:
+
+```
+hw/out   02850f000000 <factory mac> f0
+```
+
+`02` is the send-with-id opcode, and `85` is `0x80` plus a data length of five.
+`0f000000` is the CAN id. The data is the factory mac as four bytes, then `f0`.
+For the factory mac `0000c0de`, the payload is `02850f0000000000c0def0`.
+
+This frame takes the factory mac (`AmpioModule.mac_global`). The other raw
+writes on this page take the override mac (`AmpioModule.mac`).
+
+A module reports `uptime`, the seconds since it started, when the M-SERV reads
+it. The M-SERV reads a restarted module by itself and publishes the answer on
+`device_api/from/<MAC>/info`. With `confirm=`, `restart()` waits for an `uptime`
+that is not larger than the time since its frame, plus one second. An older
+reading has a larger value, and the call ignores it.
+
+These times come from one relay module:
+
+| After the frame | What arrives                            |
+| --------------- | --------------------------------------- |
+| 2 s             | the module announces itself             |
+| 3 s             | the answer to the read, with `uptime` 0 |
+| 12 s            | the output states                       |
+
+The rules, the link table and the names of a relay module stay. Its outputs and
+flags come back off, and its cover positions are lost. The effects on other
+module types are not measured. The Designer sends this frame to every module
+type.
+
+`restart()` refuses two targets before it publishes. The M-SERV cannot be
+restarted this way. A module outside the CAN group (`AmpioModule.mac_group` is
+not 0) has no address in this frame. The call sends one frame and never sends it
+again. It is an `AmpioAdminClient` method, addressed by `AmpioModule.id`.
 
 ## Cover roller lock
 

@@ -1937,3 +1937,88 @@ async def test_a_plain_set_value_reaches_a_kind_that_takes_a_value(
     _learn(client, 65, typ)
     await client.set_value(65, 1)
     assert broker.published == [(API_TOPIC, b"/api/set/65/setValue/1")]
+
+
+# --- module restart ----------------------------------------------------------
+
+
+async def _admin_with_modules() -> tuple[AmpioAdminClient, FakeBroker]:
+    """Admin client with a CAN module (id 7), the M-SERV (id 1), and a module
+    outside the CAN group (id 9) that shares the factory mac of id 7."""
+    broker = FakeBroker()
+    client = AmpioAdminClient("host", mqtt_client_factory=broker.factory)
+    await client.connect(timeout=2.0, discovery_timeout=0.01)
+    feed(
+        client,
+        ADMIN_DEVICES_TOPIC,
+        devices(
+            {"id": 7, "mac": 0xB1D, "mac_global": 0xB11D, "typ_urzadzenia": 4},
+            {"id": 1, "mac": 1, "mac_global": 0xA1A1, "typ_urzadzenia": 10},
+            {
+                "id": 9,
+                "mac": 0x200,
+                "mac_global": 0xB11D,
+                "typ_urzadzenia": 4,
+                "macGroup": 1,
+            },
+        ),
+    )
+    broker.published.clear()
+    return client, broker
+
+
+async def _restart_task(
+    client: AmpioAdminClient, broker: FakeBroker, confirm: float
+) -> asyncio.Task[None]:
+    """A confirmed restart of id 7, returned once its frame is published."""
+    task = asyncio.create_task(client.restart(7, confirm=confirm))
+    async with asyncio.timeout(1.0):
+        while not broker.published:
+            await asyncio.sleep(0)
+    return task
+
+
+async def test_restart_sends_one_frame_with_the_factory_mac() -> None:
+    client, broker = await _admin_with_modules()
+    try:
+        await client.restart(7)
+        assert broker.published == [("hw/out", b"02850f0000000000b11df0")]
+    finally:
+        await client.disconnect()
+
+
+async def test_restart_refuses_before_a_publish() -> None:
+    client, broker = await _admin_with_modules()
+    try:
+        with pytest.raises(AmpioUnsupported, match="M-SERV"):
+            await client.restart(1)
+        with pytest.raises(AmpioUnsupported, match="outside the CAN group"):
+            await client.restart(9)
+        with pytest.raises(AmpioValueError, match="not in the catalogue"):
+            await client.restart(8)
+        assert broker.published == []
+    finally:
+        await client.disconnect()
+
+
+async def test_restart_confirm_returns_on_an_uptime_from_after_the_frame() -> None:
+    client, broker = await _admin_with_modules()
+    try:
+        task = await _restart_task(client, broker, 2.0)
+        broker.deliver("device_api/from/B11D/info", '{"uptime": 0}')
+        await task
+    finally:
+        await client.disconnect()
+
+
+async def test_restart_confirm_ignores_other_reads() -> None:
+    client, broker = await _admin_with_modules()
+    try:
+        task = await _restart_task(client, broker, 0.1)
+        broker.deliver("device_api/from/B11D/info", '{"uptime": 40643546}')
+        broker.deliver("device_api/from/C0DE/info", '{"uptime": 0}')
+        with pytest.raises(AmpioTimeoutError, match="was sent"):
+            await task
+        assert len(broker.published) == 1
+    finally:
+        await client.disconnect()

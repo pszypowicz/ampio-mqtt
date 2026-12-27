@@ -60,6 +60,7 @@ row on either class: `AmpioObject.address.mac` carries the key (see
 | `block_opening()`, `unblock_opening()`, `block_closing()`, `unblock_closing()`        | `ampio/to/<mac>/raw`                                                           | after a sweep filled the capability map          |
 | `buzz()`, `buzz_pattern()`, `buzz_stop()`                                             | `ampio/to/<mac>/raw`                                                           | when `wait_for_initial_discovery()` returns True |
 | `identify()`, `identify_stop()`                                                       | `ampio/to/<mac>/raw`                                                           | when `wait_for_initial_discovery()` returns True |
+| `restart()`                                                                           | `hw/out`                                                                       | when `wait_for_initial_discovery()` returns True |
 | `set_panel_backlight()`, `set_panel_status_light()`, `lock_panel()`, `unlock_panel()` | `ampio/to/<mac>/raw`                                                           | when `wait_for_initial_discovery()` returns True |
 
 The admin client overrides `turn_on()`, `turn_off()`, `switch()` and the untimed

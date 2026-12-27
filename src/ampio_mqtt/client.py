@@ -27,6 +27,7 @@ from ._protocol import (
     ADMIN_ENDPOINTS,
     BASE_ENDPOINTS,
     ENDPOINT_BY_NAME,
+    HW_OUT_TOPIC,
     KEEP_POSITION,
     PANEL_MASK_MAX_BYTES,
     RAW_ANALOG_WILDCARD,
@@ -57,6 +58,7 @@ from ._protocol import (
     raw_buzzer_payload,
     raw_key_lock_payload,
     raw_output_payload,
+    raw_restart_payload,
     raw_roller_lock_payload,
     raw_status_light_payload,
     raw_write_topic,
@@ -133,6 +135,21 @@ _LOCK_REFUSALS: Final[dict[LockRefusal, str]] = {
         "its channel lies past the roller count its module advertises"
     ),
 }
+
+
+def restart_refusal(module: AmpioModule) -> str | None:
+    """Why the restart frame cannot reach ``module``, or None when it can."""
+    if module.mac == MSERV_MAC:
+        return "the M-SERV cannot be restarted this way"
+    # A module outside the CAN group (LoRa, for example) has no address in the
+    # frame, and its row can carry the factory mac of the CAN module it hangs on.
+    if module.mac_group != 0:
+        return (
+            "the module is outside the CAN group, and the restart message has no "
+            "address for it"
+        )
+    return None
+
 
 EventListener = Callable[[ClientEvent], None]
 _EventT = TypeVar("_EventT", bound=ClientEvent)
@@ -1534,6 +1551,9 @@ class AmpioAdminClient(AmpioClient):
         # Futures awaiting the next device_api list reply; every waiter
         # receives the same reply, exactly as endpoint fetches share one.
         self._device_list_waiters: list[asyncio.Future[_protocol.DeviceList]] = []
+        # Confirmed restarts in flight: the factory mac, the loop time of the
+        # publish, and the future that the proof resolves.
+        self._restart_waiters: list[tuple[int, float, asyncio.Future[None]]] = []
         # Last digest per app-sync table from the retained `md5` topics;
         # the first value per table seeds. The tasks that answer a change
         # with the module-list request are held so a pending one is never
@@ -1571,6 +1591,7 @@ class AmpioAdminClient(AmpioClient):
             RAW_DIAGNOSTICS_WILDCARD,
             RAW_EVENT_WILDCARD,
             _protocol.DEVICE_API_LIST_TOPIC,
+            _protocol.MODULE_DATA_WILDCARD,
         ]
         # The retained raw state tree rides QoS 0 and everything else QoS 1;
         # the two constants in ``_connection`` carry the reasoning.
@@ -1587,13 +1608,25 @@ class AmpioAdminClient(AmpioClient):
         ]
 
     def _apply_inbound(self, msg: _protocol.Inbound, retained: bool) -> Applied:
-        """Peel the device list and the catalogue digests off, then hand
-        every other message to the base client."""
+        """Peel the device list, the module reads, and the catalogue digests
+        off, then hand every other message to the base client."""
         if isinstance(msg, _protocol.DeviceList):
             waiters, self._device_list_waiters = self._device_list_waiters, []
             for future in waiters:
                 if not future.done():
                     future.set_result(msg)
+            return Applied()
+        if isinstance(msg, _protocol.ModuleInfo):
+            now = asyncio.get_running_loop().time()
+            for mac, sent, restart in self._restart_waiters:
+                # A module that started before the publish reports more than
+                # the time since it. The extra second covers rounding.
+                if (
+                    msg.mac == mac
+                    and msg.uptime <= now - sent + 1
+                    and not restart.done()
+                ):
+                    restart.set_result(None)
             return Applied()
         if isinstance(msg, _protocol.CatalogueDigest):
             self._note_digest(msg)
@@ -2065,10 +2098,13 @@ class AmpioAdminClient(AmpioClient):
         on M-DOT panels, the identify frames on panels and DIN-rail
         modules.
         """
+        return self._catalogued_module(module_id).mac
+
+    def _catalogued_module(self, module_id: int) -> AmpioModule:
         module = self._store.modules.get(module_id)
         if module is None:
             raise AmpioValueError(f"module id {module_id} is not in the catalogue")
-        return module.mac
+        return module
 
     @staticmethod
     def _buzz_ticks(name: str, seconds: float, limit: float) -> int:
@@ -2172,6 +2208,50 @@ class AmpioAdminClient(AmpioClient):
         """
         topic = raw_write_topic(self._raw_write_mac(module_id))
         await self._connection.publish(topic, RAW_IDENTIFY_OFF.encode())
+
+    async def restart(self, module_id: int, *, confirm: float | None = None) -> None:
+        """Restart one module.
+
+        ``module_id`` is :pyattr:`AmpioModule.id`. The outputs and flags of a
+        relay module come back off, and its cover positions are lost. The
+        effects on other module types are not measured.
+
+        ``confirm=None`` returns after the publish. With ``confirm`` the call
+        waits up to that many seconds after the publish for the module to
+        report an uptime that began with this restart. It sends one frame in
+        both cases.
+
+        ``AmpioValueError`` for an unknown module and ``AmpioUnsupported`` for
+        the M-SERV or a module outside the CAN group, both before any publish.
+        ``AmpioTimeoutError`` when the restart was sent and not shown.
+        docs/panel-writes.md ("Module restart") carries the frame.
+        """
+        module = self._catalogued_module(module_id)
+        reason = restart_refusal(module)
+        if reason is not None:
+            raise AmpioUnsupported(f"module id {module_id}: {reason}")
+        payload = raw_restart_payload(module.mac_global).encode()
+        if confirm is None:
+            await self._connection.publish(HW_OUT_TOPIC, payload)
+            return
+        loop = asyncio.get_running_loop()
+        future: asyncio.Future[None] = loop.create_future()
+        waiter = (module.mac_global, loop.time(), future)
+        self._restart_waiters.append(waiter)
+        try:
+            # The publish has an acknowledgement timeout of its own, and
+            # ``confirm`` bounds only the wait for the proof.
+            await self._connection.publish(HW_OUT_TOPIC, payload)
+            try:
+                async with asyncio.timeout(confirm):
+                    await future
+            except TimeoutError as err:
+                raise AmpioTimeoutError(
+                    f"the restart message for module id {module_id} was sent, but "
+                    f"the module did not show a restart within {confirm:g} s"
+                ) from err
+        finally:
+            self._restart_waiters.remove(waiter)
 
     @staticmethod
     def _panel_mask(fields: Sequence[int] | None) -> str:
