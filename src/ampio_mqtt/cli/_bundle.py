@@ -72,7 +72,13 @@ def _get(url: str, timeout: float, limit: int) -> bytes:
             data = bytes(response.read(limit))
     except urllib.error.HTTPError as err:
         raise BundleFetchError(f"{url} answered HTTP {err.code}") from None
-    except (urllib.error.URLError, OSError, http.client.HTTPException) as err:
+    # http.client can raise ValueError for a Content-Length too long to convert.
+    except (
+        urllib.error.URLError,
+        OSError,
+        http.client.HTTPException,
+        ValueError,
+    ) as err:
         raise BundleFetchError(f"cannot read {url}: {err}") from None
     # http.client returns a short read without an error when the peer closes
     # before Content-Length bytes arrive, so compare against the declared size.
