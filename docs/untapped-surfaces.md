@@ -32,10 +32,11 @@ moved it in forty minutes. The simulation replay is unverified too. Scope notes:
 
 **CAN write tree device classes.** [`panel-writes.md`](panel-writes.md)
 documents the raw write frames for binary outputs, the panel buzzer and panel
-colors. It also documents the touch lock, module identify and the cover roller
-lock. Its sections are "Panel outputs", "Panel buzzer", "Panel colors", "Touch
-lock", "Module identify" and "Cover roller lock". The DALI write and the module
-parameter writes on the same `ampio/to` tree remain unexplored. Probe notes:
+colors. It also documents the touch lock, module identify, the module restart
+and the cover roller lock. Its sections are "Panel outputs", "Panel buzzer",
+"Panel colors", "Touch lock", "Module identify", "Module restart" and "Cover
+roller lock". The DALI write and the module parameter writes on the `ampio/to`
+tree remain unexplored. Probe notes:
 [tracker](https://github.com/pszypowicz/ampio-mqtt/issues/60).
 
 **M-SERV display lines.** The OpenAPI spec declares `/api/set/setLcdUp/<text>`

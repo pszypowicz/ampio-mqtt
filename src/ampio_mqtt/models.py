@@ -655,8 +655,8 @@ class AmpioModule:
     wersja_softu: int
     wersja_pcb: int
     # The `macGroup` and `parent` columns, as served. A CAN module is in
-    # group 0. Modules key on `mac` alone, and nothing in the library reads
-    # either field.
+    # group 0, and `restart()` refuses a module outside it. Modules key on `mac`
+    # alone, and nothing in the library reads `parent`.
     mac_group: int
     parent: str
     nazwa_urzadzenia: str | None = None  # user-given module name

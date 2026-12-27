@@ -2022,3 +2022,36 @@ async def test_restart_confirm_ignores_other_reads() -> None:
         assert len(broker.published) == 1
     finally:
         await client.disconnect()
+
+
+async def test_restart_confirm_ignores_a_retained_read() -> None:
+    client, broker = await _admin_with_modules()
+    try:
+        task = await _restart_task(client, broker, 0.1)
+        broker.deliver("device_api/from/B11D/info", '{"uptime": 0}', retain=True)
+        with pytest.raises(AmpioTimeoutError, match="was sent"):
+            await task
+    finally:
+        await client.disconnect()
+
+
+async def test_restart_confirm_does_not_count_the_publish() -> None:
+    client, broker = await _admin_with_modules()
+    try:
+        broker.publish_delay = 0.3
+        task = await _restart_task(client, broker, 0.2)
+        broker.deliver("device_api/from/B11D/info", '{"uptime": 0}')
+        await task
+    finally:
+        await client.disconnect()
+
+
+async def test_restart_leaves_no_waiter_when_the_publish_fails() -> None:
+    client, broker = await _admin_with_modules()
+    try:
+        broker.publish_errors = [aiomqtt.MqttError("connection lost")]
+        with pytest.raises(AmpioConnectionError):
+            await client.restart(7, confirm=2.0)
+        assert client._restart_waiters == []
+    finally:
+        await client.disconnect()

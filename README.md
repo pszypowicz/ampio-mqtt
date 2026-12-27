@@ -97,10 +97,10 @@ A dedicated standard account is the recommended shape for Home Assistant. It
 sees exactly the objects granted in the Ampio app and can command only those.
 `AmpioAdminClient` adds the module catalogue, the low-latency raw tree, the
 module diagnostics, the description-record sweep, and the CAN write surfaces.
-The CAN write surfaces are the panel LEDs and colors, the buzzer, the touch
-lock, the identify LED, the module restart, and the cover roller lock. Bus
-events are the exception on both tiers. Any account can raise any event number,
-and the logic behind an event runs with full authority.
+The CAN write surfaces are the panel LEDs and colors, the buzzer, and the touch
+lock. They also include the identify LED, the module restart, and the cover
+roller lock. Bus events are the exception on both tiers. Any account can raise
+any event number, and the logic behind an event runs with full authority.
 [`docs/account-tiers.md`](docs/account-tiers.md) has the capability table and
 the measured latency difference.
 

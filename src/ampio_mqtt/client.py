@@ -1585,8 +1585,8 @@ class AmpioAdminClient(AmpioClient):
             for keyword in _protocol.CATALOGUE_DIGEST_KEYWORDS
         ]
         # These filters keep the acknowledged leg. Their retained replay is
-        # at most one diagnostics frame per module, far below the broker's
-        # QoS 1 queue.
+        # at most one diagnostics frame and one module read per module, far
+        # below the broker's QoS 1 queue.
         raw_live = [
             RAW_DIAGNOSTICS_WILDCARD,
             RAW_EVENT_WILDCARD,
@@ -1617,6 +1617,9 @@ class AmpioAdminClient(AmpioClient):
                     future.set_result(msg)
             return Applied()
         if isinstance(msg, _protocol.ModuleInfo):
+            # A retained read is older than the frame, whatever its uptime says.
+            if retained:
+                return Applied()
             now = asyncio.get_running_loop().time()
             for mac, sent, restart in self._restart_waiters:
                 # A module that started before the publish reports more than
@@ -2212,18 +2215,22 @@ class AmpioAdminClient(AmpioClient):
     async def restart(self, module_id: int, *, confirm: float | None = None) -> None:
         """Restart one module.
 
-        ``module_id`` is :pyattr:`AmpioModule.id`. The outputs and flags of a
-        relay module come back off, and its cover positions are lost. The
-        effects on other module types are not measured.
+        ``module_id`` is :pyattr:`AmpioModule.id`. The outputs and on/off flags
+        of a relay module (type 4, protocol 23) come back off, and its cover
+        positions are lost. The effects on other module types are not measured.
 
         ``confirm=None`` returns after the publish. With ``confirm`` the call
         waits up to that many seconds after the publish for the module to
         report an uptime that began with this restart. It sends one frame in
-        both cases.
+        both cases. On another module type ``confirm`` can time out although the
+        module restarted, because the automatic read is not measured there.
 
         ``AmpioValueError`` for an unknown module and ``AmpioUnsupported`` for
         the M-SERV or a module outside the CAN group, both before any publish.
-        ``AmpioTimeoutError`` when the restart was sent and not shown.
+        ``AmpioTimeoutError`` when the broker does not acknowledge the publish,
+        with or without ``confirm``, and then it is not known whether the frame
+        went out. Also ``AmpioTimeoutError`` when ``confirm`` runs out, and then
+        the frame was sent and the module did not show a restart.
         docs/panel-writes.md ("Module restart") carries the frame.
         """
         module = self._catalogued_module(module_id)

@@ -209,11 +209,11 @@ Prefer `AmpioAdminClient` when the install needs:
   `temperature`. This is useful to find a sagging bus or a hot module before it
   misbehaves. The modules that send the frame are listed in
   [`raw-channel-bridge.md`](raw-channel-bridge.md).
-- **Panel outputs, the panel buzzer, module identify, and the CAN vocabulary** -
-  the raw write frames. They control the panel status LEDs, the panel colors,
-  the touch lock, the buzzer, the identify LED, and the cover roller lock. Also
-  the device classes `/api` cannot express (DALI, display text). See
-  [`panel-writes.md`](panel-writes.md) and
+- **Panel outputs, the panel buzzer, module identify, module restart, and the
+  CAN vocabulary** - the raw write frames. They control the panel status LEDs,
+  the panel colors, the touch lock, the buzzer, the identify LED, the module
+  restart, and the cover roller lock. Also the device classes `/api` cannot
+  express (DALI, display text). See [`panel-writes.md`](panel-writes.md) and
   [`untapped-surfaces.md`](untapped-surfaces.md).
 - **The record sweep** for area assignment and module facts -
   `resolve_records()` fills `records`, `cover_parameters`, `module_records`,
