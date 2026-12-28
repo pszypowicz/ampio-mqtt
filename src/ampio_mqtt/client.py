@@ -2222,10 +2222,11 @@ class AmpioAdminClient(AmpioClient):
         ``confirm=None`` returns after the publish. With ``confirm`` the call
         waits up to that many seconds after the publish for the module to
         report an ``uptime`` that is not larger than the time since the frame,
-        so the module started after the frame. ``uptime`` is in whole seconds,
-        so a module that started less than one second before the frame can look
-        the same. The call sends one frame in both cases. On another module type ``confirm`` can time out although the
-        module restarted, because the automatic read is not measured there.
+        so the module started after the frame or shortly before it. ``uptime``
+        is in whole seconds, and an answer that was already on its way counts
+        too. The call sends one frame in both cases. On another module type
+        ``confirm`` can time out although the module restarted, because the
+        automatic read is not measured there.
 
         ``AmpioValueError`` for an unknown module and ``AmpioUnsupported`` for
         the M-SERV or a module outside the CAN group, both before any publish.

@@ -659,9 +659,10 @@ module is the M-SERV or is outside the CAN group, it stops with exit code `5`
 and does not print the list. If the connection fails or the initial discovery
 does not complete, it stops with exit code `1`.
 
-If the module list changes after the command prints the list, the command does
-not send the restart message. It stops with exit code `5`, and you can run the
-command again.
+Before the command sends the restart message, it looks at the module list again.
+If this module is gone, or its macs or its CAN group changed, the command does
+not send the message. It stops with exit code `5`, and you can run the command
+again.
 
 Exit code `6` applies from the moment the command starts to send the restart
 message until the module shows the restart. In that time, a failure or Ctrl-C

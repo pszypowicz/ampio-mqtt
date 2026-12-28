@@ -215,9 +215,9 @@ writes on this page take the override mac (`AmpioModule.mac`).
 A module reports `uptime`, the seconds since it started, when the M-SERV reads
 it. With `confirm=`, `restart()` waits for an `uptime` on
 `device_api/from/<MAC>/info`. The call accepts an `uptime` that is not larger
-than the time since its frame, so the module started after the frame. `uptime`
-is in whole seconds, so a module that started less than one second before the
-frame can look the same. The call ignores a retained message.
+than the time since its frame, so the module started after the frame or shortly
+before it. `uptime` is in whole seconds, and an answer that was already on its
+way counts too. The call ignores a retained message.
 
 The facts below come from one relay module, type 4 with protocol 23. After its
 restart, the M-SERV reads it by itself and publishes the answer.
