@@ -632,16 +632,17 @@ is optional.
 
 An output or a flag without a known state is in the list `State not known`.
 Outputs, flags and covers that are hidden, have no object in the app or have a
-type unknown to this library are not listed. If some objects of the installation
-cannot be read, the command says that they can be on this module. The command
-asks for the object list when it connects, so the M-SERV raises
-[bus event 254](bus-events.md).
+type unknown to this library are not listed. The list shows the last states that
+the M-SERV reported, so a module that restarted a moment ago can differ. If some
+objects of the installation cannot be read, the command says that they can be on
+this module. The command asks for the object list when it connects, so the
+M-SERV raises [bus event 254](bus-events.md).
 
 Without `--confirm`, the command does not send the restart message, and the exit
 code is `0`. With `--confirm`, the command prints the same list and then sends
-the restart message one time. It waits up to 30 seconds for the module to show
-the restart. If the module shows it, the command prints `restarted` and the exit
-code is `0`.
+the restart message one time. After the broker accepts the message, the command
+waits up to 30 seconds for the module to show the restart. If the module shows
+it, the command prints `restarted` and the exit code is `0`.
 
 The effects of a restart are measured on a relay module, type 4 with
 protocol 23. Its outputs and on/off flags come back off, and its cover positions
@@ -658,10 +659,16 @@ module is the M-SERV or is outside the CAN group, it stops with exit code `5`
 and does not print the list. If the connection fails or the initial discovery
 does not complete, it stops with exit code `1`.
 
-After the command starts to send the restart message, each failure gives exit
-code `6`. Ctrl-C then also gives exit code `6`. The module can have restarted,
-so check it before you run the command again. On a type other than the measured
-one, the command can give exit code `6` although the module restarted.
+If the module list changes after the command prints the list, the command does
+not send the restart message. It stops with exit code `5`, and you can run the
+command again.
+
+Exit code `6` applies from the moment the command starts to send the restart
+message until the module shows the restart. In that time, a failure or Ctrl-C
+gives exit code `6`. The module can have restarted, so check it before you run
+the command again. On a type other than the measured one, the command can give
+exit code `6` although the module restarted. After the module shows the restart,
+a failure or Ctrl-C while the connection closes gives exit code `0`.
 
 | Flag               | Default                        | Meaning                                |
 | ------------------ | ------------------------------ | -------------------------------------- |

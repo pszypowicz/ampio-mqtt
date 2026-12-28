@@ -35,6 +35,7 @@ from ampio_mqtt.cli._common import (
 )
 from ampio_mqtt.cli._files import failed, to_stdout
 from ampio_mqtt.client import restart_refusal
+from ampio_mqtt.logic._sentences import plain, quoted
 from ampio_mqtt.models import format_mac
 
 _RESTART = "module restart"
@@ -199,6 +200,22 @@ async def _restart(
         # A cancellation from Ctrl-C arrives only where the task waits, so let
         # one that is due take effect while nothing has been sent.
         await asyncio.sleep(0)
+        # That wait also lets the client take in messages, and restart() looks
+        # the id up again. No await may come between these checks and it.
+        if not client.available:
+            return failed(
+                _RESTART,
+                "the connection was lost before the restart message was sent",
+                EXIT_CONNECTION,
+            )
+        current = client.modules.get(module.id)
+        if current is None or _target(current) != _target(module):
+            return failed(
+                _RESTART,
+                "the module list changed, so no restart message was sent. Run the "
+                "command again.",
+                EXIT_REFUSED,
+            )
         sent.set()
         await client.restart(module.id, confirm=timeout)
         proven.set()
@@ -214,6 +231,11 @@ def _find(modules: Iterable[AmpioModule], mac: int) -> AmpioModule | None:
     return next((module for module in rows if module.mac_global == mac), None)
 
 
+def _target(module: AmpioModule) -> tuple[int, int, int]:
+    """What a module row says about the module that a restart reaches."""
+    return module.mac, module.mac_global, module.mac_group
+
+
 def _describe(
     module: AmpioModule, objects: Iterable[AmpioObject], *, unread: bool
 ) -> str:
@@ -225,7 +247,7 @@ def _describe(
         (obj for obj in objects if obj.address.mac == module.mac),
         key=lambda obj: obj.id,
     )
-    name = f' "{module.nazwa_urzadzenia}"' if module.nazwa_urzadzenia else ""
+    name = f" {quoted(module.nazwa_urzadzenia)}" if module.nazwa_urzadzenia else ""
     model = module.model or f"type {module.typ_urzadzenia}"
     lines = [f"Module {format_mac(module.mac_global)}{name} ({model})"]
     switched = [obj for obj in own if _can_be_on(obj)]
@@ -236,11 +258,11 @@ def _describe(
     covers = [obj for obj in own if isinstance(obj.kind, OutputKind) and obj.kind.cover]
     lines += _section("Covers", "none", covers)
     lines.append(
-        "After a restart, a relay module has its outputs and on/off flags off, "
-        "and the positions of its covers are lost."
+        "Measured on a relay module with protocol 23: after a restart, its "
+        "outputs and on/off flags are off, and the positions of its covers are lost."
     )
     lines.append(
-        "It starts its rules again, so a rule can act by itself, for example "
+        "It then starts its rules again, so a rule can act by itself, for example "
         "switch something on."
     )
     if module.typ_urzadzenia != _MEASURED_TYPE:
@@ -261,7 +283,7 @@ def _section(title: str, empty: str, objects: list[AmpioObject]) -> list[str]:
     if not objects:
         return [f"{title}: {empty}"]
     return [f"{title}:"] + [
-        f"  {obj.name} (object {obj.id})" if obj.name else f"  object {obj.id}"
+        f"  {plain(obj.name)} (object {obj.id})" if obj.name else f"  object {obj.id}"
         for obj in objects
     ]
 

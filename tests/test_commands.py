@@ -2011,6 +2011,17 @@ async def test_restart_confirm_returns_on_an_uptime_from_after_the_frame() -> No
         await client.disconnect()
 
 
+async def test_restart_confirm_ignores_an_uptime_from_before_the_frame() -> None:
+    client, broker = await _admin_with_modules()
+    try:
+        task = await _restart_task(client, broker, 0.1)
+        broker.deliver("device_api/from/B11D/info", '{"uptime": 1}')
+        with pytest.raises(AmpioTimeoutError, match="was sent"):
+            await task
+    finally:
+        await client.disconnect()
+
+
 async def test_restart_confirm_ignores_other_reads() -> None:
     client, broker = await _admin_with_modules()
     try:

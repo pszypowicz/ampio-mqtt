@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import json
 import signal
+from collections.abc import Callable
 
 import aiomqtt
 import pytest
@@ -72,9 +73,9 @@ On now:
   Guests (object 13)
 Covers:
   Hall blind (object 14)
-After a restart, a relay module has its outputs and on/off flags off, and the \
-positions of its covers are lost.
-It starts its rules again, so a rule can act by itself, for example switch \
+Measured on a relay module with protocol 23: after a restart, its outputs and \
+on/off flags are off, and the positions of its covers are lost.
+It then starts its rules again, so a rule can act by itself, for example switch \
 something on.
 Outputs, flags and covers that are hidden, have no object in the app or have a \
 type unknown to this library are not listed.
@@ -171,7 +172,7 @@ def test_the_preview_says_when_the_type_is_not_measured(
     assert out.startswith('Module 0xB11D "module" (type 99)\n')
     assert (
         "positions of its covers are lost.\n"
-        "It starts its rules again, so a rule can act by itself, for example "
+        "It then starts its rules again, so a rule can act by itself, for example "
         "switch something on.\n"
         "Nobody measured the effects on this type of module.\n" in out
     )
@@ -220,6 +221,30 @@ def test_a_light_with_power_and_an_analog_flag_that_is_not_0_are_on(
     assert (
         "On now:\n  Desk strip (object 21)\n  Level (object 22)\nCovers: none\n"
         in capsys.readouterr().out
+    )
+
+
+def test_a_name_with_a_line_break_stays_on_its_line(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    broker = _Broker(
+        modules=(
+            {
+                "id": 7,
+                "mac": 0xB1D,
+                "mac_global": 0xB11D,
+                "typ_urzadzenia": 4,
+                "nazwa_urzadzenia": "Hall\nrelays",
+            },
+        ),
+        objects=(_object(11, "przekaznik", "Hall\nCovers: none"),),
+    )
+    assert _run(broker) == 0
+    assert capsys.readouterr().out.startswith(
+        'Module 0xB11D "Hall\\nrelays" (M-REL-8s)\n'
+        "On now:\n"
+        '  "Hall\\nCovers: none" (object 11)\n'
+        "Covers: none\n"
     )
 
 
@@ -343,6 +368,66 @@ def test_the_proof_holds_when_the_disconnect_does_not_complete(
     )
     assert code == 0
     assert capsys.readouterr() == (_LIST + "Module 0xB11D restarted.\n", "")
+
+
+def _after_the_list(
+    monkeypatch: pytest.MonkeyPatch, action: Callable[[], None]
+) -> None:
+    """Run ``action`` between the list and the restart message."""
+    write = _module.to_stdout
+
+    def write_then_act(text: str) -> None:
+        write(text)
+        action()
+
+    monkeypatch.setattr(_module, "to_stdout", write_then_act)
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        ({"id": 7, "mac": 0xB2D, "mac_global": 0xC0DE, "typ_urzadzenia": 4},),
+        ({"id": 7, "mac": 0xB2D, "mac_global": 0xB11D, "typ_urzadzenia": 4},),
+        ({"id": 7, "mac": 0xB1D, "mac_global": 0xB11D, "macGroup": 1},),
+        (),
+    ],
+    ids=["another module", "another mac", "another group", "gone"],
+)
+def test_a_module_list_that_changes_after_the_list_sends_no_message(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    rows: tuple[dict, ...],
+) -> None:
+    broker = _Broker()
+    update = devices(_MODULES[0], _MODULES[2], *rows)
+    _after_the_list(monkeypatch, lambda: broker.deliver(ADMIN_DEVICES_TOPIC, update))
+    assert _run(broker, "--confirm") == 5
+    assert capsys.readouterr() == (
+        _LIST,
+        (
+            "module restart: the module list changed, so no restart message was "
+            "sent. Run the command again.\n"
+        ),
+    )
+    assert broker.restarts == []
+
+
+def test_a_connection_lost_after_the_list_is_exit_1(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    broker = _Broker()
+    _after_the_list(
+        monkeypatch, lambda: broker.drop(aiomqtt.MqttError("connection lost"))
+    )
+    assert _run(broker, "--confirm") == 1
+    assert capsys.readouterr() == (
+        _LIST,
+        (
+            "module restart: the connection was lost before the restart message "
+            "was sent\n"
+        ),
+    )
+    assert broker.restarts == []
 
 
 def test_a_refused_connection_is_exit_1(capsys: pytest.CaptureFixture[str]) -> None:

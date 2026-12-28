@@ -1622,13 +1622,10 @@ class AmpioAdminClient(AmpioClient):
                 return Applied()
             now = asyncio.get_running_loop().time()
             for mac, sent, restart in self._restart_waiters:
-                # A module that started before the publish reports more than
-                # the time since it. The extra second covers rounding.
-                if (
-                    msg.mac == mac
-                    and msg.uptime <= now - sent + 1
-                    and not restart.done()
-                ):
+                # ``uptime`` counts whole seconds rounded down, so a module
+                # that started after the publish always passes. A margin would
+                # let one that started shortly before it pass too.
+                if msg.mac == mac and msg.uptime <= now - sent and not restart.done():
                     restart.set_result(None)
             return Applied()
         if isinstance(msg, _protocol.CatalogueDigest):
@@ -2224,8 +2221,10 @@ class AmpioAdminClient(AmpioClient):
 
         ``confirm=None`` returns after the publish. With ``confirm`` the call
         waits up to that many seconds after the publish for the module to
-        report an uptime that began with this restart. It sends one frame in
-        both cases. On another module type ``confirm`` can time out although the
+        report an ``uptime`` that is not larger than the time since the frame,
+        so the module started after the frame. ``uptime`` is in whole seconds,
+        so a module that started less than one second before the frame can look
+        the same. The call sends one frame in both cases. On another module type ``confirm`` can time out although the
         module restarted, because the automatic read is not measured there.
 
         ``AmpioValueError`` for an unknown module and ``AmpioUnsupported`` for
