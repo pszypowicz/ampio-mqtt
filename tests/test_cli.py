@@ -34,7 +34,7 @@ from ampio_mqtt import (
     AmpioTimeoutError,
     __version__,
 )
-from ampio_mqtt.cli import _files, _logic, _probe, build_parser, main
+from ampio_mqtt.cli import _common, _files, _logic, _probe, build_parser, main
 from ampio_mqtt.cli._bundle import BundleFetchError, FetchedBundle
 from ampio_mqtt.cli._common import (
     EXIT_CATALOGUE,
@@ -1390,7 +1390,7 @@ def test_logic_snapshot_main_resolves_the_connection_without_an_account(
     assert seen == [(Connection("flag-host", 1884, None, "env-pass"), os.environ)]
 
 
-def test_the_snapshot_client_is_the_admin_client(
+def test_the_command_client_is_the_admin_client(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     built: list[tuple[str, str | None, int]] = []
@@ -1400,8 +1400,8 @@ def test_the_snapshot_client_is_the_admin_client(
         built.append((host, password, port))
         return client
 
-    monkeypatch.setattr(_logic, "AmpioAdminClient", admin)
-    assert _logic._admin_client(Connection("h", 1884, None, "pw")) is client
+    monkeypatch.setattr(_common, "AmpioAdminClient", admin)
+    assert _common.admin_client(Connection("h", 1884, None, "pw")) is client
     assert built == [("h", "pw", 1884)]
 
 

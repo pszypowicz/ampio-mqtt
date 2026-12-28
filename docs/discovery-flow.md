@@ -37,14 +37,15 @@ the `connect()` / `disconnect()` lifecycle that joins them.
    is `ob/+/state` and the response topics of the tier's endpoints.
    `AmpioAdminClient` adds the retained `md5/devices` and `md5/params_devices`
    digests (see below), the global raw-channel wildcards, and the
-   `device_api/from/list` reply topic. Six raw state wildcards ask for QoS 0:
-   the `f`, `i`, `o` and `a` state trees and the two CCT broadcasts. Every other
-   filter asks for QoS 1. The retained replay then arrives whole (see
-   [`raw-channel-bridge.md`](raw-channel-bridge.md)). The client class decides
-   the set (see [`account-tiers.md`](account-tiers.md)), so every filter must be
-   granted. A SUBACK rejection lands in `subscribe_failures` of the `connection`
-   entry and warns, because it means a broken broker or ACL. See
-   [`protocol.md`](protocol.md) and
+   `device_api/from/list` reply topic. It also adds `device_api/from/+/info`,
+   the module reads that `restart()` uses as its proof. Six raw state wildcards
+   ask for QoS 0: the `f`, `i`, `o` and `a` state trees and the two CCT
+   broadcasts. Every other filter asks for QoS 1. The retained replay then
+   arrives whole (see [`raw-channel-bridge.md`](raw-channel-bridge.md)). The
+   client class decides the set (see [`account-tiers.md`](account-tiers.md)), so
+   every filter must be granted. A SUBACK rejection lands in
+   `subscribe_failures` of the `connection` entry and warns, because it means a
+   broken broker or ACL. See [`protocol.md`](protocol.md) and
    [`raw-channel-bridge.md`](raw-channel-bridge.md) for the topics.
 3. **Publish the tier's auto-discovery keywords** on the matching control
    surfaces:

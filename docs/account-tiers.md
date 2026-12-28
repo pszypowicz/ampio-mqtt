@@ -60,6 +60,7 @@ row on either class: `AmpioObject.address.mac` carries the key (see
 | `block_opening()`, `unblock_opening()`, `block_closing()`, `unblock_closing()`        | `ampio/to/<mac>/raw`                                                           | after a sweep filled the capability map          |
 | `buzz()`, `buzz_pattern()`, `buzz_stop()`                                             | `ampio/to/<mac>/raw`                                                           | when `wait_for_initial_discovery()` returns True |
 | `identify()`, `identify_stop()`                                                       | `ampio/to/<mac>/raw`                                                           | when `wait_for_initial_discovery()` returns True |
+| `restart()`                                                                           | `hw/out`                                                                       | when `wait_for_initial_discovery()` returns True |
 | `set_panel_backlight()`, `set_panel_status_light()`, `lock_panel()`, `unlock_panel()` | `ampio/to/<mac>/raw`                                                           | when `wait_for_initial_discovery()` returns True |
 
 The admin client overrides `turn_on()`, `turn_off()`, `switch()` and the untimed
@@ -80,14 +81,15 @@ by itself. [`logic-changes.md`](logic-changes.md) describes what it can write.
 
 ## What the admin session receives
 
-| Surface                                                                | Wire source                                                                                                               | Complete when                |
-| ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- | ---------------------------- |
-| raw-bridged state for inputs, panel LEDs, OC outputs, and CCT channels | `ampio/from/<mac>/state/*`, `ampio/from/<mac>/b/62`, `b/63`                                                               | after the retained replay    |
-| `AmpioModule.supply_voltage`, `AmpioModule.temperature`                | `ampio/from/<mac>/b/4F`                                                                                                   | after the first broadcast    |
-| `AmpioModule.last_seen`                                                | a diagnostics broadcast, a raw edge that routes to an object, or a per-object state push. A bus event does not update it. | after the first live message |
-| `ModuleUpdated`, `ModuleRemoved`                                       | the module catalogue and the raw tree                                                                                     | on connect                   |
-| `BusEventRaised`                                                       | `ampio/from/<mac>/event`                                                                                                  | when Ampio logic raises one  |
-| the `modules` and `mac_collisions` entries of `diagnostics_snapshot()` | the session                                                                                                               | always                       |
+| Surface                                                                | Wire source                                                                                                               | Complete when                    |
+| ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- | -------------------------------- |
+| raw-bridged state for inputs, panel LEDs, OC outputs, and CCT channels | `ampio/from/<mac>/state/*`, `ampio/from/<mac>/b/62`, `b/63`                                                               | after the retained replay        |
+| `AmpioModule.supply_voltage`, `AmpioModule.temperature`                | `ampio/from/<mac>/b/4F`                                                                                                   | after the first broadcast        |
+| `AmpioModule.last_seen`                                                | a diagnostics broadcast, a raw edge that routes to an object, or a per-object state push. A bus event does not update it. | after the first live message     |
+| `ModuleUpdated`, `ModuleRemoved`                                       | the module catalogue and the raw tree                                                                                     | on connect                       |
+| `BusEventRaised`                                                       | `ampio/from/<mac>/event`                                                                                                  | when Ampio logic raises one      |
+| the module read that `restart(confirm=)` waits for                     | `device_api/from/<MAC>/info`                                                                                              | when `restart(confirm=)` returns |
+| the `modules` and `mac_collisions` entries of `diagnostics_snapshot()` | the session                                                                                                               | always                           |
 
 The SUBACK enforces the raw-tree denial. A standard account's subscription to
 the `ampio/from/...` filters comes back with reason code 128. This holds even
@@ -183,8 +185,8 @@ in a median 40 ms. The one CAN route that carries a flag frame, `hw/out`, needs
 six frames and echoes in a median 68 ms. See the flag entry in
 [`designer-surfaces.md`](designer-surfaces.md). The library keeps `/api` for
 flags on both tiers. On writes, the admin account gains reach and no speed. The
-added reach is the panel LEDs, the panel colors, the touch lock, the buzzer, and
-the cover roller lock.
+added reach is the panel LEDs, the panel colors, the touch lock, the buzzer, the
+module restart, and the cover roller lock.
 
 ## Choosing a tier
 
@@ -208,11 +210,11 @@ Prefer `AmpioAdminClient` when the install needs:
   `temperature`. This is useful to find a sagging bus or a hot module before it
   misbehaves. The modules that send the frame are listed in
   [`raw-channel-bridge.md`](raw-channel-bridge.md).
-- **Panel outputs, the panel buzzer, module identify, and the CAN vocabulary** -
-  the raw write frames. They control the panel status LEDs, the panel colors,
-  the touch lock, the buzzer, the identify LED, and the cover roller lock. Also
-  the device classes `/api` cannot express (DALI, display text). See
-  [`panel-writes.md`](panel-writes.md) and
+- **Panel outputs, the panel buzzer, module identify, module restart, and the
+  CAN vocabulary** - the raw write frames. They control the panel status LEDs,
+  the panel colors, the touch lock, the buzzer, the identify LED, the module
+  restart, and the cover roller lock. Also the device classes `/api` cannot
+  express (DALI, display text). See [`panel-writes.md`](panel-writes.md) and
   [`untapped-surfaces.md`](untapped-surfaces.md).
 - **The record sweep** for area assignment and module facts -
   `resolve_records()` fills `records`, `cover_parameters`, `module_records`,

@@ -1595,6 +1595,16 @@ def raw_key_lock_payload(on: bool, ticks: int) -> str:
 RAW_IDENTIFY_ON = "7e01"
 RAW_IDENTIFY_OFF = "7e00"
 
+# The topic whose payload the M-SERV puts on the CAN bus.
+HW_OUT_TOPIC = "hw/out"
+
+
+def raw_restart_payload(mac_global: int) -> str:
+    """The module restart frame as the wire's ASCII hex form."""
+    # docs/panel-writes.md ("Module restart"). This frame alone takes the
+    # factory mac; every other raw write takes the override mac.
+    return f"02850f000000{mac_global:08x}f0"
+
 
 def request_topic(ep: Endpoint, user: str) -> str:
     """Control topic an endpoint's request keyword is published to."""
@@ -1915,6 +1925,27 @@ class DeviceList:
 
 
 @dataclass(slots=True, frozen=True)
+class ModuleInfo:
+    """Seconds since a module started, from its answer to a read. ``mac`` is the
+    factory mac."""
+
+    mac: int
+    uptime: int
+
+
+def parse_module_info(mac: int, payload: str) -> ModuleInfo | None:
+    """The uptime in a module's answer to a read, or None when it carries none."""
+    try:
+        data = json.loads(payload)
+    except ValueError:
+        return None
+    uptime = data.get("uptime") if isinstance(data, dict) else None
+    if not isinstance(uptime, int) or isinstance(uptime, bool):
+        return None
+    return ModuleInfo(mac=mac, uptime=uptime)
+
+
+@dataclass(slots=True, frozen=True)
 class CatalogueDigest:
     """The retained MD5 of one app-sync table, as the M-SERV last published it."""
 
@@ -1931,6 +1962,7 @@ Inbound = (
     | ColorTempFrame
     | DiagnosticsReport
     | DeviceList
+    | ModuleInfo
     | CatalogueDigest
     | BusEventRaised
 )
@@ -1946,9 +1978,10 @@ class Router:
     and per-object state topics are namespaced by the connecting account
     (hence ``user``); the raw ``ampio/from`` tree is global.
 
-    The admin-only shapes (the raw tree, the digests, the device list) are
-    routed for the admin client alone, so a router built with ``admin=False``
-    returns None for a digest, the device list, and every raw topic.
+    The admin-only shapes (the raw tree, the digests, the device list, the
+    module reads) are routed for the admin client alone, so a router built with
+    ``admin=False`` returns None for a digest, the device list, a module read,
+    and every raw topic.
     """
 
     __slots__ = ("_admin", "_by_response", "_user")
@@ -1994,6 +2027,9 @@ class Router:
             return CatalogueDigest(keyword=parts[4], digest=digest) if digest else None
         if topic == DEVICE_API_LIST_TOPIC:
             return parse_device_list(payload)
+        sender = module_data_mac(topic)
+        if sender is not None:
+            return parse_module_info(sender, payload)
         if len(parts) < 4 or parts[0] != "ampio" or parts[1] != "from":
             return None
         try:

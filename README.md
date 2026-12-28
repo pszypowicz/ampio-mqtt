@@ -74,9 +74,10 @@ the API detail.
 - Commands for relays, dimmers, RGBW and color-temperature lights, covers with
   stop and tilt, the regulator setpoint, scenes, and bus events. A push
   notification to the install's mobile app rides the same surface. The roller
-  lock, the M-DOT panel buzzer, its touch field colors and touch lock, and the
-  module identify LED are admin-only. The `command()` escape hatch sends any
-  other `/api` verb ([`docs/commands.md`](docs/commands.md)).
+  lock, the M-DOT panel buzzer, its touch field colors and touch lock, the
+  module identify LED, and the module restart are admin-only. The `command()`
+  escape hatch sends any other `/api` verb
+  ([`docs/commands.md`](docs/commands.md)).
 - A low-latency input bridge from the raw per-channel topics on
   `AmpioAdminClient`
   ([`docs/raw-channel-bridge.md`](docs/raw-channel-bridge.md)).
@@ -96,11 +97,12 @@ A dedicated standard account is the recommended shape for Home Assistant. It
 sees exactly the objects granted in the Ampio app and can command only those.
 `AmpioAdminClient` adds the module catalogue, the low-latency raw tree, the
 module diagnostics, the description-record sweep, and the CAN write surfaces.
-The CAN write surfaces are the panel LEDs and colors, the buzzer, the touch
-lock, the identify LED, and the cover roller lock. Bus events are the exception
-on both tiers. Any account can raise any event number, and the logic behind an
-event runs with full authority. [`docs/account-tiers.md`](docs/account-tiers.md)
-has the capability table and the measured latency difference.
+The CAN write surfaces are the panel LEDs and colors, the buzzer, and the touch
+lock. They also include the identify LED, the module restart, and the cover
+roller lock. Bus events are the exception on both tiers. Any account can raise
+any event number, and the logic behind an event runs with full authority.
+[`docs/account-tiers.md`](docs/account-tiers.md) has the capability table and
+the measured latency difference.
 
 ## Testing a consumer against the library
 
@@ -143,16 +145,19 @@ for example `uvx --from 'ampio-mqtt>=0.82.0' ampio-mqtt`.
 - `logic plan` turns a change file into a plan and prints a preview.
 - `logic apply` writes a plan to the modules, after a backup.
 - `logic restore` puts a backup back.
+- `module restart` prints the outputs and flags of a module that are on, and its
+  covers. It restarts the module with `--confirm`.
 
 Exit code 3 means that this release cannot use the catalogue of the Designer
 bundle. It cannot extract the catalogue, or the catalogue does not have a name
 that the decoder uses. Exit code 4 means that an input file or a cache entry
-cannot be used. Exit code 5 means that nothing was written, and exit code 6 that
-a write did not complete. [`docs/command-line.md`](docs/command-line.md) lists
-every command, flag, default and exit code.
-[`docs/designer-logic.md`](docs/designer-logic.md) describes the logic that the
-`logic` commands read. [`docs/logic-changes.md`](docs/logic-changes.md)
-describes how to change it.
+cannot be used. Exit code 5 means that a write or a restart was refused, so
+nothing was written and no restart message was sent. Exit code 6 means that a
+write did not complete, or that a restart is not proven.
+[`docs/command-line.md`](docs/command-line.md) lists every command, flag,
+default and exit code. [`docs/designer-logic.md`](docs/designer-logic.md)
+describes the logic that the `logic` commands read.
+[`docs/logic-changes.md`](docs/logic-changes.md) describes how to change it.
 
 ## Supported M-SERV versions
 

@@ -33,6 +33,7 @@ from ampio_mqtt.cli._common import (
     Connection,
     UsageError,
     add_connection_arguments,
+    admin_client,
     connection,
 )
 from ampio_mqtt.cli._files import (
@@ -424,10 +425,6 @@ def run_check(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
-def _admin_client(conn: Connection) -> AmpioAdminClient:
-    return AmpioAdminClient(conn.host, conn.password, port=conn.port)
-
-
 async def _capture(
     conn: Connection, client_factory: Callable[[Connection], AmpioAdminClient]
 ) -> LogicSnapshot | None:
@@ -483,7 +480,7 @@ def run_snapshot(
     environ: Mapping[str, str],
     *,
     fetch: Callable[[str], FetchedBundle] = fetch_bundle,
-    client_factory: Callable[[Connection], AmpioAdminClient] = _admin_client,
+    client_factory: Callable[[Connection], AmpioAdminClient] = admin_client,
 ) -> int:
     """Capture one snapshot. ``fetch`` and ``client_factory`` are the test seams."""
     cache_dir = cache_dir_of(args, environ)
@@ -502,7 +499,7 @@ def run_analyze(
     environ: Mapping[str, str],
     *,
     fetch: Callable[[str], FetchedBundle] = fetch_bundle,
-    client_factory: Callable[[Connection], AmpioAdminClient] = _admin_client,
+    client_factory: Callable[[Connection], AmpioAdminClient] = admin_client,
 ) -> int:
     """Capture, decode and check one snapshot, and write the snapshot, the
     graph and the findings into ``--out-dir``. ``fetch`` and ``client_factory``

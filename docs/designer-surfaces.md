@@ -83,7 +83,8 @@ OpenAPI spec. It works on:
   `[54, 0xDF, 1|2|3, ...]`, and flash config transfer is
   `[dst, 0xFB|0xFC, blockLo, blockHi, ...]`. The Designer also sends raw CAN
   frames to `hw/out` (first byte the send-with-id opcode, then `0x80|len`, a
-  32-bit CAN id, and the data).
+  32-bit CAN id, and the data). The module restart is one of these frames
+  (Module restart in [`panel-writes.md`](panel-writes.md)).
 - Flag writes carry their own function, `0x16`. An `/api` flag write makes the
   M-SERV emit six `hw/out` frames to the module that owns the flag. They are
   parts 0 to 5 of `[0x16, part, b, b]`. The parts reassemble to a header, a

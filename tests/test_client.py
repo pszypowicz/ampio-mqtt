@@ -648,6 +648,7 @@ def test_the_admin_client_subscribes_to_the_raw_tree_and_the_digests() -> None:
     assert "ampio/fromDB/admin/config/devices" in filters
     assert "ampio/fromDB/admin/md5/devices" in filters
     assert "device_api/from/list" in filters
+    assert "device_api/from/+/info" in filters
     assert "ampio/fromDB/admin/config/data" in filters
     assert "ampio/fromDB/admin/config/flag_conditions" in filters
     assert "ampio/fromDB/admin/config/scenes" in filters

@@ -31,6 +31,7 @@ from ampio_mqtt._protocol import (
     ColorTempFrame,
     DiagnosticsReport,
     EndpointReply,
+    ModuleInfo,
     RawChannelEdge,
     Router,
     StateUpdate,
@@ -50,6 +51,7 @@ from ampio_mqtt._protocol import (
     raw_buzzer_pattern_payload,
     raw_buzzer_payload,
     raw_output_payload,
+    raw_restart_payload,
     raw_write_topic,
     redact_info_reply,
     request_topic,
@@ -1169,3 +1171,26 @@ def test_a_color_temperature_byte_out_of_range_refuses_the_frame() -> None:
         parse_color_temp_frame(json.dumps({"d": [254, 98, 300, 10]}), 1, "62") is None
     )
     assert parse_color_temp_frame(json.dumps({"d": [254, 98, 10, -1]}), 1, "62") is None
+
+
+def test_restart_payload_is_the_send_with_id_frame() -> None:
+    assert raw_restart_payload(0xC0DE) == "02850f0000000000c0def0"
+    assert raw_restart_payload(0x12345678) == "02850f00000012345678f0"
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected"),
+    [
+        ('{"uptime": 0, "conditions": ""}', ModuleInfo(mac=0xC0DE, uptime=0)),
+        ('{"conditions": ""}', None),
+        ('{"uptime": true}', None),
+        ("[]", None),
+        ("not json", None),
+    ],
+)
+def test_a_module_read_routes_to_its_uptime(
+    payload: str, expected: ModuleInfo | None
+) -> None:
+    router = Router("admin", ADMIN_ENDPOINTS, admin=True)
+    assert router.route("device_api/from/C0DE/info", payload) == expected
+    assert Router("u", ENDPOINTS).route("device_api/from/C0DE/info", payload) is None

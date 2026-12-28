@@ -12,6 +12,19 @@ The prior 1.x.x stream (`1.0.0` through `1.7.0`) was a development series cut
 while the HA integration was taking shape; it has been retired in favour of the
 explicit beta posture above and is no longer the supported upgrade path.
 
+## Unreleased
+
+### Added
+
+- **`AmpioAdminClient.restart()` (#356).** It restarts one CAN module. With
+  `confirm=`, it returns only after the module reports an `uptime` that is not
+  larger than the time since the frame. It refuses the M-SERV and a module
+  outside the CAN group.
+- **`ampio-mqtt module restart` (#356).** It prints the outputs and flags of a
+  module that are on, and its covers. It restarts the module only with
+  `--confirm`. A restarted relay module (type 4, protocol 23) starts its rules
+  again.
+
 ## 0.82.0
 
 This release writes the logic that an installer builds in Ampio Designer. You
