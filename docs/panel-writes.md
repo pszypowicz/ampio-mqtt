@@ -230,6 +230,11 @@ restart, the M-SERV reads it by itself and publishes the answer.
 The rules, the link table and the names of this module stay. Its outputs and
 on/off flags come back off, and its cover positions are lost.
 
+This module also starts its rules again, as
+[at a save](logic-changes.md#what-a-save-starts). So a rule with a true trigger,
+or a `negation` rule with a false trigger, can run without a change of that
+state.
+
 The automatic read and these effects are not measured on other module types. On
 another type, `confirm=` can time out although the module restarted. The
 Designer sends this frame to every module type.

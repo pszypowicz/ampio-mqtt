@@ -2217,7 +2217,10 @@ class AmpioAdminClient(AmpioClient):
 
         ``module_id`` is :pyattr:`AmpioModule.id`. The outputs and on/off flags
         of a relay module (type 4, protocol 23) come back off, and its cover
-        positions are lost. The effects on other module types are not measured.
+        positions are lost. That module also starts its rules again, so a rule
+        with a true trigger, or a ``negation`` rule with a false trigger, can
+        run without a change of that state. The effects on other module types
+        are not measured.
 
         ``confirm=None`` returns after the publish. With ``confirm`` the call
         waits up to that many seconds after the publish for the module to

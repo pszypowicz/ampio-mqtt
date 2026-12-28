@@ -74,6 +74,8 @@ Covers:
   Hall blind (object 14)
 After a restart, a relay module has its outputs and on/off flags off, and the \
 positions of its covers are lost.
+It starts its rules again, so a rule can act by itself, for example switch \
+something on.
 Outputs, flags and covers that are hidden, have no object in the app or have a \
 type unknown to this library are not listed.
 """
@@ -169,6 +171,8 @@ def test_the_preview_says_when_the_type_is_not_measured(
     assert out.startswith('Module 0xB11D "module" (type 99)\n')
     assert (
         "positions of its covers are lost.\n"
+        "It starts its rules again, so a rule can act by itself, for example "
+        "switch something on.\n"
         "Nobody measured the effects on this type of module.\n" in out
     )
 

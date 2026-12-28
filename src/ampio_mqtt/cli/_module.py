@@ -239,6 +239,10 @@ def _describe(
         "After a restart, a relay module has its outputs and on/off flags off, "
         "and the positions of its covers are lost."
     )
+    lines.append(
+        "It starts its rules again, so a rule can act by itself, for example "
+        "switch something on."
+    )
     if module.typ_urzadzenia != _MEASURED_TYPE:
         lines.append("Nobody measured the effects on this type of module.")
     lines.append(

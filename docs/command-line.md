@@ -645,16 +645,18 @@ code is `0`.
 
 The effects of a restart are measured on a relay module, type 4 with
 protocol 23. Its outputs and on/off flags come back off, and its cover positions
-are lost. Nobody measured the effects on other types.
+are lost. This module also starts its rules again. So a rule with a true
+trigger, or a `negation` rule with a false trigger, can run without a change of
+that state. Nobody measured the effects on other types.
 [panel-writes.md](panel-writes.md#module-restart) describes the restart.
 
-If no module has the `--module` mac, the command stops with exit code `2`. If
-the module is the M-SERV or is outside the CAN group, it stops with exit code
-`5` and does not print the list. Modules that share an override mac are not in
-the catalogue. If such modules exist and the command does not find the module in
-the CAN group, it also stops with exit code `5`. The installer fixes this in
-Designer. If the connection fails or the initial discovery does not complete, it
-stops with exit code `1`.
+Modules that share an override mac are not in the catalogue. If such modules
+exist and the command does not find the module in the CAN group, it stops with
+exit code `5`. The installer fixes this in Designer. In all other cases, if no
+module has the `--module` mac, the command stops with exit code `2`. If the
+module is the M-SERV or is outside the CAN group, it stops with exit code `5`
+and does not print the list. If the connection fails or the initial discovery
+does not complete, it stops with exit code `1`.
 
 After the command starts to send the restart message, each failure gives exit
 code `6`. Ctrl-C then also gives exit code `6`. The module can have restarted,

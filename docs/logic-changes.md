@@ -577,6 +577,10 @@ The flags and the outputs of the module keep their state at a save, until a rule
 changes them. A rule that waits for an event does not run at a save. A write of
 names alone starts no rule.
 
+A [restart of the module](panel-writes.md#module-restart) starts its rules again
+too, measured on type 4 with protocol 23. Unlike at a save, the flags and the
+outputs of the module go off first.
+
 A rule with `negation` runs when its trigger is false at that moment. So a rule
 on "button 1 is no longer pressed" runs at every save, unless somebody holds the
 button.

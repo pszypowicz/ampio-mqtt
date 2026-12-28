@@ -145,8 +145,8 @@ for example `uvx --from 'ampio-mqtt>=0.82.0' ampio-mqtt`.
 - `logic plan` turns a change file into a plan and prints a preview.
 - `logic apply` writes a plan to the modules, after a backup.
 - `logic restore` puts a backup back.
-- `module restart` shows what is on in a module, and restarts it with
-  `--confirm`.
+- `module restart` prints the outputs and flags of a module that are on, and its
+  covers. It restarts the module with `--confirm`.
 
 Exit code 3 means that this release cannot use the catalogue of the Designer
 bundle. It cannot extract the catalogue, or the catalogue does not have a name

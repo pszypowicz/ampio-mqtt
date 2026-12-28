@@ -21,7 +21,8 @@ explicit beta posture above and is no longer the supported upgrade path.
   this restart. It refuses the M-SERV and a module outside the CAN group.
 - **`ampio-mqtt module restart` (#356).** It prints the outputs and flags of a
   module that are on, and its covers. It restarts the module only with
-  `--confirm`.
+  `--confirm`. A restarted relay module (type 4, protocol 23) starts its rules
+  again.
 
 ## 0.82.0
 
