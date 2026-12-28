@@ -130,7 +130,7 @@ __all__ = [
     "parse_module_address",
 ]
 
-__version__ = "0.82.0"
+__version__ = "0.83.0"
 
 
 def __getattr__(name: str) -> object:

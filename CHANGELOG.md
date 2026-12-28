@@ -12,7 +12,18 @@ The prior 1.x.x stream (`1.0.0` through `1.7.0`) was a development series cut
 while the HA integration was taking shape; it has been retired in favour of the
 explicit beta posture above and is no longer the supported upgrade path.
 
-## Unreleased
+## 0.83.0
+
+This release restarts one CAN module, from the library and from the command
+line. A restart shows that a module keeps its rules after a change, and it
+clears a stuck module without cutting its power.
+
+A restart switches the outputs and the on/off flags of a relay module off, loses
+the positions of its covers, and starts its rules again. So the command first
+prints what is on, and it restarts the module only with `--confirm`. These
+effects are measured on a relay module (type 4 with protocol 23). Every other
+CAN module type is accepted too, but nobody measured a restart of one. Nothing
+that worked in 0.82 breaks.
 
 ### Added
 
