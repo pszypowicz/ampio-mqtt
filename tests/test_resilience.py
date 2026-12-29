@@ -123,7 +123,7 @@ def test_a_refused_reply_logs_the_row_and_no_account(
     (record,) = caplog.records
     assert record.getMessage() == (
         "Refused an Ampio reply on ampio/fromDB/<account>/data/params_devices: "
-            "params_devices table row id 245: `url` is an object, expected text or null"
+        "params_devices table row id 245: `url` is an object, expected text or null"
     )
 
 
