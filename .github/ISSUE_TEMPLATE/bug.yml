@@ -21,6 +21,14 @@ body:
       label: M-SERV version
       description: The `serverVersion` that the M-SERV reports, if you know it.
       placeholder: "1865"
+  - type: input
+    id: designer
+    attributes:
+      label: Ampio Designer version
+      description: The browser tab shows it when you open Designer. If you cannot open Designer, write `unknown`.
+      placeholder: "2.0.4"
+    validations:
+      required: true
   - type: dropdown
     id: account
     attributes:

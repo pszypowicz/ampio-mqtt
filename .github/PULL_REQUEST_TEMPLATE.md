@@ -9,7 +9,7 @@ Keep null, empty and missing values as the M-SERV sends them.
 -->
 
 - Log line or wrong result before the change:
-- M-SERV version and account type:
+- M-SERV version, Ampio Designer version and account type:
 - One real row from each reply that the change depends on:
 - Test that fails without the change:
 
