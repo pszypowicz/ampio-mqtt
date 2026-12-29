@@ -29,13 +29,16 @@ The bug form and the pull request template ask for this evidence.
 `gh issue create --body` and `gh pr create --body` do not load them. If you use
 one of these commands, put the same evidence in the body.
 
-- Every bug report gives the library version and the account type (administrator
-  or standard). If you know the M-SERV version, give it too.
+- Every bug report gives the library version, the Ampio Designer version and the
+  account type (administrator or standard). If you know the M-SERV version, give
+  it too. The browser tab shows the Designer version. If you cannot open
+  Designer, write `unknown`.
 - If the library refuses a reply, give the `Refused an Ampio reply on` log line.
   That line is enough for an issue.
 - A change to the parser or to `classify()` needs one real row from each reply
   that the change depends on. It also needs a test that fails without the
-  change.
+  change. Name the M-SERV version and the Designer version that the row comes
+  from.
 - If a row does not come from a real M-SERV, say that it is synthetic. The test
   helper `details()` fills each missing column with a default, so its output
   does not prove the shape of a real row.
