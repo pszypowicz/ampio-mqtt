@@ -24,6 +24,26 @@ explicit beta posture above and is no longer the supported upgrade path.
   null still refuses the reply. Ordinary objects with no unit still carry a
   single space.
 
+## 0.83.1
+
+This release makes the log line about a refused reply say which row caused it.
+Before, the line named the column alone, so finding the row meant a capture of
+the whole reply, which holds device names, room names and a street address. The
+line is now safe to paste into a bug report as it stands. No API changes.
+
+### Changed
+
+- **The refusal of a row names the row and the JSON type it found (#364).** The
+  log line and the `protocol_violations` entry of `diagnostics_snapshot()` read,
+  for example,
+  ``params_devices table row id 245: `url` is null, expected text``. A row whose
+  id is unreadable is named by its index in the list. The value itself stays
+  out.
+- **The log lines about a dropped message mask the account name (#364).** They
+  cover a refused reply and a message that failed processing. Both carry
+  `ampio/fromDB/<account>/...`, the same form that `diagnostics_snapshot()`
+  uses.
+
 ## 0.83.0
 
 This release restarts one CAN module, from the library and from the command

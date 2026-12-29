@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: A problem in Home Assistant
+    url: https://github.com/pszypowicz/ampio-homeassistant/issues/new/choose
+    about: Report a problem with the Ampio integration, its entities or its setup there.

@@ -263,7 +263,7 @@ def test_a_leaf_id_that_is_not_a_string_refuses_the_whole_catalogue_reply() -> N
     _feed_catalogue(store, _catalogue_row())
     objects_before = dict(store.objects)
     leafless_before = store.leafless
-    with pytest.raises(AmpioProtocolError, match="neither a string nor null"):
+    with pytest.raises(AmpioProtocolError, match="expected text or null"):
         _feed_catalogue(store, _catalogue_row(), _catalogue_row(id=42, leafId=123))
     assert store.objects == objects_before
     assert store.leafless == leafless_before
