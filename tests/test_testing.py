@@ -15,8 +15,19 @@ from ampio_mqtt import (
 )
 from ampio_mqtt.testing import AdminStore, AmpioStore, apply_reply, build_store
 
-# Live object-group rows from an M-SERV: Designer offers no unit field, so
-# `url` is null. One such row used to refuse the whole params_devices reply.
+# Live object-group rows from an M-SERV (serverVersion 1967). Designer offers
+# no unit field for a group, so `url` is null. One such row used to refuse the
+# whole params_devices reply. The matching data/devices row is leafless
+# (`leafId` empty, `typ_komponentu` "custom"); every group id shares that
+# shape aside from `id`.
+_OBJECT_GROUP_IDS = (245, 255, 264, 273, 335, 344, 353, 354, 363)
+_OBJECT_GROUP_DEVICES = {
+    "typ_komponentu": "custom",
+    "leafId": "",
+    "type": "",
+    "interpretacja": 1,
+    "funkcja": 1,
+}
 _OBJECT_GROUP_PARAMS = (
     {
         "id": 245,
@@ -112,30 +123,26 @@ def test_apply_reply_admits_a_row_through_the_real_door() -> None:
     assert store.objects[41].name == "Lamp"
 
 
-def test_apply_reply_admits_object_group_rows_with_a_null_url() -> None:
+def test_apply_reply_loads_object_group_rows_with_a_null_url_as_leafless() -> None:
     """A null url on an object group must not refuse the params table.
 
     Ordinary objects with no unit carry a single space. Groups carry null,
     and one null used to refuse the whole reply so discovery never finished.
+    The matching data/devices row is a leafless custom object, so the door
+    records it on ``leafless`` and leaves it out of ``objects``.
     """
     store = build_store(AmpioClient)
     params = json.loads(params_table(*_OBJECT_GROUP_PARAMS))
     assert apply_reply(store, "params_devices", params) == []
     catalogue = json.loads(
-        details(
-            *(
-                {"id": row["id"], "opis_menu": f"Group {row['id']}"}
-                for row in _OBJECT_GROUP_PARAMS
-            )
-        )
+        details(*({"id": oid, **_OBJECT_GROUP_DEVICES} for oid in _OBJECT_GROUP_IDS))
     )
-    added = apply_reply(store, "data_devices", catalogue)
-    assert [type(e) for e in added] == [ObjectAdded] * len(_OBJECT_GROUP_PARAMS)
-    for row in _OBJECT_GROUP_PARAMS:
-        obj = store.objects[row["id"]]
-        assert obj.url == ""
-        assert obj.params == row["params"]
-        assert obj.czas == 0
+    events = apply_reply(store, "data_devices", catalogue)
+    expected_leafless = tuple((oid, None) for oid in _OBJECT_GROUP_IDS)
+    assert events == [NotConfigured(leafless=expected_leafless)]
+    assert store.leafless == expected_leafless
+    assert store.objects == {}
+    assert store.unrecognized == ()
 
 
 def test_apply_reply_refuses_a_leafless_row_the_way_the_wire_does() -> None:
