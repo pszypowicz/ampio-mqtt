@@ -22,3 +22,24 @@
   `uv run mypy src/ampio_mqtt tools`, and `uv run pyright` must pass before a
   commit. CI runs all five. `uvx pre-commit install` wires the ruff, prettier
   and secret-scan hooks locally.
+
+## Evidence for issues and pull requests
+
+The bug form and the pull request template ask for this evidence.
+`gh issue create --body` and `gh pr create --body` do not load them. If you use
+one of these commands, put the same evidence in the body.
+
+- Every bug report gives the library version and the account type (administrator
+  or standard). If you know the M-SERV version, give it too.
+- If the library refuses a reply, give the `Refused an Ampio reply on` log line.
+  That line is enough for an issue.
+- A change to the parser or to `classify()` needs one real row from each reply
+  that the change depends on. It also needs a test that fails without the
+  change.
+- If a row does not come from a real M-SERV, say that it is synthetic. The test
+  helper `details()` fills each missing column with a default, so its output
+  does not prove the shape of a real row.
+- Keep each column and each JSON type in a row. `null`, an empty string and a
+  missing column are three different facts.
+- Never post a whole reply. Replies hold device names, room names and the street
+  address. Replace the account name with `<user>` and each name with `x`.
