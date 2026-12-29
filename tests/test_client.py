@@ -1021,7 +1021,7 @@ def test_a_leaf_id_that_is_not_text_names_its_row_and_not_its_value() -> None:
     violations = client.diagnostics_snapshot()["connection"]["protocol_violations"]
     (reason,) = violations.values()
     assert "secret-pass" not in reason
-    assert "row 5" in reason
+    assert "row id 5" in reason
 
 
 def test_an_unrecognized_leaf_is_reported_with_its_classifying_columns() -> None:

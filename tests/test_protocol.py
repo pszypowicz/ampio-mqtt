@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 
 import pytest
 
@@ -34,6 +35,7 @@ from ampio_mqtt._protocol import (
     ModuleInfo,
     RawChannelEdge,
     Router,
+    SnapshotEntry,
     StateUpdate,
     account_free_topic,
     decode_envelope,
@@ -42,10 +44,14 @@ from ampio_mqtt._protocol import (
     parse_color_temp_frame,
     parse_devices,
     parse_diagnostics,
+    parse_group_devices,
+    parse_groups,
+    parse_locations,
     parse_module_address,
     parse_params_devices,
     parse_scenes,
     parse_server_info,
+    parse_snapshot_seed,
     parse_stan_json,
     parse_states_snapshot,
     raw_buzzer_pattern_payload,
@@ -184,7 +190,7 @@ def test_parse_app_sync_devices_format(fmt: object, expected: str) -> None:
 def test_a_leaf_column_that_is_neither_string_nor_null_is_refused(
     value: object,
 ) -> None:
-    with pytest.raises(AmpioProtocolError, match="neither a string nor null"):
+    with pytest.raises(AmpioProtocolError, match="expected text or null"):
         parse_app_sync_devices(json.loads(_rows(_app_row(leafId=value))))
 
 
@@ -217,6 +223,124 @@ def test_parse_params_devices_refuses_a_column_that_is_not_an_integer(
 ) -> None:
     with pytest.raises(AmpioProtocolError, match=column):
         parse_params_devices(json.loads(_rows(_params_row(**{column: "junk"}))))
+
+
+@pytest.mark.parametrize(
+    ("row", "reason"),
+    [
+        (_params_row(id=245, url=None), "row id 245: `url` is null, expected text"),
+        (_params_row(id="245", url=7), "row id 245: `url` is a number, expected text"),
+        (_params_row(url=True), "row id 5: `url` is a boolean, expected text"),
+        (_params_row(url=[]), "row id 5: `url` is an array, expected text"),
+        (_params_row(url={}), "row id 5: `url` is an object, expected text"),
+        (_params_row(czas=""), "row id 5: `czas` is empty text, expected an integer"),
+        (_params_row(czas="x"), "row id 5: `czas` is text, expected an integer"),
+        ({"id": 5, "params": 0, "czas": 0}, "row id 5: `url` is missing"),
+        (_params_row(id=None), "row at index 1: `id` is null, expected an integer"),
+        ({"params": 0, "czas": 0, "url": ""}, "row at index 1: `id` is missing"),
+    ],
+)
+def test_a_refused_row_is_named_with_the_type_it_holds(
+    row: dict[str, object], reason: str
+) -> None:
+    """The reason names the row by id, or by its index in the list when the
+    id is unreadable (#364)."""
+    payload = json.loads(_rows(_params_row(id=1), row))
+    with pytest.raises(AmpioProtocolError) as caught:
+        parse_params_devices(payload)
+    assert str(caught.value) == f"params_devices table {reason}"
+
+
+def test_a_row_that_is_not_an_object_is_named_by_its_index() -> None:
+    with pytest.raises(AmpioProtocolError) as caught:
+        parse_params_devices({"List": [_params_row(), None]})
+    assert str(caught.value) == (
+        "params_devices table row at index 1 is null, expected an object"
+    )
+
+
+@pytest.mark.parametrize(
+    ("parser", "row", "reason"),
+    [
+        (
+            parse_app_sync_devices,
+            _app_row(id=9, funkcja=None),
+            "object catalogue row id 9: `funkcja` is null, expected an integer",
+        ),
+        (
+            parse_app_sync_devices,
+            _app_row(id=9, leafId=7),
+            "object catalogue row id 9: `leafId` is a number, expected text or null",
+        ),
+        (
+            parse_devices,
+            {"id": 9},
+            "module list row id 9: `mac` is missing",
+        ),
+        (
+            parse_states_snapshot,
+            {"id": 9, "stan_json": None},
+            "states snapshot row id 9: `stan_json` is null, expected text",
+        ),
+        (
+            parse_groups,
+            {"id": 9, "opis_menu": ""},
+            "room table row id 9: `opis_menu` is empty text, expected a name",
+        ),
+        (
+            parse_locations,
+            {"id": 9, "opis_menu": ""},
+            "locations table row id 9: `opis_menu` is empty text, expected a name",
+        ),
+        (
+            parse_group_devices,
+            {"id_obiektu": 9, "id_grupy": None},
+            (
+                "room membership table row at index 0: `id_grupy` is null, "
+                "expected an integer"
+            ),
+        ),
+    ],
+)
+def test_every_table_names_its_refused_row(
+    parser: Callable[[dict[str, object]], object], row: dict[str, object], reason: str
+) -> None:
+    with pytest.raises(AmpioProtocolError) as caught:
+        parser(json.loads(_rows(row)))
+    assert str(caught.value) == reason
+
+
+@pytest.mark.parametrize(
+    ("infos", "reason"),
+    [
+        (None, "`Infos` is null, expected an array"),
+        ([{"id": 1}, 5], "`Infos` entry at index 1 is a number, expected an object"),
+        ([{"id": 1}, {}], "`Infos` entry at index 1: `id` is missing"),
+    ],
+)
+def test_a_refused_scene_names_the_row_and_the_entry(
+    infos: object, reason: str
+) -> None:
+    row = {"id": 3, "parentId": -1, "sceneName": "x", "active": 0, "Infos": infos}
+    with pytest.raises(AmpioProtocolError) as caught:
+        parse_scenes(json.loads(_rows(row)))
+    assert str(caught.value) == f"scene catalogue row id 3: {reason}"
+
+
+@pytest.mark.parametrize(
+    ("blob", "reason"),
+    [
+        ("junk", "`stan_json` is not JSON"),
+        ("[1]", "`stan_json` holds an array, expected an object"),
+        ('{"state": "1", "on": null}', "`on` is null, expected a number"),
+        ('{"on": 1}', "`state` is missing"),
+        ('{"on": 1, "state": null}', "`state` is null, expected a value"),
+    ],
+)
+def test_a_refused_snapshot_blob_names_its_row(blob: str, reason: str) -> None:
+    with pytest.raises(AmpioProtocolError) as caught:
+        parse_snapshot_seed(SnapshotEntry(id=41, stan_json=blob))
+    assert str(caught.value) == f"states snapshot row id 41: {reason}"
 
 
 def test_parse_params_devices_refuses_a_url_that_is_not_text() -> None:

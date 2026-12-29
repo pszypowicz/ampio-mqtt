@@ -30,8 +30,8 @@ import json
 import logging
 import math
 import re
-from collections.abc import Callable, Mapping, Sequence
-from contextlib import suppress
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from typing import Any, cast
 
@@ -182,9 +182,54 @@ def require_rows(data: Mapping[str, Any], surface: str) -> list[dict[str, Any]]:
     rows = data.get("List")
     if not isinstance(rows, list):
         raise AmpioProtocolError(f"The Ampio {surface} reply carries no `List` array")
-    if not all(isinstance(row, dict) for row in rows):
-        raise AmpioProtocolError(f"An Ampio {surface} row is not a JSON object")
+    for index, row in enumerate(rows):
+        if not isinstance(row, dict):
+            raise _unexpected(f"{surface} row at index {index}", row, "an object")
     return cast("list[dict[str, Any]]", rows)
+
+
+def _json_type(value: object) -> str:
+    """The JSON type of a decoded value, in words. The value stays out."""
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "a boolean"
+    if isinstance(value, (int, float)):
+        return "a number"
+    if isinstance(value, str):
+        return "text" if value else "empty text"
+    return "an array" if isinstance(value, list) else "an object"
+
+
+def _unexpected(what: str, value: object, expected: str) -> AmpioProtocolError:
+    """The refusal of a value of the wrong type."""
+    return AmpioProtocolError(f"{what} is {_json_type(value)}, expected {expected}")
+
+
+@contextmanager
+def _refused_in(where: str) -> Iterator[None]:
+    """Put the place in front of a refusal that the block raises."""
+    try:
+        yield
+    except AmpioProtocolError as err:
+        raise AmpioProtocolError(f"{where}: {err}") from err
+
+
+def _parse_rows[T](
+    data: Mapping[str, Any], surface: str, parse: Callable[[Mapping[str, Any]], T]
+) -> list[T]:
+    """Every row of a reply through ``parse``.
+
+    A refusal names its row by id, or by its index in the list when the id
+    cannot be read.
+    """
+    out: list[T] = []
+    for index, row in enumerate(require_rows(data, surface)):
+        row_id = to_int(row.get("id"))
+        name = f"at index {index}" if row_id is None else f"id {row_id}"
+        with _refused_in(f"{surface} row {name}"):
+            out.append(parse(row))
+    return out
 
 
 def to_int(value: Any) -> int | None:
@@ -195,34 +240,31 @@ def to_int(value: Any) -> int | None:
         return None
 
 
-def _column(row: Mapping[str, Any], column: str, surface: str) -> Any:
-    """One served column's raw value, naming it when the row drops it."""
+def _column(row: Mapping[str, Any], column: str) -> Any:
+    """One served column's raw value."""
     if column not in row:
-        raise AmpioProtocolError(f"An Ampio {surface} row carries no `{column}` column")
+        raise AmpioProtocolError(f"`{column}` is missing")
     return row[column]
 
 
-def _int_column(row: Mapping[str, Any], column: str, surface: str) -> int:
+def _int_column(row: Mapping[str, Any], column: str) -> int:
     """One served column as an integer. The wire spells some of them as text."""
-    value = to_int(_column(row, column, surface))
+    raw = _column(row, column)
+    value = to_int(raw)
     if value is None:
-        raise AmpioProtocolError(
-            f"The `{column}` column of an Ampio {surface} row is not an integer"
-        )
+        raise _unexpected(f"`{column}`", raw, "an integer")
     return value
 
 
-def _text_column(row: Mapping[str, Any], column: str, surface: str) -> str:
+def _text_column(row: Mapping[str, Any], column: str) -> str:
     """One served column as text. An empty string is a value."""
-    value = _column(row, column, surface)
+    value = _column(row, column)
     if not isinstance(value, str):
-        raise AmpioProtocolError(
-            f"The `{column}` column of an Ampio {surface} row is not text"
-        )
+        raise _unexpected(f"`{column}`", value, "text")
     return value
 
 
-def _nullable_text_column(row: Mapping[str, Any], column: str, surface: str) -> str:
+def _nullable_text_column(row: Mapping[str, Any], column: str) -> str:
     """One served text column whose null reads as empty.
 
     Serves ``opis_menu``, ``format``, and ``nazwa_urzadzenia``. The M-SERV
@@ -230,7 +272,7 @@ def _nullable_text_column(row: Mapping[str, Any], column: str, surface: str) -> 
     value reads as empty. The column must still be there: an absent one is a
     different reply shape.
     """
-    value = _column(row, column, surface)
+    value = _column(row, column)
     return value if isinstance(value, str) else ""
 
 
@@ -239,15 +281,20 @@ def _leaf_column(row: Mapping[str, Any]) -> str:
 
     Anything else raises :class:`AmpioProtocolError`.
     """
-    value = _column(row, "leafId", _CATALOGUE)
+    value = _column(row, "leafId")
     if value is None:
         return ""
     if isinstance(value, str):
         return value
-    raise AmpioProtocolError(
-        f"The Ampio object catalogue row {to_int(row.get('id'))} carries a "
-        "leafId that is neither a string nor null"
-    )
+    raise _unexpected("`leafId`", value, "text or null")
+
+
+def _named_row(row: Mapping[str, Any]) -> tuple[int, str]:
+    """``(id, name)`` of a row whose `opis_menu` must hold a name."""
+    name = _text_column(row, "opis_menu")
+    if not name:
+        raise _unexpected("`opis_menu`", name, "a name")
+    return _int_column(row, "id"), name
 
 
 # The surface names the protocol errors speak, one per reply shape.
@@ -295,14 +342,14 @@ def parse_module_address(leaf_id: str) -> ModuleAddress:
 def _shared_columns(row: Mapping[str, Any]) -> ObjectMetadata:
     """The object-catalogue columns `data/devices` serves on every row."""
     return ObjectMetadata(
-        id=_int_column(row, "id", _CATALOGUE),
-        typ_komponentu=_text_column(row, "typ_komponentu", _CATALOGUE),
-        interpretacja=_int_column(row, "interpretacja", _CATALOGUE),
-        funkcja=_int_column(row, "funkcja", _CATALOGUE),
+        id=_int_column(row, "id"),
+        typ_komponentu=_text_column(row, "typ_komponentu"),
+        interpretacja=_int_column(row, "interpretacja"),
+        funkcja=_int_column(row, "funkcja"),
         leaf_id=_leaf_column(row),
-        name=_nullable_text_column(row, "opis_menu", _CATALOGUE) or None,
-        matter_device_type=to_int(_column(row, "type", _CATALOGUE)),
-        format=_nullable_text_column(row, "format", _CATALOGUE),
+        name=_nullable_text_column(row, "opis_menu") or None,
+        matter_device_type=to_int(_column(row, "type")),
+        format=_nullable_text_column(row, "format"),
     )
 
 
@@ -312,7 +359,22 @@ def parse_app_sync_devices(data: Mapping[str, Any]) -> list[ObjectMetadata]:
     The surface serves no `params`, `czas`, or `url` column, so nothing here
     reads one - `data/params_devices` carries the three on every tier.
     """
-    return [_shared_columns(row) for row in require_rows(data, _CATALOGUE)]
+    return _parse_rows(data, _CATALOGUE, _shared_columns)
+
+
+def _module(row: Mapping[str, Any]) -> AmpioModule:
+    """One row of the module list."""
+    return AmpioModule(
+        id=_int_column(row, "id"),
+        mac=_int_column(row, "mac"),
+        mac_global=_int_column(row, "mac_global"),
+        nazwa_urzadzenia=_nullable_text_column(row, "nazwa_urzadzenia") or None,
+        typ_urzadzenia=_int_column(row, "typ_urzadzenia"),
+        wersja_softu=_int_column(row, "wersja_softu"),
+        wersja_pcb=_int_column(row, "wersja_pcb"),
+        mac_group=_int_column(row, "macGroup"),
+        parent=_text_column(row, "parent"),
+    )
 
 
 def parse_devices(data: Mapping[str, Any]) -> list[AmpioModule]:
@@ -321,23 +383,7 @@ def parse_devices(data: Mapping[str, Any]) -> list[AmpioModule]:
     Returned modules have `last_seen=None`; the caller preserves any existing
     `last_seen` from a prior discovery.
     """
-    return [
-        AmpioModule(
-            id=_int_column(row, "id", _MODULE_LIST),
-            mac=_int_column(row, "mac", _MODULE_LIST),
-            mac_global=_int_column(row, "mac_global", _MODULE_LIST),
-            nazwa_urzadzenia=_nullable_text_column(
-                row, "nazwa_urzadzenia", _MODULE_LIST
-            )
-            or None,
-            typ_urzadzenia=_int_column(row, "typ_urzadzenia", _MODULE_LIST),
-            wersja_softu=_int_column(row, "wersja_softu", _MODULE_LIST),
-            wersja_pcb=_int_column(row, "wersja_pcb", _MODULE_LIST),
-            mac_group=_int_column(row, "macGroup", _MODULE_LIST),
-            parent=_text_column(row, "parent", _MODULE_LIST),
-        )
-        for row in require_rows(data, _MODULE_LIST)
-    ]
+    return _parse_rows(data, _MODULE_LIST, _module)
 
 
 @dataclass(slots=True, frozen=True)
@@ -355,20 +401,34 @@ class ParamsEntry:
     url: str
 
 
+def _params_row(row: Mapping[str, Any]) -> tuple[int, ParamsEntry]:
+    """``(object id, entry)`` of one params row."""
+    return _int_column(row, "id"), ParamsEntry(
+        params=_int_column(row, "params"),
+        czas=_int_column(row, "czas"),
+        url=_text_column(row, "url"),
+    )
+
+
 def parse_params_devices(data: Mapping[str, Any]) -> dict[int, ParamsEntry]:
     """Parse a `data/params_devices` payload into per-object config facts.
 
     Every row must carry `params`, `czas`, and `url`, and a row without one
     raises :class:`AmpioProtocolError`.
     """
-    return {
-        _int_column(row, "id", _PARAMS_TABLE): ParamsEntry(
-            params=_int_column(row, "params", _PARAMS_TABLE),
-            czas=_int_column(row, "czas", _PARAMS_TABLE),
-            url=_text_column(row, "url", _PARAMS_TABLE),
-        )
-        for row in require_rows(data, _PARAMS_TABLE)
-    }
+    return dict(_parse_rows(data, _PARAMS_TABLE, _params_row))
+
+
+def _scene(row: Mapping[str, Any]) -> AmpioScene:
+    """One row of the scene catalogue."""
+    group = _int_column(row, "parentId")
+    return AmpioScene(
+        id=_int_column(row, "id"),
+        scene_name=_text_column(row, "sceneName"),
+        active=_int_column(row, "active") != 0,
+        group_id=group if group >= 0 else None,
+        object_ids=_scene_object_ids(row),
+    )
 
 
 def parse_scenes(data: Mapping[str, Any]) -> list[AmpioScene]:
@@ -380,19 +440,7 @@ def parse_scenes(data: Mapping[str, Any]) -> list[AmpioScene]:
     the room the scene is filed under, an id of the `groups` table, and -1
     means no room.
     """
-    out: list[AmpioScene] = []
-    for item in require_rows(data, _SCENES):
-        group = _int_column(item, "parentId", _SCENES)
-        out.append(
-            AmpioScene(
-                id=_int_column(item, "id", _SCENES),
-                scene_name=_text_column(item, "sceneName", _SCENES),
-                active=_int_column(item, "active", _SCENES) != 0,
-                group_id=group if group >= 0 else None,
-                object_ids=_scene_object_ids(item),
-            )
-        )
-    return out
+    return _parse_rows(data, _SCENES, _scene)
 
 
 def _scene_object_ids(row: Mapping[str, Any]) -> frozenset[int]:
@@ -402,16 +450,16 @@ def _scene_object_ids(row: Mapping[str, Any]) -> frozenset[int]:
     action, and its ids are what relate a scene to its objects. A shape that
     carries none of them would read as a scene that touches nothing.
     """
-    infos = _column(row, "Infos", _SCENES)
+    infos = _column(row, "Infos")
     if not isinstance(infos, list):
-        raise AmpioProtocolError(f"An Ampio {_SCENES} row's `Infos` is not an array")
+        raise _unexpected("`Infos`", infos, "an array")
     out: set[int] = set()
-    for entry in infos:
+    for index, entry in enumerate(infos):
+        name = f"`Infos` entry at index {index}"
         if not isinstance(entry, dict):
-            raise AmpioProtocolError(
-                f"An Ampio {_SCENES} row's `Infos` entry is not a JSON object"
-            )
-        out.add(_int_column(entry, "id", f"{_SCENES} `Infos` entry"))
+            raise _unexpected(name, entry, "an object")
+        with _refused_in(name):
+            out.add(_int_column(entry, "id"))
     return frozenset(out)
 
 
@@ -421,15 +469,12 @@ def parse_groups(data: Mapping[str, Any]) -> dict[int, str]:
     Every row carries an id and a name. The name becomes a consumer's area,
     so an empty one names no room and is refused.
     """
-    out: dict[int, str] = {}
-    for row in require_rows(data, _GROUPS):
-        name = _text_column(row, "opis_menu", _GROUPS)
-        if not name:
-            raise AmpioProtocolError(
-                f"The `opis_menu` column of an Ampio {_GROUPS} row is empty"
-            )
-        out[_int_column(row, "id", _GROUPS)] = name
-    return out
+    return dict(_parse_rows(data, _GROUPS, _named_row))
+
+
+def _membership_row(row: Mapping[str, Any]) -> tuple[int, int]:
+    """``(object_id, group_id)`` of one membership row."""
+    return _int_column(row, "id_obiektu"), _int_column(row, "id_grupy")
 
 
 def parse_group_devices(data: Mapping[str, Any]) -> list[tuple[int, int]]:
@@ -437,13 +482,7 @@ def parse_group_devices(data: Mapping[str, Any]) -> list[tuple[int, int]]:
 
     The order is the reply's own.
     """
-    return [
-        (
-            _int_column(row, "id_obiektu", _MEMBERSHIP),
-            _int_column(row, "id_grupy", _MEMBERSHIP),
-        )
-        for row in require_rows(data, _MEMBERSHIP)
-    ]
+    return _parse_rows(data, _MEMBERSHIP, _membership_row)
 
 
 def parse_rooms(
@@ -473,15 +512,7 @@ def parse_locations(data: Mapping[str, Any]) -> dict[int, str]:
     carries an id and a name, and a pointer into a row with neither would
     read as an unassigned location.
     """
-    out: dict[int, str] = {}
-    for row in require_rows(data, _LOCATIONS):
-        name = _text_column(row, "opis_menu", _LOCATIONS)
-        if not name:
-            raise AmpioProtocolError(
-                f"The `opis_menu` column of an Ampio {_LOCATIONS} row is empty"
-            )
-        out[_int_column(row, "id", _LOCATIONS)] = name
-    return out
+    return dict(_parse_rows(data, _LOCATIONS, _named_row))
 
 
 def verbatim_rows(surface: str) -> Callable[[Mapping[str, Any]], Mapping[str, Any]]:
@@ -949,9 +980,12 @@ def parse_server_info(data: Mapping[str, Any]) -> AmpioServerInfo:
     results = data.get("Results")
     if not isinstance(results, dict):
         raise AmpioProtocolError(f"The Ampio {_INFO} reply carries no `Results` object")
+    with _refused_in(_INFO):
+        mac = _int_column(results, "mac")
+        user_id = _int_column(results, "userId")
     return AmpioServerInfo(
-        mac=_int_column(results, "mac", _INFO),
-        user_id=_int_column(results, "userId", _INFO),
+        mac=mac,
+        user_id=user_id,
         server_version=_version_str(results.get("serverVersion")),
         server_revision=_version_str(results.get("serverRevision")),
         mqtt_version=_version_str(results.get("mqttVersion")),
@@ -1006,19 +1040,20 @@ def summarize_rows(data: Mapping[str, Any]) -> str:
     return json.dumps({"row_count": len(rows)})
 
 
+def _snapshot_entry(row: Mapping[str, Any]) -> SnapshotEntry:
+    """One row of the states snapshot."""
+    return SnapshotEntry(
+        id=_int_column(row, "id"), stan_json=_text_column(row, "stan_json")
+    )
+
+
 def parse_states_snapshot(data: Mapping[str, Any]) -> list[SnapshotEntry]:
     """Parse a bulk `data/states` snapshot.
 
     The reply lists the objects that hold a value, so every row carries
     its own `stan_json`.
     """
-    return [
-        SnapshotEntry(
-            id=_int_column(row, "id", _SNAPSHOT),
-            stan_json=_text_column(row, "stan_json", _SNAPSHOT),
-        )
-        for row in require_rows(data, _SNAPSHOT)
-    ]
+    return _parse_rows(data, _SNAPSHOT, _snapshot_entry)
 
 
 def _finite_float(raw: object) -> float | None:
@@ -1061,26 +1096,19 @@ def _parse_state_payload(oid: int, payload: str) -> StateUpdate:
     a payload without it is refused rather than stamped with this process's
     own clock.
     """
-    try:
-        data = json.loads(payload)
-    except (ValueError, TypeError) as err:
-        raise AmpioProtocolError(
-            f"The Ampio state push for object {oid} is not JSON"
-        ) from err
-    if not isinstance(data, dict):
-        raise AmpioProtocolError(
-            f"The Ampio state push for object {oid} is not a JSON object"
-        )
-    raw_on = _column(data, "on", _PUSH)
-    if not isinstance(raw_on, (int, float)):
-        raise AmpioProtocolError(
-            f"The `on` stamp of the Ampio state push for object {oid} is not a number"
-        )
-    raw_state = _column(data, "state", _PUSH)
-    if raw_state is None:
-        raise AmpioProtocolError(
-            f"The Ampio state push for object {oid} carries a null `state`"
-        )
+    with _refused_in(f"{_PUSH} for object {oid}"):
+        try:
+            data = json.loads(payload)
+        except (ValueError, TypeError) as err:
+            raise AmpioProtocolError("the payload is not JSON") from err
+        if not isinstance(data, dict):
+            raise _unexpected("the payload", data, "an object")
+        raw_on = _column(data, "on")
+        if not isinstance(raw_on, (int, float)):
+            raise _unexpected("`on`", raw_on, "a number")
+        raw_state = _column(data, "state")
+        if raw_state is None:
+            raise _unexpected("`state`", raw_state, "a value")
     return StateUpdate(
         id=oid,
         # Numeric `state` values arrive as int/float from JSON; the library
@@ -1185,21 +1213,17 @@ def parse_stan_json(stan_json: str) -> StanJsonSeed | None:
     try:
         data = json.loads(stan_json)
     except (ValueError, TypeError) as err:
-        raise AmpioProtocolError(
-            f"An Ampio {_SNAPSHOT} row's `stan_json` is not JSON"
-        ) from err
+        raise AmpioProtocolError("`stan_json` is not JSON") from err
     if not isinstance(data, dict):
         raise AmpioProtocolError(
-            f"An Ampio {_SNAPSHOT} row's `stan_json` is not a JSON object"
+            f"`stan_json` holds {_json_type(data)}, expected an object"
         )
     raw_on = data.get("on")
     if "on" in data and not isinstance(raw_on, (int, float)):
-        raise AmpioProtocolError(
-            f"The `on` stamp of an Ampio {_SNAPSHOT} row is not a number"
-        )
-    raw_state = _column(data, "state", _SNAPSHOT)
+        raise _unexpected("`on`", raw_on, "a number")
+    raw_state = _column(data, "state")
     if raw_state is None:
-        raise AmpioProtocolError(f"An Ampio {_SNAPSHOT} row carries a null `state`")
+        raise _unexpected("`state`", raw_state, "a value")
     if "on" not in data and data.get("fallback") is True:
         return None
     return StanJsonSeed(
@@ -1209,6 +1233,12 @@ def parse_stan_json(stan_json: str) -> StanJsonSeed | None:
         block=to_int(data.get("block")),
         thermostat=_parse_thermostat(data),
     )
+
+
+def parse_snapshot_seed(entry: SnapshotEntry) -> StanJsonSeed | None:
+    """The seed in one snapshot row. A refusal names the row."""
+    with _refused_in(f"{_SNAPSHOT} row id {entry.id}"):
+        return parse_stan_json(entry.stan_json)
 
 
 # --- Endpoint table --------------------------------------------------------
