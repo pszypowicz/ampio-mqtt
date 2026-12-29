@@ -543,7 +543,7 @@ class AmpioStore:
         seeds = {
             entry.id: seed
             for entry in entries
-            if (seed := _protocol.parse_stan_json(entry.stan_json)) is not None
+            if (seed := _protocol.parse_snapshot_seed(entry)) is not None
         }
         # No code below this line raises.
         self._stan_by_id = seeds

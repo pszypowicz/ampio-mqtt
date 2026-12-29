@@ -368,7 +368,10 @@ class AmpioClient:
             return
         except Exception:
             if topic in self._poisoned_topics:
-                _LOGGER.debug("Dropped another failing Ampio message on %s", topic)
+                _LOGGER.debug(
+                    "Dropped another failing Ampio message on %s",
+                    account_free_topic(topic),
+                )
             else:
                 self._poisoned_topics.add(topic)
                 # The size stands in for the reply itself. A consumer
@@ -378,7 +381,7 @@ class AmpioClient:
                 _LOGGER.exception(
                     "Dropped an Ampio message that failed processing "
                     "(topic %s, %d characters); the connection stays up",
-                    topic,
+                    account_free_topic(topic),
                     len(payload),
                 )
             return
@@ -395,12 +398,13 @@ class AmpioClient:
         The reply lacked what its surface always serves, so the library refuses
         to read it (see :class:`AmpioProtocolError`). The report is this log
         line plus the ``protocol_violations`` entry a consumer can surface from
-        :meth:`diagnostics_snapshot`. The entry is keyed on the masked topic,
-        because a consumer publishes the snapshot. The log line keeps the real
-        one, which the operator matches against the broker.
+        :meth:`diagnostics_snapshot`. Both carry the masked topic, because a
+        consumer publishes the snapshot and an operator pastes the line into
+        a report.
         """
-        self._stats.protocol_violations[account_free_topic(topic)] = str(err)
-        _LOGGER.error("Refused an Ampio reply on %s: %s", topic, err)
+        masked = account_free_topic(topic)
+        self._stats.protocol_violations[masked] = str(err)
+        _LOGGER.error("Refused an Ampio reply on %s: %s", masked, err)
 
     def _handle_availability(self, available: bool) -> None:
         self._dispatch(AvailabilityChanged(available))

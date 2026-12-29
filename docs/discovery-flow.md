@@ -245,13 +245,12 @@ based on the hostname alone. When credentials are known, confirm identity with
 `client.diagnostics_snapshot()` returns one report for a diagnostics platform or
 a bug report. The library puts no password into it. It masks the account in
 topics, the broker host in `last_error`, and the host identifiers of the server
-info. The auth-failure reason names the reason code alone. A refused reply names
-its column without the value. A `leafId` that is not text also names its row,
-without the value. The retained info reply keeps the values that the parser
-accepts and leaves every other key out. Two kinds of value pass through. The
-first is the error text of the MQTT stack in `last_error`, with the account and
-the host masked. The second is the catalogue columns of a row whose leaf the
-library cannot read.
+info. The auth-failure reason names the reason code alone. The refusal of a row
+names the row, the column and the JSON type of the value, without the value. The
+retained info reply keeps the values that the parser accepts and leaves every
+other key out. Two kinds of value pass through. The first is the error text of
+the MQTT stack in `last_error`, with the account and the host masked. The second
+is the catalogue columns of a row whose leaf the library cannot read.
 
 The report holds the availability flag, the auth-failure reason, and the safe
 server-info subset. It also holds the connection counters, the SUBACK
@@ -317,9 +316,21 @@ and keeps its whole topic.
 
 Each surface serves a fixed column set, and the library refuses a reply that
 drops one of them (see [`protocol.md`](protocol.md)). The refusal costs that one
-message. The client logs it, records the masked topic and the reason in
+message. The client logs the masked topic and the reason, records both in
 `protocol_violations`, summarizes the reply in `last_payloads`, and holds the
-connection up. Nothing else changes: the refused reply latches no discovery
-signal, resolves no pending `fetch_*` call, and leaves held state untouched. So
-a refused discovery reply makes `connect()` return False, exactly as silence
-does, and `protocol_violations` is what tells the two apart.
+connection up.
+
+If a row causes the refusal, the reason names the row by its id. If the id is
+unreadable, the reason names the index of the row in the list. The first row has
+index 0. The reason also names the column and the JSON type of the value. The
+value and the account name stay out, so the line is safe to post as it is:
+
+```text
+Refused an Ampio reply on ampio/fromDB/<account>/data/params_devices: params_devices table row id 245: `url` is null, expected text
+```
+
+Nothing else changes: the refused reply latches no discovery signal, resolves no
+pending `fetch_*` call, and leaves held state untouched. So if no readable reply
+follows before the timeout, a refused discovery reply makes `connect()` return
+False, exactly as silence does. `protocol_violations` is what tells the two
+apart.

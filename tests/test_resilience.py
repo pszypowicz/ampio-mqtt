@@ -8,6 +8,7 @@ rather than about any single message.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 
 import pytest
@@ -20,6 +21,7 @@ from conftest import (
     feed,
     make_client,
     params_of,
+    params_table,
 )
 
 from ampio_mqtt import AmpioAdminClient, AmpioClient, ConnectionDied, ObjectUpdated
@@ -107,6 +109,64 @@ def test_a_refused_reply_is_reported_in_the_diagnostics() -> None:
     assert "typ_komponentu" in violations["ampio/fromDB/<account>/data/devices"]
     assert snapshot["last_payloads"]["data_devices"] == '{"row_count": 1}'
     assert client.objects == {}
+
+
+def test_a_refused_reply_logs_the_row_and_no_account(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The line is safe to paste into a report as it stands. It names the row
+    and the type found, and it masks the account (#364)."""
+    client = AmpioClient("host", username="acct-9f2")
+    row = {"id": 245, "params": 0, "czas": 0, "url": {"opis_menu": "Bedroom"}}
+    with caplog.at_level(logging.DEBUG, logger="ampio_mqtt"):
+        feed(client, "ampio/fromDB/acct-9f2/data/params_devices", params_table(row))
+    (record,) = caplog.records
+    assert record.getMessage() == (
+        "Refused an Ampio reply on ampio/fromDB/<account>/data/params_devices: "
+        "params_devices table row id 245: `url` is an object, expected text"
+    )
+
+
+@pytest.mark.parametrize(
+    ("surface", "payload", "reason"),
+    [
+        (
+            "ob/41/state",
+            '{"state": "1"}',
+            "state push for object 41: `on` is missing",
+        ),
+        (
+            "ob/41/state",
+            "[]",
+            "state push for object 41: the payload is an array, expected an object",
+        ),
+        (
+            "data/info",
+            '{"Results": {"mac": 1, "userId": null}}',
+            "server info: `userId` is null, expected an integer",
+        ),
+    ],
+)
+def test_a_refused_document_without_rows_names_its_source(
+    surface: str, payload: str, reason: str
+) -> None:
+    client = _client()
+    feed(client, f"ampio/fromDB/{USER}/{surface}", payload)
+    violations = client.diagnostics_snapshot()["connection"]["protocol_violations"]
+    assert violations == {f"ampio/fromDB/<account>/{surface}": reason}
+
+
+def test_a_snapshot_refusal_reports_the_row_of_the_bad_blob() -> None:
+    client = _client()
+    rows = [{"id": 7, "stan_json": '{"state": "1", "on": 1}'}]
+    rows.append({"id": 41, "stan_json": '{"state": null, "on": 1}'})
+    feed(client, f"ampio/fromDB/{USER}/data/states", json.dumps({"List": rows}))
+    violations = client.diagnostics_snapshot()["connection"]["protocol_violations"]
+    assert violations == {
+        "ampio/fromDB/<account>/data/states": (
+            "states snapshot row id 41: `state` is null, expected a value"
+        )
+    }
 
 
 def test_a_malformed_leaf_refuses_its_row_whichever_reply_lands_last() -> None:
@@ -236,6 +296,7 @@ async def test_poison_message_does_not_kill_the_connection(
     # The reply itself stays out of the line. A consumer attaches its log to
     # the same report as the diagnostics download, which carries no payload.
     assert not any("POISON" in r.getMessage() for r in caplog.records)
+    assert "fromDB/<account>/ob/5/state" in caplog.records[0].getMessage()
 
     feed(client, topic, b'{"state":"42","on":1789000000000}')
     assert client.objects[5].state == "42"
