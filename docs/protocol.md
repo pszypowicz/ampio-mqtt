@@ -79,12 +79,13 @@ The library keeps the `config/data`, `config/flag_conditions` and
 `config/scenes` replies whole. It only makes sure that each reply carries a
 `List` array of objects.
 
-A column can hold an empty value. `leafId`, `opis_menu` on an object row, and
-`format` are text columns. If the object carries no value, the M-SERV writes
-them empty or null. A null `url` refuses the `params_devices` reply, and only an
-empty string is accepted. The `type` column is null or empty on an untagged
-object. What must be there is the column itself. A `leafId` that is neither a
-string nor null refuses the reply.
+A column can hold an empty value. `leafId`, `opis_menu` on an object row,
+`format`, and `url` are text columns. If the object carries no value, the M-SERV
+writes them empty or null. Designer writes a single space in `url` for "without
+unit". An object group carries a null `url`, because the editor offers no unit
+field. A null `url` reads as empty. The `type` column is null or empty on an
+untagged object. What must be there is the column itself. A `leafId` or `url`
+that is neither a string nor null refuses the reply.
 
 Some columns must also hold a usable value, because nothing downstream can work
 around an empty one. A `locations` row and a `groups` row each need a name: the

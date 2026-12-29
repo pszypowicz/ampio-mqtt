@@ -3,7 +3,7 @@
 import json
 
 import pytest
-from conftest import details, devices, params_of
+from conftest import details, devices, params_of, params_table
 
 from ampio_mqtt import (
     AmpioAdminClient,
@@ -14,6 +14,83 @@ from ampio_mqtt import (
     parse_module_address,
 )
 from ampio_mqtt.testing import AdminStore, AmpioStore, apply_reply, build_store
+
+# Live object-group rows from an M-SERV: Designer offers no unit field, so
+# `url` is null. One such row used to refuse the whole params_devices reply.
+_OBJECT_GROUP_PARAMS = (
+    {
+        "id": 245,
+        "params": 137438953473,
+        "param1": 1.0,
+        "url": None,
+        "czas": 0,
+        "powiazane": "17:246,18:247,19:248,20:249,21:250,22:251,23:252,24:253",
+    },
+    {
+        "id": 255,
+        "params": 137438953473,
+        "param1": 1.0,
+        "url": None,
+        "czas": 0,
+        "powiazane": "44:256,45:257,46:258,47:259,48:260,49:261,50:262,51:263",
+    },
+    {
+        "id": 264,
+        "params": 137438953473,
+        "param1": 1.0,
+        "url": None,
+        "czas": 0,
+        "powiazane": "52:265,53:266,55:268,56:269,57:270,59:272",
+    },
+    {
+        "id": 273,
+        "params": 137438953473,
+        "param1": 1.0,
+        "url": None,
+        "czas": 0,
+        "powiazane": "60:274,61:275,63:277,64:278,65:279,67:281",
+    },
+    {
+        "id": 335,
+        "params": 1,
+        "param1": 1.0,
+        "url": None,
+        "czas": 0,
+        "powiazane": "84:336,85:337,87:339,88:340,89:341,91:343",
+    },
+    {
+        "id": 344,
+        "params": 1,
+        "param1": 1.0,
+        "url": None,
+        "czas": 0,
+        "powiazane": "92:345,93:346,95:348,96:349,97:350,99:352",
+    },
+    {
+        "id": 353,
+        "params": 1,
+        "param1": 1.0,
+        "url": None,
+        "czas": 0,
+        "powiazane": "100:45,101:46,103:48,104:49,105:50,107:52",
+    },
+    {
+        "id": 354,
+        "params": 1,
+        "param1": 1.0,
+        "url": None,
+        "czas": 0,
+        "powiazane": "108:355,109:356,111:358,112:359,113:360,115:362",
+    },
+    {
+        "id": 363,
+        "params": 1,
+        "param1": 1.0,
+        "url": None,
+        "czas": 0,
+        "powiazane": "116:364,117:365,119:367,120:368,121:369,123:371",
+    },
+)
 
 
 def _catalogue(*items: dict) -> tuple[dict, dict]:
@@ -33,6 +110,32 @@ def test_apply_reply_admits_a_row_through_the_real_door() -> None:
     added = apply_reply(store, "data_devices", catalogue)
     assert [type(e) for e in added] == [ObjectAdded]
     assert store.objects[41].name == "Lamp"
+
+
+def test_apply_reply_admits_object_group_rows_with_a_null_url() -> None:
+    """A null url on an object group must not refuse the params table.
+
+    Ordinary objects with no unit carry a single space. Groups carry null,
+    and one null used to refuse the whole reply so discovery never finished.
+    """
+    store = build_store(AmpioClient)
+    params = json.loads(params_table(*_OBJECT_GROUP_PARAMS))
+    assert apply_reply(store, "params_devices", params) == []
+    catalogue = json.loads(
+        details(
+            *(
+                {"id": row["id"], "opis_menu": f"Group {row['id']}"}
+                for row in _OBJECT_GROUP_PARAMS
+            )
+        )
+    )
+    added = apply_reply(store, "data_devices", catalogue)
+    assert [type(e) for e in added] == [ObjectAdded] * len(_OBJECT_GROUP_PARAMS)
+    for row in _OBJECT_GROUP_PARAMS:
+        obj = store.objects[row["id"]]
+        assert obj.url == ""
+        assert obj.params == row["params"]
+        assert obj.czas == 0
 
 
 def test_apply_reply_refuses_a_leafless_row_the_way_the_wire_does() -> None:

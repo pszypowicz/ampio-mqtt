@@ -104,7 +104,8 @@ two derived properties.
 
 - `AmpioObject.url` is Designer's "Unit" field, verbatim. The Dictionary
   dialog's "Add unit to description" writes the same column. Designer writes a
-  single space for "without unit".
+  single space for "without unit". An object group carries null, because the
+  editor offers no unit field, and the parse reads that null as empty.
 - `AmpioObject.format` is Designer's "String format" field, verbatim. It is a
   printf conversion, and the dropdown appends the unit after it (`%.1f V`). A
   hand-typed format can hold the unit while the "Unit" field stays empty.

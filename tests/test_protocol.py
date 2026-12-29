@@ -219,9 +219,12 @@ def test_parse_params_devices_refuses_a_column_that_is_not_an_integer(
         parse_params_devices(json.loads(_rows(_params_row(**{column: "junk"}))))
 
 
-def test_parse_params_devices_refuses_a_url_that_is_not_text() -> None:
-    with pytest.raises(AmpioProtocolError, match="url"):
-        parse_params_devices(json.loads(_rows(_params_row(url=7))))
+@pytest.mark.parametrize("value", [7, 1.5, True, [], {}])
+def test_parse_params_devices_refuses_a_url_that_is_neither_text_nor_null(
+    value: object,
+) -> None:
+    with pytest.raises(AmpioProtocolError, match="neither text nor null"):
+        parse_params_devices(json.loads(_rows(_params_row(url=value))))
 
 
 @pytest.mark.parametrize(
@@ -256,9 +259,10 @@ def test_parse_params_devices_czas(raw: object, expected: int) -> None:
         ("V", "V"),
         ("", ""),  # the live shape: no unit configured
         (" ", " "),  # Designer's "without unit" sentinel
+        (None, ""),  # an object group: Designer offers no unit field
     ],
 )
-def test_parse_params_devices_url(url: str, expected: str) -> None:
+def test_parse_params_devices_url(url: object, expected: str) -> None:
     table = parse_params_devices(json.loads(_rows(_params_row(url=url))))
     assert table[5].url == expected
 

@@ -368,7 +368,8 @@ class AmpioObject:
     czas: int = 0
     # Designer's "Unit" column, verbatim. `data/params_devices` carries it
     # on both tiers, the way it carries `czas`. Designer writes a single
-    # space for "without unit". `unit` reads it.
+    # space for "without unit". An object group carries null, which the
+    # parse reads as empty. `unit` reads it.
     url: str = ""
     # Designer's "String format" column, verbatim: a printf conversion,
     # optionally followed by a unit ("%.3f A"). The catalogue carries it
