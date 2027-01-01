@@ -1787,11 +1787,6 @@ DEVICE_API_LIST_REQUEST = "device_api/to/list"
 DEVICE_API_LIST_PAYLOAD = b"0"
 DEVICE_API_LIST_TOPIC = "device_api/from/list"
 
-# The admin-only state of every bus module, which the M-SERV publishes every 10
-# seconds as a `devices_status` call. Each entry names a module by its factory
-# mac: state 0 is running, 1 is the bootloader and -1 is offline.
-MODULE_STATES_TOPIC = "rpc/v1/ctx/admin/response/com.ampio.mserv.rpc.mqtt.restricted"
-
 # The list is a copy that the M-SERV holds. After a write it shows the bytes that
 # were sent, whatever the module did with them. The per-module pair makes the
 # M-SERV read the module, answers with the fields of its list entry, and puts them
@@ -1812,6 +1807,12 @@ def module_data_mac(topic: str) -> int | None:
             with suppress(ValueError):
                 return int(sender, 16)
     return None
+
+
+# The admin-only state of every bus module, which the M-SERV publishes every 10
+# seconds as a `devices_status` call. Each entry names a module by its factory
+# mac: state 0 is running, 1 is the bootloader and -1 is offline.
+MODULE_STATES_TOPIC = "rpc/v1/ctx/admin/response/com.ampio.mserv.rpc.mqtt.restricted"
 
 
 # One field of a module is written whole, as base64, to a topic with the factory

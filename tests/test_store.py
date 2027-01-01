@@ -3041,11 +3041,12 @@ def test_module_states_set_online() -> None:
     assert _report(store, {101: 0, 102: -1}).events == []
 
 
-def test_a_bootloader_state_keeps_the_last_verdict() -> None:
+@pytest.mark.parametrize("state", [1, 2, -2])
+def test_any_other_state_keeps_the_last_verdict(state: int) -> None:
     store = _store()
     _apply(store, DEVICES_TOPIC, _devices(0xA, 0xB))
     _report(store, {101: 0, 102: -1})
-    assert _report(store, {101: 1, 102: 1}).events == []
+    assert _report(store, {101: state, 102: state}).events == []
     assert _states(store) == {0xA: True, 0xB: False}
 
 
@@ -3059,8 +3060,25 @@ def test_twelve_absences_in_a_row_make_a_module_offline() -> None:
     for _ in range(11):
         _report(store, {101: 0})
     assert _states(store)[0xB] is True
-    _report(store, {101: 0})
+    applied = _report(store, {101: 0})
     assert _states(store)[0xB] is False
+    assert [type(e) for e in applied.events] == [ModuleUpdated]
+    assert _report(store, {101: 0}).events == []
+
+
+def test_rows_on_one_factory_mac_count_an_absence_once() -> None:
+    store = _store()
+    rows = [
+        {"id": 1, "mac": 0xA, "mac_global": 101},
+        {"id": 2, "mac": 0xB, "mac_global": 102},
+        {"id": 3, "mac": 0xC, "mac_global": 102},
+    ]
+    _apply(store, DEVICES_TOPIC, devices(*rows))
+    for _ in range(11):
+        _report(store, {101: 0})
+    assert _states(store) == {0xA: True, 0xB: None, 0xC: None}
+    _report(store, {101: 0})
+    assert _states(store) == {0xA: True, 0xB: False, 0xC: False}
 
 
 def test_an_absence_needs_a_running_module() -> None:

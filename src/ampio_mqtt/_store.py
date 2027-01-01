@@ -900,22 +900,24 @@ class AdminStore(AmpioStore):
         """
         rows = [(mid, m) for mid, m in self.modules.items() if _on_can_bus(m)]
         any_running = any(states.get(m.mac_global) == 0 for _, m in rows)
-        for mid, module in rows:
-            state = states.get(module.mac_global)
-            online = module.online
+        # By factory mac, so rows that share one count an absence once.
+        verdicts: dict[int, bool] = {}
+        for mac in {m.mac_global for _, m in rows}:
+            state = states.get(mac)
             if state is None:
                 if not any_running:
                     continue
-                absences = self._absences.get(module.mac_global, 0) + 1
-                self._absences[module.mac_global] = absences
-                if absences >= ABSENT_MESSAGES:
-                    online = False
+                self._absences[mac] = self._absences.get(mac, 0) + 1
+                if self._absences[mac] >= ABSENT_MESSAGES:
+                    verdicts[mac] = False
             else:
-                self._absences.pop(module.mac_global, None)
+                self._absences.pop(mac, None)
                 if state == 0:
-                    online = True
+                    verdicts[mac] = True
                 elif state == -1:
-                    online = False
+                    verdicts[mac] = False
+        for mid, module in rows:
+            online = verdicts.get(module.mac_global, module.online)
             if online != module.online:
                 module = replace(module, online=online)
                 self.modules[mid] = module
