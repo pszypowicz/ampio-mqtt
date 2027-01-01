@@ -1655,13 +1655,14 @@ class AmpioAdminClient(AmpioClient):
         return super()._apply_inbound(msg, retained)
 
     async def _handle_connected(self) -> None:
-        """Seed the digests anew, then run the base on-connect step.
+        """Seed the digests and the channels anew, then run the base step.
 
         The broker replays every retained digest after the subscribe, and
         the refresh fetches the catalogues anyway, so the replay must seed
         rather than count as a change against the previous session's value.
         """
         self._digests.clear()
+        self._store.forget_channels()
         await super()._handle_connected()
 
     def _note_digest(self, digest: _protocol.CatalogueDigest) -> None:
@@ -1739,6 +1740,23 @@ class AmpioAdminClient(AmpioClient):
         catalogue reads ``address.mac`` directly.
         """
         return self._store.module_by_mac(obj.address.mac)
+
+    def unclaimed_channels(self, mac: int) -> dict[tuple[str, int], str]:
+        """The last state of each output and flag channel without an object.
+
+        ``mac`` is the module's override mac. A key is the prefix on the raw
+        tree, ``"o"`` for an on/off output or ``"f"`` for a flag, and the
+        channel number from 1. The state is the payload, ``"0"`` for off.
+
+        A channel is here when the library routes it to none of
+        :pyattr:`objects`. An object that is read from another topic, such as
+        a dimmer, an open-collector output or a cover, does not claim the
+        ``"o"`` channel. docs/raw-channel-bridge.md.
+
+        After a connect or a reconnect the map fills as the broker replays the
+        retained channels.
+        """
+        return self._store.unclaimed_channels(mac)
 
     @property
     def records(self) -> Mapping[int, DesignerRecord]:

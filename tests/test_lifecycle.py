@@ -1464,6 +1464,25 @@ async def test_a_digest_trigger_keeps_the_live_value_guard() -> None:
         await client.disconnect()
 
 
+async def test_a_channel_cleared_during_an_outage_is_gone_after_the_reconnect() -> None:
+    broker = FakeBroker()
+    broker.retained = {
+        "ampio/from/CAFE/state/f/1": b"1",
+        "ampio/from/CAFE/state/o/2": b"1",
+    }
+    client = make_admin_client(broker, reconnect_interval=0.001)
+    await client.connect(timeout=2.0, discovery_timeout=0.01)
+    try:
+        await asyncio.sleep(0.01)
+        assert client.unclaimed_channels(0xCAFE) == {("f", 1): "1", ("o", 2): "1"}
+        del broker.retained["ampio/from/CAFE/state/f/1"]
+        await client.connect(timeout=2.0, discovery_timeout=0.01)
+        await asyncio.sleep(0.01)
+        assert client.unclaimed_channels(0xCAFE) == {("o", 2): "1"}
+    finally:
+        await client.disconnect()
+
+
 async def test_the_retained_replay_seeds_again_after_a_reconnect() -> None:
     """A (re)connect refreshes the catalogues itself, and the broker then
     replays the retained digest. That replay seeds a fresh comparison

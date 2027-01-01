@@ -166,6 +166,36 @@ def test_module_for_joins_on_the_leaf_mac() -> None:
     assert client.module_for(client.objects[11]) is None
 
 
+def test_unclaimed_channels_are_the_outputs_and_flags_without_an_object() -> None:
+    client = _admin_client()
+
+    def channel(path: str, state: str, *, retain: bool = False) -> None:
+        feed(client, f"ampio/from/{path}", state, retain=retain)
+
+    # The broker replays the channels before the catalogue arrives.
+    for path in ("CAFE/state/f/3", "CAFE/state/f/4", "CAFE/state/o/2"):
+        channel(path, "1", retain=True)
+    catalogue(client, _flaga(10, 3) | {"leafId": "0_cafe_1_0_2"})
+    assert client.unclaimed_channels(0xCAFE) == {("f", 4): "1", ("o", 2): "1"}
+
+    channel("CAFE/state/o/2", "0")
+    channel("CAFE/state/o/7", "1")
+    channel("CAFE/state/i/1", "1")
+    channel("CAFE/state/a/1", "100")
+    channel("BEEF/state/o/1", "1")
+    held = {("f", 4): "1", ("o", 2): "0", ("o", 7): "1"}
+    assert client.unclaimed_channels(0xCAFE) == held
+
+    # An object that arrives later claims its channel, and one that leaves
+    # releases it.
+    catalogue(client, _flaga(11, 4) | {"leafId": "0_cafe_1_0_3"})
+    held = {("f", 3): "1", ("o", 2): "0", ("o", 7): "1"}
+    assert client.unclaimed_channels(0xCAFE) == held
+
+    channel("CAFE/state/o/7", "")  # a retained clear
+    assert client.unclaimed_channels(0xCAFE) == {("f", 3): "1", ("o", 2): "0"}
+
+
 def test_read_surface_is_immutable() -> None:
     """Neither the mappings, the maps they hold, nor the frozen instances
     in them can be mutated from consumer code - the promise core builds

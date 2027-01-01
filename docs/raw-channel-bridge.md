@@ -42,6 +42,14 @@ from the first press. A **live** frame for a channel no object exposes replaces
 a replay held for that channel, so a held value is never older than the
 channel's latest frame. With no replay held, the live frame drops.
 
+The admin store also keeps the last value of each `o` and `f` channel of the
+session, with or without an object. `AmpioAdminClient.unclaimed_channels(mac)`
+returns the ones that route to no object, so a consumer can show an output or a
+flag that the app does not have. An object that the library reads from another
+topic, such as a dimmer, an open-collector output or a cover, does not claim the
+`o` channel. That channel can therefore be in the map although the output has an
+object.
+
 An input whose module publishes no raw state (the M-SERV's own virtual objects)
 never becomes raw-owned. It lives on the per-object path with snapshot resync,
 unchanged. The same holds for a channel the broker holds no frame for. The
