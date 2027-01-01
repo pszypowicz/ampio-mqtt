@@ -41,6 +41,7 @@ from ampio_mqtt._protocol import (
     BASE_ENDPOINTS,
     ENDPOINTS,
     EndpointReply,
+    ModuleStates,
     Router,
     decode_envelope,
 )
@@ -3020,3 +3021,147 @@ def test_panel_output_per_object_echo_is_dropped_once_raw_owned() -> None:
 
     assert store.objects[90].state == "1"
     assert _updated(applied) == []
+
+
+def _states(store: AdminStore) -> dict[int, bool | None]:
+    return {module.mac: module.online for module in store.modules.values()}
+
+
+def _report(store: AdminStore, states: dict[int, int]) -> Applied:
+    return store.apply(ModuleStates(states))
+
+
+def test_module_states_set_online() -> None:
+    store = _store()
+    _apply(store, DEVICES_TOPIC, _devices(0xA, 0xB))
+    assert _states(store) == {0xA: None, 0xB: None}
+    applied = _report(store, {101: 0, 102: -1})
+    assert _states(store) == {0xA: True, 0xB: False}
+    assert [e.module.mac for e in applied.events] == [0xA, 0xB]
+    assert _report(store, {101: 0, 102: -1}).events == []
+
+
+@pytest.mark.parametrize("state", [1, 2, -2])
+def test_any_other_state_keeps_the_last_verdict(state: int) -> None:
+    store = _store()
+    _apply(store, DEVICES_TOPIC, _devices(0xA, 0xB))
+    _report(store, {101: 0, 102: -1})
+    assert _report(store, {101: state, 102: state}).events == []
+    assert _states(store) == {0xA: True, 0xB: False}
+
+
+def test_twelve_absences_in_a_row_make_a_module_offline() -> None:
+    store = _store()
+    _apply(store, DEVICES_TOPIC, _devices(0xA, 0xB))
+    for _ in range(11):
+        _report(store, {101: 0})
+    assert _states(store)[0xB] is None
+    _report(store, {101: 0, 102: 0})  # seen once, so the count starts again
+    for _ in range(11):
+        _report(store, {101: 0})
+    assert _states(store)[0xB] is True
+    applied = _report(store, {101: 0})
+    assert _states(store)[0xB] is False
+    assert [type(e) for e in applied.events] == [ModuleUpdated]
+    assert _report(store, {101: 0}).events == []
+
+
+def test_rows_on_one_factory_mac_count_an_absence_once() -> None:
+    store = _store()
+    rows = [
+        {"id": 1, "mac": 0xA, "mac_global": 101},
+        {"id": 2, "mac": 0xB, "mac_global": 102},
+        {"id": 3, "mac": 0xC, "mac_global": 102},
+    ]
+    _apply(store, DEVICES_TOPIC, devices(*rows))
+    for _ in range(11):
+        _report(store, {101: 0})
+    assert _states(store) == {0xA: True, 0xB: None, 0xC: None}
+    _report(store, {101: 0})
+    assert _states(store) == {0xA: True, 0xB: False, 0xC: False}
+
+
+def test_an_absence_needs_a_running_module() -> None:
+    store = _store()
+    _apply(store, DEVICES_TOPIC, _devices(0xA, 0xB))
+    for _ in range(20):
+        _report(store, {})
+        _report(store, {101: -1})
+    assert _states(store) == {0xA: False, 0xB: None}
+
+
+def test_a_message_with_no_running_module_restarts_the_absence_count() -> None:
+    store = _store()
+    _apply(store, DEVICES_TOPIC, _devices(0xA, 0xB))
+    for _ in range(11):
+        _report(store, {101: 0})
+    _report(store, {101: -1})
+    for _ in range(11):
+        _report(store, {101: 0})
+    assert _states(store)[0xB] is None
+    _report(store, {101: 0})
+    assert _states(store)[0xB] is False
+
+
+def test_a_bus_without_power_reads_offline_and_comes_back() -> None:
+    store = _store()
+    _apply(store, DEVICES_TOPIC, _devices(0xA, 0xB))
+    _report(store, {101: -1, 102: -1})
+    assert _states(store) == {0xA: False, 0xB: False}
+    _report(store, {101: 0, 102: 0})
+    assert _states(store) == {0xA: True, 0xB: True}
+
+
+def test_the_mserv_row_and_a_row_outside_can_stay_unknown() -> None:
+    store = _store()
+    rows = [
+        {"id": 1, "mac": 1, "mac_global": 101},
+        {"id": 2, "mac": 0xB, "mac_global": 102, "macGroup": 1, "parent": "0_a"},
+        {"id": 3, "mac": 0xA, "mac_global": 103},
+    ]
+    _apply(store, DEVICES_TOPIC, devices(*rows))
+    for _ in range(12):
+        _report(store, {101: -1, 103: 0})
+    assert _states(store) == {1: None, 0xB: None, 0xA: True}
+
+
+def test_a_module_list_keeps_online_for_the_same_hardware() -> None:
+    store = _store()
+    row = {"id": 7, "mac": 0xCAFE, "mac_global": 101}
+    _apply(store, DEVICES_TOPIC, devices(row))
+    _report(store, {101: -1})
+    _apply(store, DEVICES_TOPIC, devices({**row, "nazwa_urzadzenia": "new name"}))
+    assert _states(store) == {0xCAFE: False}
+    _apply(store, DEVICES_TOPIC, devices({**row, "mac_global": 202}))
+    assert _states(store) == {0xCAFE: None}
+
+
+def test_a_module_list_keeps_online_across_a_row_id_change() -> None:
+    store = _store()
+    row = {"id": 7, "mac": 0xCAFE, "mac_global": 101}
+    _apply(store, DEVICES_TOPIC, devices(row))
+    _report(store, {101: -1})
+    _apply(store, DEVICES_TOPIC, devices({**row, "id": 8}))
+    assert _states(store) == {0xCAFE: False}
+
+
+def test_a_module_that_leaves_the_can_group_reads_unknown() -> None:
+    store = _store()
+    row = {"id": 7, "mac": 0xCAFE, "mac_global": 101}
+    _apply(store, DEVICES_TOPIC, devices(row))
+    _report(store, {101: -1})
+    _apply(store, DEVICES_TOPIC, devices({**row, "macGroup": 1, "parent": "0_a"}))
+    assert _states(store) == {0xCAFE: None}
+
+
+def test_a_module_that_returns_to_the_can_group_counts_absences_anew() -> None:
+    store = _store()
+    rows = [_module_row(1, 0xA), _module_row(2, 0xB)]
+    outside = {**rows[1], "macGroup": 1, "parent": "0_a"}
+    _apply(store, DEVICES_TOPIC, devices(*rows))
+    for _ in range(11):
+        _report(store, {101: 0})
+    _apply(store, DEVICES_TOPIC, devices(rows[0], outside))
+    _apply(store, DEVICES_TOPIC, devices(*rows))
+    _report(store, {101: 0})
+    assert _states(store)[0xB] is None

@@ -99,13 +99,14 @@ class NotConfigured:
 
 @dataclass(frozen=True, slots=True)
 class ModuleUpdated:
-    """A module's catalogue row changed, or its diagnostics broadcast arrived.
+    """A module's catalogue row or ``online`` verdict changed, or its
+    diagnostics broadcast arrived.
 
-    Fires for a module the list adds or changes and for each diagnostics
-    broadcast. Both sources are administrator-only, so it never fires on a
-    standard account. A :meth:`AmpioAdminClient.resolve_records` pass
-    changes no module field, and reports itself with
-    :class:`RecordSweepCompleted`.
+    Fires for a module the list adds or changes, for each change of
+    ``online`` and for each diagnostics broadcast. All sources are
+    administrator-only, so it never fires on a standard account. A
+    :meth:`AmpioAdminClient.resolve_records` pass changes no module field, and
+    reports itself with :class:`RecordSweepCompleted`.
     """
 
     module: AmpioModule

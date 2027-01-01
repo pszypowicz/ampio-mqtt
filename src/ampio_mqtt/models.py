@@ -681,6 +681,12 @@ class AmpioModule:
     # stays None on modules without the sensor.
     supply_voltage: float | None = None  # volts on the CAN bus
     temperature: float | None = None  # °C
+    # Whether the module runs, from the M-SERV's `devices_status` message. True
+    # means it reports the module as running. False means it reports the module
+    # as offline, or left it out of a run of messages. None means no verdict:
+    # no message decided one, the messages stopped, or the row is the M-SERV's
+    # own or is outside CAN group 0.
+    online: bool | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "model", module_model(self.typ_urzadzenia))

@@ -1809,6 +1809,12 @@ def module_data_mac(topic: str) -> int | None:
     return None
 
 
+# The admin-only state of every bus module, which the M-SERV publishes every 10
+# seconds as a `devices_status` call. Each entry names a module by its factory
+# mac: state 0 is running, 1 is the bootloader and -1 is offline.
+MODULE_STATES_TOPIC = "rpc/v1/ctx/admin/response/com.ampio.mserv.rpc.mqtt.restricted"
+
+
 # One field of a module is written whole, as base64, to a topic with the factory
 # mac and the operation. The answer comes as statuses on a topic with the mac in
 # upper case. The operation is followed by one more part there, which Designer
@@ -2015,6 +2021,41 @@ class CatalogueDigest:
     digest: str
 
 
+@dataclass(slots=True, frozen=True)
+class ModuleStates:
+    """The states of one `devices_status` message, by factory mac."""
+
+    states: Mapping[int, int]
+
+
+def parse_module_states(payload: str) -> ModuleStates | None:
+    """The module states in a message, or None for any other message.
+
+    One entry that cannot be read refuses the whole message, because a module
+    that is left out counts against it. Two states for one mac refuse it too.
+    """
+    try:
+        data = json.loads(payload)
+    except ValueError, RecursionError:
+        return None
+    if not isinstance(data, dict) or data.get("method") != "devices_status":
+        return None
+    entries = data.get("params")
+    if not isinstance(entries, list):
+        return None
+    states: dict[int, int] = {}
+    for entry in entries:
+        if not isinstance(entry, dict):
+            return None
+        mac, state = entry.get("macProd"), entry.get("state")
+        # A JSON boolean reads as an int too.
+        if type(mac) is not int or type(state) is not int:
+            return None
+        if states.setdefault(mac, state) != state:
+            return None
+    return ModuleStates(states)
+
+
 # Everything one MQTT message can classify into. `BusEventRaised` is the
 # public event class itself - for bus events the wire message IS the event.
 Inbound = (
@@ -2025,6 +2066,7 @@ Inbound = (
     | DiagnosticsReport
     | DeviceList
     | ModuleInfo
+    | ModuleStates
     | CatalogueDigest
     | BusEventRaised
 )
@@ -2041,9 +2083,9 @@ class Router:
     (hence ``user``); the raw ``ampio/from`` tree is global.
 
     The admin-only shapes (the raw tree, the digests, the device list, the
-    module reads) are routed for the admin client alone, so a router built with
-    ``admin=False`` returns None for a digest, the device list, a module read,
-    and every raw topic.
+    module reads, the module states) are routed for the admin client alone, so a
+    router built with ``admin=False`` returns None for a digest, the device
+    list, a module read, the module states, and every raw topic.
     """
 
     __slots__ = ("_admin", "_by_response", "_user")
@@ -2089,6 +2131,8 @@ class Router:
             return CatalogueDigest(keyword=parts[4], digest=digest) if digest else None
         if topic == DEVICE_API_LIST_TOPIC:
             return parse_device_list(payload)
+        if topic == MODULE_STATES_TOPIC:
+            return parse_module_states(payload)
         sender = module_data_mac(topic)
         if sender is not None:
             return parse_module_info(sender, payload)

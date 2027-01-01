@@ -73,7 +73,7 @@ OpenAPI spec. It works on:
   `rpc/v1/ctx/admin/{call,response}/com.ampio.mserv.rpc.mqtt.restricted` (and a
   `.system.restricted` twin). Its methods include `device_raw_api`,
   `config_get`/`config_set`/`config_reload`, `sf_get`, and `params_set`, with
-  `devices_status` notifications.
+  [`devices_status`](protocol.md#module-state-devices_status) notifications.
 - Raw CAN writes: `ampio/to/<machex>/raw` and `rawf`, hex-encoded frames. The
   live-control vocabulary is the generic output write
   `[0x30, 0xF9, value, channel]`, DALI set `[57, 0xF9, ch, val]`, and the module

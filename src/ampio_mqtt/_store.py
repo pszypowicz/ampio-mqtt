@@ -13,7 +13,7 @@ import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, fields, replace
 from types import MappingProxyType
-from typing import Any
+from typing import Any, Final
 
 from . import _protocol
 from ._address import ModuleAddress
@@ -31,6 +31,7 @@ from .events import (
 )
 from .models import (
     HIDDEN_FLAG,
+    MSERV_MAC,
     AmpioModule,
     AmpioObject,
     AmpioServerInfo,
@@ -41,6 +42,16 @@ from .models import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+# The state messages in a row that must leave a module out before it reads as
+# offline. A module that was dead when the M-SERV's daemon started is never
+# listed, so leaving it out is the only sign of it.
+ABSENT_MESSAGES: Final = 12
+
+
+def _on_can_bus(module: AmpioModule) -> bool:
+    """Whether the state messages speak for this module row."""
+    return module.mac != MSERV_MAC and module.mac_group == 0
 
 
 @dataclass(slots=True)
@@ -704,6 +715,8 @@ class AdminStore(AmpioStore):
         # Each held value keeps the local time it arrived.
         self._pending_raw: dict[tuple[int, str, int], tuple[str, float]] = {}
         self._pending_diagnostics: dict[int, _protocol.ModuleDiagnostics] = {}
+        # The state messages in a row that left a module out, by factory mac.
+        self._absences: dict[int, int] = {}
         # The last value of each on/off output (`o`) and flag (`f`) channel in
         # this session, with or without an object, keyed as the index is.
         self._channels: dict[tuple[int, str, int], str] = {}
@@ -748,6 +761,8 @@ class AdminStore(AmpioStore):
                 self._apply_diagnostics(mac, diagnostics, applied, retained=retained)
             case BusEventRaised() as event:
                 applied.events.append(event)
+            case _protocol.ModuleStates(states=states):
+                self._apply_module_states(states, applied)
             case _:
                 return super().apply(msg, retained=retained)
         return applied
@@ -835,7 +850,16 @@ class AdminStore(AmpioStore):
         )
         admitted = [module for module in modules if len(rows_by_mac[module.mac]) == 1]
         changed = False
+        # ``online`` belongs to the hardware, so it follows the factory mac to
+        # whichever row carries it.
+        online = {
+            m.mac_global: m.online
+            for m in self.modules.values()
+            if _on_can_bus(m) and m.online is not None
+        }
         for module in admitted:
+            if _on_can_bus(module):
+                module = replace(module, online=online.get(module.mac_global))
             previous = self.modules.get(module.id)
             if previous is not None:
                 module = replace(
@@ -859,6 +883,12 @@ class AdminStore(AmpioStore):
             module = self.modules.pop(mid)
             self._drop_module_datasets(module.mac)
             applied.events.append(ModuleRemoved(module))
+        # A count belongs to hardware on the bus. Hardware that leaves it starts
+        # from zero when it returns.
+        on_bus = {m.mac_global for m in self.modules.values() if _on_can_bus(m)}
+        self._absences = {
+            mac: count for mac, count in self._absences.items() if mac in on_bus
+        }
         if changed or evicted:
             self._rebuild_indexes(applied)
         before = self._admission()
@@ -866,6 +896,60 @@ class AdminStore(AmpioStore):
         self._report_admission(before, applied)
 
     # --- live state -------------------------------------------------------
+
+    def _apply_module_states(self, states: Mapping[int, int], applied: Applied) -> None:
+        """Fold one state message into ``online``.
+
+        A state other than running or offline keeps the last verdict. An absence
+        counts only in a message that has a running CAN module. A message with
+        none says nothing about the modules it leaves out, and it ends every
+        run of absences.
+        """
+        rows = [(mid, m) for mid, m in self.modules.items() if _on_can_bus(m)]
+        any_running = any(states.get(m.mac_global) == 0 for _, m in rows)
+        if not any_running:
+            self.restart_absences()
+        # By factory mac, so rows that share one count an absence once.
+        verdicts: dict[int, bool] = {}
+        for mac in {m.mac_global for _, m in rows}:
+            state = states.get(mac)
+            if state is None:
+                if not any_running:
+                    continue
+                self._absences[mac] = self._absences.get(mac, 0) + 1
+                if self._absences[mac] >= ABSENT_MESSAGES:
+                    verdicts[mac] = False
+            else:
+                self._absences.pop(mac, None)
+                if state == 0:
+                    verdicts[mac] = True
+                elif state == -1:
+                    verdicts[mac] = False
+        for mid, module in rows:
+            online = verdicts.get(module.mac_global, module.online)
+            if online != module.online:
+                module = replace(module, online=online)
+                self.modules[mid] = module
+                applied.events.append(ModuleUpdated(module))
+
+    def forget_online(self) -> Applied:
+        """Set every ``online`` to None, because the state messages stopped.
+
+        The absence counts start again too, because a count takes messages in
+        a row.
+        """
+        applied = Applied()
+        self.restart_absences()
+        for mid, module in list(self.modules.items()):
+            if module.online is not None:
+                module = replace(module, online=None)
+                self.modules[mid] = module
+                applied.events.append(ModuleUpdated(module))
+        return applied
+
+    def restart_absences(self) -> None:
+        """Count the messages that leave a module out from zero again."""
+        self._absences.clear()
 
     def _apply_raw_channel(
         self,
