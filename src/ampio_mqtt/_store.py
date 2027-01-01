@@ -934,7 +934,7 @@ class AdminStore(AmpioStore):
         )
 
     def forget_channels(self) -> None:
-        """Drop the channel values, because a new session replays all of them."""
+        """Drop the channel values of the last session before the replay."""
         self._channels.clear()
         self._pending_raw.clear()
 
