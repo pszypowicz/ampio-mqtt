@@ -12,6 +12,26 @@ The prior 1.x.x stream (`1.0.0` through `1.7.0`) was a development series cut
 while the HA integration was taking shape; it has been retired in favour of the
 explicit beta posture above and is no longer the supported upgrade path.
 
+## Unreleased
+
+### Fixed
+
+- **`logic apply` no longer stops after it names a new flag (#368).** A module
+  keeps its channel names grouped by class, so it gives a new flag name back
+  after its other flag names. The write has that name at the end of the list. On
+  a module with other names after those of its flags, the run took the new order
+  for other data and stopped with exit code `6` before it wrote a rule. The
+  check after a write no longer counts the order of the channels.
+
+### Changed
+
+- **A run that stops says what differs (#368).** The message read
+  `holds other data`. It now names the rules, the links or the channel names.
+  For the channel names it also gives each channel and whether its text, its
+  location or its type differs, for example
+  `holds other channel names (flag slot 5: other text)`. The names themselves
+  stay out.
+
 ## 0.83.2
 
 This release loads an install that has object groups in Ampio Designer. Before,

@@ -7,6 +7,7 @@ changes that one frame and keeps every other byte.
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Collection, Iterator, Mapping, Sequence
 from typing import Any, cast
 
@@ -37,6 +38,8 @@ _FLAG_FUNCTION = "IO_TYPE_FLAG_BIN"
 _FLAG_NAME = 6  # the description class of a flag's name
 _FLAG_STATES = 128  # the broadcast type of a module's flags
 _HEAD = 10
+# The parts of a frame after its class and channel, each with its bytes.
+_PARTS = {"text": slice(_HEAD, None), "location": slice(6, 8), "type": slice(8, 10)}
 # Designer's cleared form of a name: this text, this location and type 0.
 _CLEARED = "."
 _NO_LOCATION = 16383
@@ -274,6 +277,53 @@ def _frames(descriptions: bytes) -> list[bytes]:
         frames.append(descriptions[pos : pos + length])
         pos += length
     return frames
+
+
+def name_differences(held: bytes, expected: bytes) -> list[str]:
+    """Each channel whose entry in the descriptions field ``held`` is not the one in
+    ``expected``, with the parts that differ and without their content.
+
+    The order of the channels does not count, because a module gives back the entries
+    of one class together, wherever they were in the write. A field that is not whole
+    frames differs as a whole.
+    """
+    if held == expected:
+        return []
+    try:
+        now, due = _entries(held), _entries(expected)
+    except CompileError as err:
+        return [str(err)]
+    found = []
+    for key in sorted(now.keys() | due.keys()):
+        kind, io, _ = key
+        entry, wanted = now.get(key), due.get(key)
+        if entry == wanted:
+            continue
+        if entry is None:
+            what = "missing"
+        elif wanted is None:
+            what = "not expected"
+        else:
+            parts = [name for name, at in _PARTS.items() if entry[at] != wanted[at]]
+            what = f"other {' and '.join(parts)}"
+        channel = f"channel {io} of class {kind}"
+        if kind == _FLAG_NAME:
+            channel = f"flag slot {io + 1}"
+        found.append(f"{channel}: {what}")
+    return found
+
+
+def _entries(descriptions: bytes) -> dict[tuple[int, int, int], bytes]:
+    """The frames of a descriptions field by class, channel and position among the
+    frames of that channel. Raises :class:`CompileError` for a field that is not whole
+    frames."""
+    counts: Counter[tuple[int, int]] = Counter()
+    entries: dict[tuple[int, int, int], bytes] = {}
+    for frame in _frames(descriptions):
+        kind, io = (int.from_bytes(frame[at : at + 2], "little") for at in (2, 4))
+        entries[kind, io, counts[kind, io]] = frame
+        counts[kind, io] += 1
+    return entries
 
 
 def _put(descriptions: bytes, slot: int, location: int, text: bytes) -> bytes:

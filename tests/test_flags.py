@@ -39,6 +39,7 @@ from ampio_mqtt.logic._flags import (
     clear_flag,
     flag_name,
     free_flags,
+    name_differences,
     name_flag,
 )
 from ampio_mqtt.logic._leaves import leaf_key
@@ -408,3 +409,37 @@ def test_a_state_on_a_leaf_outside_the_tree_blocks_that_leaf_only() -> None:
     state = _document(taken)["conditions"][-1]["trigger"]["predicates"][0]
     assert state["unresolved"] and state["leaf"] == flag(7)
     assert _free(taken) == _without(7)
+
+
+_NIGHT = channel_name(FLAG_NAME, 7, "Night")
+
+
+def test_the_order_of_the_names_is_no_difference() -> None:
+    held = _NIGHT + OUTPUT_FRAME + ROOM_FRAME
+    assert name_differences(held, ROOM_FRAME + OUTPUT_FRAME + _NIGHT) == []
+
+
+@pytest.mark.parametrize(
+    ("held", "found"),
+    [
+        (b"", "flag slot 8: missing"),
+        (_NIGHT + channel_name(FLAG_NAME, 8, "x"), "flag slot 9: not expected"),
+        (_NIGHT + channel_name(12, 3, "x"), "channel 3 of class 12: not expected"),
+        (channel_name(FLAG_NAME, 7, "Day"), "flag slot 8: other text"),
+        (
+            channel_name(FLAG_NAME, 7, "Night", location=5),
+            "flag slot 8: other location",
+        ),
+        (
+            channel_name(FLAG_NAME, 7, "Day", location=5, device_type=2),
+            "flag slot 8: other text and location and type",
+        ),
+        (
+            _NIGHT + channel_name(FLAG_NAME, 7, "Night", location=5),
+            "flag slot 8: not expected",
+        ),
+        (_NIGHT + b"\x00", "the descriptions field is not whole frames"),
+    ],
+)
+def test_a_difference_names_the_channel_and_no_content(held: bytes, found: str) -> None:
+    assert name_differences(held, _NIGHT) == [found]

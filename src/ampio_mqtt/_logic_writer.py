@@ -52,6 +52,7 @@ from .logic._catalogue import is_kind
 from .logic._checks import listed
 from .logic._codec import without_terminator
 from .logic._data import read_data
+from .logic._flags import name_differences
 from .logic._graph_conditions import written_mac
 from .logic._graph_modules import base64_bytes, undecoded_rules
 from .logic._plan_file import Blobs, ModuleWrite, NameRow, base64_text
@@ -133,12 +134,12 @@ class _Module:
 
     @property
     def state(self) -> ModuleState:
-        before = self.write.before
-        if self.held == self.write.after != before:
+        before, after = self.write.before, self.write.after
+        if after != before and _holds(self.held, after):
             return "written"
         if self.held is None or self.unanswered:
             return "unknown"
-        return "unchanged" if self.held == before else "different"
+        return "unchanged" if _holds(self.held, before) else "different"
 
 
 # The modules of a run by factory mac, in the order of the plan.
@@ -414,9 +415,13 @@ class LogicWriter:
         if status.status < 0:
             raise AmpioError(f"{name} ended with error {status.status}")
         module.held = await self._ask(mac)
-        if module.held != module.expected:
-            found = "cannot be read" if module.held is None else "holds other data"
-            raise AmpioError(f"after {name}, module {module.mac} {found}")
+        if module.held is None:
+            raise AmpioError(f"after {name}, module {module.mac} cannot be read")
+        found = _differences(module.held, module.expected)
+        if found:
+            raise AmpioError(
+                f"after {name}, module {module.mac} holds other {listed(found)}"
+            )
         others = {key: other.expected for key, other in run.items() if key != mac}
         device_list = await self._device_list() if others else {}
         for other, expected in others.items():
@@ -430,7 +435,7 @@ class LogicWriter:
         that does not answer is unknown, unless its last answer was what it must
         hold."""
         for mac, module in run.items():
-            if module.held != module.expected:
+            if not _holds(module.held, module.expected):
                 module.held = None
             with contextlib.suppress(AmpioError):
                 module.held = await self._ask(mac)
@@ -670,10 +675,33 @@ def _wrong_in(device_list: Mapping[str, Any], mac: int, expected: Blobs) -> str 
     """What a device list shows for a module instead of ``expected``, or None when
     it shows that."""
     shown = _stored(device_list["devices"], mac)
-    if shown == expected:
-        return None
-    what = "no" if shown is None else "other"
-    return f"the device list shows {what} data for module {written_mac(mac)}"
+    what = "no data"
+    if shown is not None:
+        found = _differences(shown, expected)
+        if not found:
+            return None
+        what = f"other {listed(found)}"
+    return f"the device list shows {what} for module {written_mac(mac)}"
+
+
+def _holds(held: Blobs | None, expected: Blobs) -> bool:
+    """Whether a module that gave ``held`` holds ``expected``."""
+    return held is not None and not _differences(held, expected)
+
+
+def _differences(held: Blobs, expected: Blobs) -> list[str]:
+    """What a message calls each field of ``held`` that is not as in ``expected``.
+    For the channel names it also says which channels differ. Empty when a module
+    that holds the one holds the other."""
+    found = [
+        _FIELDS[field][1]
+        for field in ("conditions", "links")
+        if getattr(held, field) != getattr(expected, field)
+    ]
+    names = name_differences(held.descriptions, expected.descriptions)
+    if names:
+        found.append(f"{_FIELDS['descriptions'][1]} ({', '.join(names)})")
+    return found
 
 
 def _blobs(entry: Mapping[str, Any]) -> Blobs | None:
