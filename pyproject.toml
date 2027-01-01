@@ -8,7 +8,7 @@ dynamic = ["version"]
 description = "Async client for the Ampio Smart Home MQTT protocol"
 readme = "README.md"
 license = { text = "MIT" }
-requires-python = ">=3.13"
+requires-python = ">=3.14.2"
 authors = [{ name = "pszypowicz" }]
 keywords = ["ampio", "mqtt", "home-assistant", "smart-home"]
 dependencies = [

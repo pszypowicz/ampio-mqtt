@@ -131,7 +131,7 @@ def drives(leaf: str, holder: ModuleMap, catalogue: Catalogue) -> bool:
             asked = replace(spec, sub_function=sub_function, params=params)
             try:
                 pack_action(asked, holder, catalogue)
-            except (CompileError, CodecError):
+            except CompileError, CodecError:
                 continue
             return True
     return False

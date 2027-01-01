@@ -12,6 +12,13 @@ The prior 1.x.x stream (`1.0.0` through `1.7.0`) was a development series cut
 while the HA integration was taking shape; it has been retired in favour of the
 explicit beta posture above and is no longer the supported upgrade path.
 
+## Unreleased
+
+### Changed
+
+- **Breaking: the library needs Python 3.14.2 or later.** Home Assistant 2026.3
+  and later need the same version. On an older Python, pip installs 0.83.3.
+
 ## 0.83.3
 
 This release lets `ampio-mqtt logic apply` finish a change that names new flags.

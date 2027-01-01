@@ -613,7 +613,7 @@ def test_a_save_keeps_the_rules_of_a_real_capture() -> None:
             counts["edited in the editor"] += len(chosen)
         try:
             back = restore(live, backup_of(made, before), catalogue)
-        except (CompileError, PlanError):
+        except CompileError, PlanError:
             counts["restores refused"] += 1
             continue
         end = applied(live, back)

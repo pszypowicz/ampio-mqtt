@@ -110,7 +110,7 @@ async def _tcp_probe(address: str, port: int, timeout: float) -> bool:
     try:
         async with asyncio.timeout(timeout):
             _reader, writer = await asyncio.open_connection(address, port)
-    except (OSError, TimeoutError):
+    except OSError, TimeoutError:
         return False
     writer.close()
     with contextlib.suppress(OSError):
