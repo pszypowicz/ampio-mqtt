@@ -1813,3 +1813,45 @@ async def test_the_admin_client_alone_asks_for_the_module_states() -> None:
     finally:
         await admin.disconnect()
         await standard.disconnect()
+
+
+@pytest.mark.virtual_clock
+@pytest.mark.parametrize("turns", range(1, 10))
+async def test_a_connect_canceled_mid_way_sends_no_late_module_update(
+    turns: int,
+) -> None:
+    broker = FakeBroker()
+    client = await _client_with_two_modules(broker)
+    await _report(broker, {101: 0, 102: -1})
+    second = asyncio.create_task(client.connect(timeout=2.0, discovery_timeout=1.0))
+    for _ in range(turns):
+        await asyncio.sleep(0)
+    second.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await second
+    assert client.available is False
+    updates: list[ModuleUpdated] = []
+    client.subscribe(updates.append, of=ModuleUpdated)
+    await asyncio.sleep(60)
+    assert updates == []
+    assert _online(client) == [True, False]
+
+
+@pytest.mark.virtual_clock
+async def test_a_connect_canceled_before_its_turn_keeps_the_silence_rule() -> None:
+    broker = FakeBroker()
+    client = await _client_with_two_modules(broker)
+    try:
+        await _report(broker, {101: 0, 102: -1})
+        # Another lifecycle call holds the lock, so the second connect waits.
+        async with client._connection._lifecycle:
+            second = asyncio.create_task(client.connect())
+            await asyncio.sleep(0)
+            second.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await second
+        assert client.available is True
+        await asyncio.sleep(36)
+        assert _online(client) == [None, None]
+    finally:
+        await client.disconnect()

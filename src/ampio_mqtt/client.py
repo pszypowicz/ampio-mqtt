@@ -1707,6 +1707,10 @@ class AmpioAdminClient(AmpioClient):
             self._status_silence = None
 
     def _forget_module_states(self) -> None:
+        # A session that ends without an availability callback can leave its
+        # timer behind, and a client with no session sends no event.
+        if not self.available:
+            return
         for event in self._store.forget_online().events:
             self._dispatch(event)
 
@@ -1749,17 +1753,6 @@ class AmpioAdminClient(AmpioClient):
         for task in tasks:
             with contextlib.suppress(asyncio.CancelledError):
                 await task
-
-    async def connect(
-        self, *, timeout: float = 15.0, discovery_timeout: float = 8.0
-    ) -> bool:
-        """Connect as :meth:`AmpioClient.connect` does."""
-        # A running session ends first, without an availability callback, so
-        # its silence timer goes here.
-        self._cancel_status_silence()
-        return await super().connect(
-            timeout=timeout, discovery_timeout=discovery_timeout
-        )
 
     async def disconnect(self) -> None:
         """Cancel the refresh task, then the module-list tasks, then close
