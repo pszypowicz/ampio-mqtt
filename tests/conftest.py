@@ -14,7 +14,8 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
-from collections.abc import AsyncIterator
+import selectors
+from collections.abc import AsyncIterator, Callable, Mapping
 from typing import Self, cast
 
 import aiomqtt
@@ -41,6 +42,44 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         action="store_true",
         help="Run integration tests against a local Mosquitto process",
     )
+
+
+class _JumpingSelector(selectors.DefaultSelector):
+    """Moves ``now`` forward where a selector waits for a timeout."""
+
+    now = 0.0
+
+    def select(
+        self, timeout: float | None = None
+    ) -> list[tuple[selectors.SelectorKey, int]]:
+        if timeout is None:
+            return super().select()
+        ready = super().select(0)
+        if not ready:
+            self.now += timeout
+        return ready
+
+
+class VirtualClockLoop(asyncio.SelectorEventLoop):
+    """An event loop whose clock moves only when nothing else is left to run.
+
+    A timeout ends a wait when no answer is on its way, however slow the machine
+    is. Work in another thread or behind a socket does not hold the clock.
+    """
+
+    def __init__(self) -> None:
+        self._virtual = _JumpingSelector()
+        super().__init__(self._virtual)
+
+    def time(self) -> float:
+        return self._virtual.now
+
+
+def pytest_asyncio_loop_factories(
+    item: pytest.Item,
+) -> Mapping[str, Callable[[], asyncio.AbstractEventLoop]]:
+    virtual = item.get_closest_marker("virtual_clock") is not None
+    return {"loop": VirtualClockLoop if virtual else asyncio.new_event_loop}
 
 
 ADMIN_DEVICES_TOPIC = f"ampio/fromDB/{ADMIN_USER}/config/devices"

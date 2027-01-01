@@ -43,7 +43,8 @@ ampio-mqtt = "ampio_mqtt.cli:main"
 [dependency-groups]
 dev = [
   "pytest>=8.0",
-  "pytest-asyncio>=0.23",
+  # Floor: 1.4 has the hook that gives a test its event loop.
+  "pytest-asyncio>=1.4",
   "pytest-cov>=4",
   "mypy>=1.10",
   "pyright==1.1.414",
@@ -99,7 +100,10 @@ ignore = ["ASYNC109"]
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
-markers = ["mqtt: integration tests that require a local Mosquitto process"]
+markers = [
+  "mqtt: integration tests that require a local Mosquitto process",
+  "virtual_clock: async tests whose timeouts do not depend on the machine",
+]
 # The scripts in tools/ import as top-level modules in tests/test_tools.py.
 pythonpath = ["tools"]
 

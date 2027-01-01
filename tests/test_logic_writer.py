@@ -10,6 +10,7 @@ import copy
 import json
 import logging
 import re
+import time
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import replace
 from typing import Any
@@ -104,6 +105,8 @@ from ampio_mqtt.logic import (
 )
 from ampio_mqtt.logic._codec import ConditionRecord
 from ampio_mqtt.models import HIDDEN_FLAG
+
+pytestmark = pytest.mark.virtual_clock
 
 _CONTROL = f"ampio/control/{ADMIN_USER}"
 _REPLIES = f"ampio/fromDB/{ADMIN_USER}"
@@ -1385,6 +1388,12 @@ async def test_each_progress_message_restarts_the_wait() -> None:
     assert (await write(broker, plan(DELETE_0), timeout=0.3)).failure is None
 
 
+async def test_a_stall_of_the_machine_does_not_end_a_wait() -> None:
+    broker = LogicBroker()
+    broker.on[_RULES] = lambda: time.sleep(0.02)
+    assert (await write(broker, plan(DELETE_0), timeout=0.01)).failure is None
+
+
 # --- the read of a module -------------------------------------------------------
 
 
@@ -2014,8 +2023,8 @@ async def test_a_second_cancellation_ends_the_last_read() -> None:
 
     broker.on[_RULES] = stop_answering
     task = asyncio.create_task(write(broker, FULL, timeout=30.0))
-    async with asyncio.timeout(1.0):
-        result = await task
+    result = await task
+    assert asyncio.get_running_loop().time() < 30.0
     assert result.modules == {RELAY: "unknown"}
 
 
