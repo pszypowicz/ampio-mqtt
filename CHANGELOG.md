@@ -12,7 +12,10 @@ The prior 1.x.x stream (`1.0.0` through `1.7.0`) was a development series cut
 while the HA integration was taking shape; it has been retired in favour of the
 explicit beta posture above and is no longer the supported upgrade path.
 
-## Unreleased
+## 0.83.2
+
+This release loads an install that has object groups in Ampio Designer. Before,
+a group whose `url` is null stopped discovery, so `connect()` returned False.
 
 ### Fixed
 
@@ -22,7 +25,13 @@ explicit beta posture above and is no longer the supported upgrade path.
   finished, and every Ampio entity stayed unavailable. A null `url` now reads as
   empty, the same way a null `leafId` does. A value that is neither text nor
   null still refuses the reply. Ordinary objects with no unit still carry a
-  single space.
+  single space (#363).
+- **An object group is not reported as a leafless object.** A group only holds
+  other objects, so no module output drives it and its `leafId` is empty. The
+  library now leaves the group out, the way it leaves out the two system rows.
+  Without this, `AmpioNotConfigured` and the `NotConfigured` event list every
+  group under `leafless`, which asks the installer to repair a row that is not
+  broken. The members of a group load as before.
 
 ## 0.83.1
 

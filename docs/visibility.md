@@ -35,6 +35,15 @@ column of the simulation row. The app flips it through the
 standard account can do all of this. Both rows live outside the room tree, and
 the app-sync catalogue lists them unconditionally.
 
+An object group is not an object either. It only holds other objects. Its
+`typ_komponentu` is `custom`, its `leafId` is empty, and its `url` in
+`data/params_devices` is null. Its `powiazane` field lists the members in the
+same `<linkId>:<objectId>` form. The library drops the group row and does not
+report its empty leaf as a fault. Each member is a catalogue row of its own, and
+the door decides on it alone. A `custom` row that carries a leaf goes through
+the door like any other row. The baseline install has no object group. This
+shape comes from an M-SERV with `serverVersion` 1967.
+
 ## Where the `params` bit semantics come from
 
 The Designer bundle embeds the enum that names every bit of the object `params`

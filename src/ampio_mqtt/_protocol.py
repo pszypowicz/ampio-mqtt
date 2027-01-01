@@ -80,7 +80,22 @@ class ObjectMetadata:
 # The two rows the M-SERV creates itself. Neither is a module output and
 # neither carries a leaf. The store drops both by their type as it reads the
 # catalogue, before the door reads any leaf.
-SYSTEM_ROW_TYPES = frozenset(("detekcja", "symulacja"))
+_SYSTEM_ROW_TYPES = frozenset(("detekcja", "symulacja"))
+
+# A group only holds other objects. No module output drives it, so it carries
+# no leaf. Its members are catalogue rows of their own.
+_OBJECT_GROUP_TYPE = "custom"
+
+
+def reaches_the_door(row: ObjectMetadata) -> bool:
+    """Whether the door decides on this catalogue row.
+
+    False for the system rows and for an object group without a leaf. Their
+    missing leaf is no fault.
+    """
+    if row.typ_komponentu == _OBJECT_GROUP_TYPE:
+        return bool(row.leaf_id)
+    return row.typ_komponentu not in _SYSTEM_ROW_TYPES
 
 
 @dataclass(slots=True)

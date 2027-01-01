@@ -17,8 +17,8 @@ from ampio_mqtt.testing import AdminStore, AmpioStore, apply_reply, build_store
 
 # Live object-group rows from an M-SERV (serverVersion 1967). Designer offers
 # no unit field for a group, so `url` is null. One such row used to refuse the
-# whole params_devices reply. The matching data/devices row is leafless
-# (`leafId` empty, `typ_komponentu` "custom"); every group id shares that
+# whole params_devices reply. The matching data/devices row has an empty
+# `leafId` and the `typ_komponentu` "custom"; every group id shares that
 # shape aside from `id`.
 _OBJECT_GROUP_IDS = (245, 255, 264, 273, 335, 344, 353, 354, 363)
 _OBJECT_GROUP_DEVICES = {
@@ -123,13 +123,13 @@ def test_apply_reply_admits_a_row_through_the_real_door() -> None:
     assert store.objects[41].name == "Lamp"
 
 
-def test_apply_reply_loads_object_group_rows_with_a_null_url_as_leafless() -> None:
+def test_apply_reply_leaves_out_object_group_rows_with_a_null_url() -> None:
     """A null url on an object group must not refuse the params table.
 
     Ordinary objects with no unit carry a single space. Groups carry null,
     and one null used to refuse the whole reply so discovery never finished.
-    The matching data/devices row is a leafless custom object, so the door
-    records it on ``leafless`` and leaves it out of ``objects``.
+    A group only holds other objects, so the store leaves it out of
+    ``objects`` and reports nothing.
     """
     store = build_store(AmpioClient)
     params = json.loads(params_table(*_OBJECT_GROUP_PARAMS))
@@ -137,10 +137,8 @@ def test_apply_reply_loads_object_group_rows_with_a_null_url_as_leafless() -> No
     catalogue = json.loads(
         details(*({"id": oid, **_OBJECT_GROUP_DEVICES} for oid in _OBJECT_GROUP_IDS))
     )
-    events = apply_reply(store, "data_devices", catalogue)
-    expected_leafless = tuple((oid, None) for oid in _OBJECT_GROUP_IDS)
-    assert events == [NotConfigured(leafless=expected_leafless)]
-    assert store.leafless == expected_leafless
+    assert apply_reply(store, "data_devices", catalogue) == []
+    assert store.leafless == ()
     assert store.objects == {}
     assert store.unrecognized == ()
 
