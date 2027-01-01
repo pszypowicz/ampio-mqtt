@@ -20,7 +20,7 @@ explicit beta posture above and is no longer the supported upgrade path.
   a running client was canceled while the old session still closed, the next
   `connect()` came up but read as disconnected. Messages arrived, and every
   command failed with `AmpioConnectionError` until the next reconnect. The next
-  `connect()` or `disconnect()` now waits until the old session has closed
+  `connect()` or `disconnect()` now waits for the old connection loop to finish
   (#382).
 
 ## 0.85.0
