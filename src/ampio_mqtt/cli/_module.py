@@ -11,7 +11,7 @@ import asyncio
 import os
 import re
 import sys
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 
 from ampio_mqtt import (
     AmpioAdminClient,
@@ -189,7 +189,10 @@ async def _restart(
                 _RESTART, f"module {format_mac(args.module)}: {reason}", EXIT_REFUSED
             )
         unread = refused is not None and bool(refused.leafless or refused.unrecognized)
-        text = _describe(module, client.objects.values(), unread=unread)
+        # The broker replays the retained channels at the subscribe, so they come
+        # before the replies that connect() waits for.
+        channels = client.unclaimed_channels(module.mac)
+        text = _describe(module, client.objects.values(), channels, unread=unread)
         if not args.confirm:
             to_stdout(
                 f"{text}The module was not restarted. To restart it, run the "
@@ -237,11 +240,15 @@ def _target(module: AmpioModule) -> tuple[int, int, int]:
 
 
 def _describe(
-    module: AmpioModule, objects: Iterable[AmpioObject], *, unread: bool
+    module: AmpioModule,
+    objects: Iterable[AmpioObject],
+    channels: Mapping[tuple[str, int], str],
+    *,
+    unread: bool,
 ) -> str:
     """The module, what is on, its covers and the limits of this list.
 
-    ``unread`` says that the catalogue holds objects the library cannot read.
+    ``channels`` are the channels without an object. ``unread`` says that the catalogue holds objects the library cannot read.
     """
     own = sorted(
         (obj for obj in objects if obj.address.mac == module.mac),
@@ -251,12 +258,19 @@ def _describe(
     model = module.model or f"type {module.typ_urzadzenia}"
     lines = [f"Module {format_mac(module.mac_global)}{name} ({model})"]
     switched = [obj for obj in own if _can_be_on(obj)]
-    lines += _section("On now", "nothing", [obj for obj in switched if _is_on(obj)])
+    numbered = [
+        f"  {word} {number} (channel only)"
+        for prefix, word in (("o", "output"), ("f", "flag"))
+        for (kind, number), state in sorted(channels.items())
+        if kind == prefix and state not in ("", "0")
+    ]
+    on_now = [_row(obj) for obj in switched if _is_on(obj)] + numbered
+    lines += _section("On now", "nothing", on_now)
     unknown = [obj for obj in switched if obj.state is None]
     if unknown:
-        lines += _section("State not known", "none", unknown)
+        lines += _section("State not known", "none", [_row(obj) for obj in unknown])
     covers = [obj for obj in own if isinstance(obj.kind, OutputKind) and obj.kind.cover]
-    lines += _section("Covers", "none", covers)
+    lines += _section("Covers", "none", [_row(obj) for obj in covers])
     lines.append(
         "Measured on a relay module with protocol 23: after a restart, its "
         "outputs and on/off flags are off, and the positions of its covers are lost."
@@ -267,25 +281,32 @@ def _describe(
     )
     if module.typ_urzadzenia != _MEASURED_TYPE:
         lines.append("Nobody measured the effects on this type of module.")
+    if numbered:
+        lines.append(
+            "An entry with (channel only) is the channel of an on/off output or "
+            "flag. This library reads no object from that channel, so the entry "
+            "has no name."
+        )
     lines.append(
-        "Outputs, flags and covers that are hidden, have no object in the app or "
-        "have a type unknown to this library are not listed."
+        "Covers, dimmed outputs and analog flags that are hidden, have no object in "
+        "the app or have a type unknown to this library are not listed."
     )
     if unread:
         lines.append(
             "Some objects of the installation cannot be read, and they can be on "
-            "this module. They are not listed."
+            "this module. They are not listed by name."
         )
     return "".join(f"{line}\n" for line in lines)
 
 
-def _section(title: str, empty: str, objects: list[AmpioObject]) -> list[str]:
-    if not objects:
-        return [f"{title}: {empty}"]
-    return [f"{title}:"] + [
+def _section(title: str, empty: str, rows: list[str]) -> list[str]:
+    return [f"{title}:", *rows] if rows else [f"{title}: {empty}"]
+
+
+def _row(obj: AmpioObject) -> str:
+    return (
         f"  {plain(obj.name)} (object {obj.id})" if obj.name else f"  object {obj.id}"
-        for obj in objects
-    ]
+    )
 
 
 def _can_be_on(obj: AmpioObject) -> bool:

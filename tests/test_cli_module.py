@@ -77,8 +77,8 @@ Measured on a relay module with protocol 23: after a restart, its outputs and \
 on/off flags are off, and the positions of its covers are lost.
 It then starts its rules again, so a rule can act by itself, for example switch \
 something on.
-Outputs, flags and covers that are hidden, have no object in the app or have a \
-type unknown to this library are not listed.
+Covers, dimmed outputs and analog flags that are hidden, have no object in the \
+app or have a type unknown to this library are not listed.
 """
 _NOT_RESTARTED = (
     "The module was not restarted. To restart it, run the command again with "
@@ -87,7 +87,7 @@ _NOT_RESTARTED = (
 _PREVIEW = _LIST + _NOT_RESTARTED
 _UNREAD = (
     "Some objects of the installation cannot be read, and they can be on this "
-    "module. They are not listed.\n"
+    "module. They are not listed by name.\n"
 )
 
 
@@ -246,6 +246,46 @@ def test_a_name_with_a_line_break_stays_on_its_line(
         '  "Hall\\nCovers: none" (object 11)\n'
         "Covers: none\n"
     )
+
+
+def test_the_preview_lists_channels_without_an_object_by_number(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    broker = _Broker(objects=tuple(obj | {"funkcja": obj["id"]} for obj in _OBJECTS))
+    channels = {"o/11": "1", "o/3": "1", "o/4": "0", "f/13": "1", "f/12": "1"}
+    channels |= {"f/2": "1", "a/1": "100"}  # a cover position
+    for channel, state in channels.items():
+        broker.retained[f"ampio/from/B1D/state/{channel}"] = state.encode()
+    broker.retained["ampio/from/B2D/state/o/5"] = b"1"
+    # The M-SERV answers a request, so its replies come after the replay.
+    replies, broker.scripted_messages = broker.scripted_messages, []
+
+    def answer() -> None:
+        while replies:
+            message = replies.pop(0)
+            broker.deliver(message.topic, message.payload)
+
+    broker.on_request = answer
+    assert _run(broker) == 0
+    out = capsys.readouterr().out
+    assert (
+        "  Hall light (object 11)\n"
+        "  Guests (object 13)\n"
+        "  output 3 (channel only)\n"
+        "  flag 2 (channel only)\n"
+        "  flag 12 (channel only)\n"
+        "Covers:\n"
+    ) in out
+    assert "An entry with (channel only) is " in out
+
+
+def test_a_channel_alone_is_not_shown_as_nothing(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    broker = _Broker(states={})
+    broker.retained["ampio/from/B1D/state/o/3"] = b"1"
+    assert _run(broker) == 0
+    assert "\nOn now:\n  output 3 (channel only)\n" in capsys.readouterr().out
 
 
 def test_an_object_without_a_state_is_listed_as_not_known(

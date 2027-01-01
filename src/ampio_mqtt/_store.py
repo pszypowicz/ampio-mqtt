@@ -704,6 +704,9 @@ class AdminStore(AmpioStore):
         # Each held value keeps the local time it arrived.
         self._pending_raw: dict[tuple[int, str, int], tuple[str, float]] = {}
         self._pending_diagnostics: dict[int, _protocol.ModuleDiagnostics] = {}
+        # The last value of each on/off output (`o`) and flag (`f`) channel in
+        # this session, with or without an object, keyed as the index is.
+        self._channels: dict[tuple[int, str, int], str] = {}
         # The sweep datasets, by object id and by mac.
         # docs/description-records.md.
         self.records: dict[int, DesignerRecord] = {}
@@ -731,6 +734,12 @@ class AdminStore(AmpioStore):
         applied = Applied()
         match msg:
             case _protocol.RawChannelEdge() as edge:
+                if edge.prefix in ("o", "f"):
+                    key = (edge.mac, edge.prefix, edge.channel)
+                    if edge.state:
+                        self._channels[key] = edge.state
+                    else:  # a retained clear
+                        self._channels.pop(key, None)
                 self._apply_raw_channel(edge, applied, retained=retained)
             case _protocol.ColorTempFrame(edges=edges):
                 for edge in edges:
@@ -923,6 +932,19 @@ class AdminStore(AmpioStore):
             unrecognized=self.unrecognized,
             collisions=self.collisions,
         )
+
+    def forget_channels(self) -> None:
+        """Drop the channel values of the last session before the replay."""
+        self._channels.clear()
+        self._pending_raw.clear()
+
+    def unclaimed_channels(self, mac: int) -> dict[tuple[str, int], str]:
+        """The `o` and `f` channels on ``mac`` that route to no object."""
+        return {
+            (prefix, channel): state
+            for (owner, prefix, channel), state in self._channels.items()
+            if owner == mac and (owner, prefix, channel) not in self._input_index
+        }
 
     def module_by_mac(self, mac: int) -> AmpioModule | None:
         """The module row on ``mac``, or None when the list has none."""

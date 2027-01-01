@@ -20,6 +20,12 @@ explicit beta posture above and is no longer the supported upgrade path.
   `AmpioScene.group_id` is an id of the app's room tree, but no public call
   turned it into a name. The new method returns `{group_id: name}` on both
   account types.
+- **`module restart` lists channels without an object (#361).** The list now
+  shows an on/off output or flag that is on also when it has no object in the
+  app, for example `output 3 (channel only)`. Before, the text only said that
+  such outputs and flags are missing. For a consumer,
+  `AmpioAdminClient.unclaimed_channels(mac)` returns the state of each such
+  channel, on or off.
 
 ### Changed
 

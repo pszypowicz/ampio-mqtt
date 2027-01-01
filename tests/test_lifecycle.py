@@ -39,6 +39,7 @@ from conftest import (
     USER,
     FakeBroker,
     Message,
+    catalogue,
     details,
     devices,
     feed,
@@ -1460,6 +1461,38 @@ async def test_a_digest_trigger_keeps_the_live_value_guard() -> None:
         await client.refresh()
         feed(client, ADMIN_STATES_TOPIC, snapshot({"id": 10, "stan_json": stan}))
         assert client.objects[10].state == "0"
+    finally:
+        await client.disconnect()
+
+
+async def test_a_channel_cleared_during_an_outage_is_gone_after_the_reconnect() -> None:
+    broker = FakeBroker()
+    broker.retained = {
+        "ampio/from/CAFE/state/f/1": b"1",
+        "ampio/from/CAFE/state/o/2": b"1",
+    }
+    client = make_admin_client(broker, reconnect_interval=0.001)
+    await client.connect(timeout=2.0, discovery_timeout=0.01)
+    try:
+        await asyncio.sleep(0.01)
+        assert client.unclaimed_channels(0xCAFE) == {("f", 1): "1", ("o", 2): "1"}
+        del broker.retained["ampio/from/CAFE/state/f/1"]
+        announced = []
+
+        def on_event(event: AvailabilityChanged) -> None:
+            if event.available:
+                announced.append(client.unclaimed_channels(0xCAFE))
+
+        client.subscribe(on_event, of=AvailabilityChanged)
+        await client.connect(timeout=2.0, discovery_timeout=0.01)
+        await asyncio.sleep(0.01)
+        assert announced == [{}]
+        assert client.unclaimed_channels(0xCAFE) == {("o", 2): "1"}
+        # An object that claims the channel now does not get the old value.
+        catalogue(
+            client, {"id": 10, "typ_komponentu": "flaga", "leafId": "0_cafe_1_0_0"}
+        )
+        assert client.objects[10].state is None
     finally:
         await client.disconnect()
 
