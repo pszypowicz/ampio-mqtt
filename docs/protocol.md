@@ -115,8 +115,8 @@ the M-SERV replays a scene's actions itself.
 `groups` table, not another scene, and -1 means no room was chosen. The choice
 places the scene for display. It does not scope what the scene can touch,
 because a scene's actions reach any object. `AmpioScene.group_id` carries the
-id, and `fetch_groups()` returns the name for each id. A consumer that files
-scene entities by area needs both.
+id, and `fetch_groups()` returns the names of the groups that the account gets.
+A consumer that files scene entities by area needs both.
 
 ## Module description records (`device_api`)
 
