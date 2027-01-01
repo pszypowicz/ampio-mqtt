@@ -33,6 +33,7 @@ from ampio_mqtt._protocol import (
     DiagnosticsReport,
     EndpointReply,
     ModuleInfo,
+    ModuleStates,
     RawChannelEdge,
     Router,
     SnapshotEntry,
@@ -1143,6 +1144,10 @@ def test_a_logic_table_refuses_a_reply_without_rows(
         ("ampio/from/a/event", "7"),
         ("ampio/fromDB/u/md5/devices", "a" * 32),
         ("device_api/from/list", '{"devices": []}'),
+        (
+            "rpc/v1/ctx/admin/response/com.ampio.mserv.rpc.mqtt.restricted",
+            '{"method": "devices_status", "params": [{"macProd": 1, "state": 0}]}',
+        ),
     ],
 )
 def test_a_base_router_routes_no_admin_shape(topic: str, payload: str) -> None:
@@ -1316,3 +1321,35 @@ def test_a_module_read_routes_to_its_uptime(
     router = Router("admin", ADMIN_ENDPOINTS, admin=True)
     assert router.route("device_api/from/C0DE/info", payload) == expected
     assert Router("u", ENDPOINTS).route("device_api/from/C0DE/info", payload) is None
+
+
+STATES = "rpc/v1/ctx/admin/response/com.ampio.mserv.rpc.mqtt.restricted"
+
+
+def _status(*params: object, method: str = "devices_status") -> str:
+    return json.dumps({"jsonrpc": "2.0", "method": method, "params": list(params)})
+
+
+def test_module_states_route_ok() -> None:
+    """One message as M-SERV 1865 sends it, cut to two modules."""
+    payload = _status(
+        {"macProd": 48770, "taskCntr": 0, "state": -1},
+        {"macProd": 47846, "taskCntr": 0, "state": 0},
+    )
+    assert _route(STATES, payload) == ModuleStates({48770: -1, 47846: 0})
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        "not json",
+        _status({"macProd": 1, "state": 0}, method="device_info"),
+        '{"method": "devices_status", "params": {"macProd": 1, "state": 0}}',
+        _status({"macProd": 1, "state": 0}, {"macProd": 2}),
+        _status({"macProd": 1, "state": 0}, {"macProd": "2", "state": 0}),
+        _status({"macProd": 1, "state": True}),
+        _status("x"),
+    ],
+)
+def test_module_states_route_malformed(payload: str) -> None:
+    assert _route(STATES, payload) is None
