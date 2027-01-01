@@ -12,6 +12,17 @@ The prior 1.x.x stream (`1.0.0` through `1.7.0`) was a development series cut
 while the HA integration was taking shape; it has been retired in favour of the
 explicit beta posture above and is no longer the supported upgrade path.
 
+## Unreleased
+
+### Fixed
+
+- **A module that still sends no longer stays offline in `AmpioModule.online`.**
+  A module that 12 state messages in a row leave out read False, also if its
+  values kept arriving. One live message after the first of them now gives None,
+  because the M-SERV gives no verdict on the module. A module that sends rarely
+  can still read False until that message. An explicit offline state from the
+  M-SERV gives False as before (#383).
+
 ## 0.85.0
 
 This release tells if a bus module runs. A dead module keeps its last values on
