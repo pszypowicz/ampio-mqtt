@@ -7,7 +7,9 @@ follows the updates the same catalogue reply produced, and
 ``AvailabilityChanged(False)`` precedes a terminal ``AuthFailed`` /
 ``ConnectionDied``. A held retained value that the reply makes routable is
 not one of those updates. It carries an earlier message's value, and it
-lands after the removals of its batch, never for a removed id.
+lands after the removals of its batch, never for a removed id. An object that
+the reply moves to another channel gets the value of that channel in its own
+update instead.
 Every class is a frozen dataclass, so a ``match``
 statement destructures them positionally and instances compare by value.
 Update and removal events carry a snapshot taken as the change was

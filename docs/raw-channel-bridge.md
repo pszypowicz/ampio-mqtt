@@ -29,7 +29,8 @@ for that reason. The broker replays retained values into a QoS 1 subscription
 through a queue of 1000 messages per client. The `f` prefix alone holds more
 values than that on the baseline install. A QoS 0 subscription takes no queue
 slot, so its replay is complete. A raw edge lost on a socket drop returns with
-the next replay, because every channel is retained.
+the next replay, because every channel is retained. A new session starts with no
+raw-owned object, and the replay marks each one again.
 
 The replay arrives before the catalogues can build that index. The broker sends
 it within a second of the subscribe, and a catalogue reply is later. So the
@@ -52,7 +53,7 @@ not have. An object that the library reads from another topic, such as a dimmer,
 an open-collector output or a cover, does not claim the `o` channel. That
 channel can therefore be in the map although the output has an object.
 
-The broker sends an empty payload when a retained channel value is removed. The
+The broker sends an empty payload when a retained `state` value is removed. The
 payload carries no state, so the object keeps its value and returns to the
 per-object path. It is also no sign that the module is alive, so `last_seen`
 does not change.

@@ -1671,9 +1671,9 @@ class AmpioAdminClient(AmpioClient):
     def _handle_availability(self, available: bool) -> None:
         """Start a session or end one, then tell the listeners.
 
-        A new session drops the channel values and the absence counts of the
-        last one, and starts the wait for the module-state messages. The
-        ``online`` verdicts stay.
+        A new session drops the raw values, the raw ownership and the absence
+        counts of the last one, and starts the wait for the module-state
+        messages. The ``online`` verdicts stay.
         """
         if available:
             self._store.forget_channels()

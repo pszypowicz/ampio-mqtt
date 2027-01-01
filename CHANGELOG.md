@@ -34,8 +34,8 @@ explicit beta posture above and is no longer the supported upgrade path.
   the raw channels now takes the last value of its new channel. In all other
   cases, its state is None until the next report (#379).
 - **An object no longer gets an empty state when the broker drops its channel.**
-  It keeps its value, and the next report or state snapshot can change it again
-  (#379).
+  It keeps its value, and the next report or state snapshot can change it again.
+  The same holds if the value was dropped while the connection was down (#379).
 
 ## 0.85.0
 
