@@ -1541,6 +1541,36 @@ async def test_a_channel_cleared_during_an_outage_is_gone_after_the_reconnect() 
         await client.disconnect()
 
 
+@pytest.mark.virtual_clock
+async def test_an_object_whose_channel_left_during_an_outage_takes_reports() -> None:
+    """The replay no longer carries the channel, so the raw path lets go."""
+    broker = FakeBroker()
+    client = make_admin_client(broker, reconnect_interval=0.001)
+    topic = "ampio/from/CAFE/state/f/3"
+    broker.retained = {topic: b"1"}
+    await client.connect(timeout=2.0, discovery_timeout=0.01)
+    try:
+        catalogue(
+            client,
+            {
+                "id": 10,
+                "typ_komponentu": "flaga",
+                "funkcja": 3,
+                "leafId": "0_cafe_1_0_2",
+            },
+        )
+        await asyncio.sleep(0.01)
+        assert client.objects[10].state == "1"
+        del broker.retained[topic]
+        await _reconnect(client, broker)
+        report = json.dumps({"state": "0", "on": 1_700_000_000_000})
+        broker.deliver(f"ampio/fromDB/{ADMIN_USER}/ob/10/state", report)
+        await asyncio.sleep(0.01)
+        assert client.objects[10].state == "0"
+    finally:
+        await client.disconnect()
+
+
 async def test_the_retained_replay_seeds_again_after_a_reconnect() -> None:
     """A (re)connect refreshes the catalogues itself, and the broker then
     replays the retained digest. That replay seeds a fresh comparison

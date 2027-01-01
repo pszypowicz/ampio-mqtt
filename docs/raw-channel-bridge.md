@@ -29,26 +29,34 @@ for that reason. The broker replays retained values into a QoS 1 subscription
 through a queue of 1000 messages per client. The `f` prefix alone holds more
 values than that on the baseline install. A QoS 0 subscription takes no queue
 slot, so its replay is complete. A raw edge lost on a socket drop returns with
-the next replay, because every channel is retained.
+the next replay, because every channel is retained. A new session starts with no
+raw-owned object, and the replay marks each one again.
 
 The replay arrives before the catalogues can build that index. The broker sends
 it within a second of the subscribe, and a catalogue reply is later. So the
 store holds a replayed value whose channel it cannot route yet. It keys the held
 value the way the index keys it. It folds the held values in as soon as the
 catalogue builds the routing. Because the replay arrives first, a bridged object
-whose channel the replay carries holds its value and its raw ownership when
-`connect()` returns True. The bridge is live from the first connect rather than
-from the first press. A **live** frame for a channel no object exposes replaces
-a replay held for that channel, so a held value is never older than the
-channel's latest frame. With no replay held, the live frame drops.
+whose channel the replay carries holds its value and its raw ownership when the
+first `connect()` of a client returns True. The bridge is live from the first
+connect rather than from the first press. A **live** frame for a channel no
+object exposes replaces a replay held for that channel, so a held value is never
+older than the channel's latest frame. With no replay held, an object that the
+catalogue adds later does not get the live frame.
 
-The admin store also keeps the last value of each `o` and `f` channel of the
-session, with or without an object. `AmpioAdminClient.unclaimed_channels(mac)`
-returns the ones that route to no object, so a consumer can show an output or a
-flag that the app does not have. An object that the library reads from another
-topic, such as a dimmer, an open-collector output or a cover, does not claim the
-`o` channel. That channel can therefore be in the map although the output has an
-object.
+The admin store also keeps the last value of each raw channel of the session,
+with or without an object. If a Designer save moves an object to another channel
+that has a value, the object takes that value and becomes raw-owned.
+`AmpioAdminClient.unclaimed_channels(mac)` returns the `o` and `f` channels that
+route to no object, so a consumer can show an output or a flag that the app does
+not have. An object that the library reads from another topic, such as a dimmer,
+an open-collector output or a cover, does not claim the `o` channel. That
+channel can therefore be in the map although the output has an object.
+
+The broker sends an empty payload when a retained `state` value is removed. The
+payload carries no state, so the object keeps its value and returns to the
+per-object path. It is also no sign that the module is alive, so `last_seen`
+does not change.
 
 An input whose module publishes no raw state (the M-SERV's own virtual objects)
 never becomes raw-owned. It lives on the per-object path with snapshot resync,

@@ -98,7 +98,9 @@ lands after the removals of its batch. One reply can therefore dispatch
 `ObjectAdded`, then `ObjectRemoved`, then `ObjectUpdated`. The trailing update
 carries an earlier raw message that only the fresh routing table can place, so
 it is not an update the reply produced. It never names an id the same batch
-removed, because the routing table drops an evicted object first.
+removed, because the routing table drops an evicted object first. An object that
+the reply moves to another channel is different. Its own `ObjectUpdated` carries
+the last value of the new channel, so that value comes before the removals.
 
 An evicted object that later reappears follows the same first-event rule as
 initial discovery. The eviction dispatches `ObjectRemoved`. The catalogue reply

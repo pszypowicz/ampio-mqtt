@@ -89,6 +89,17 @@ Both tiers subscribe to the two pushed tables as their catalogue pair. Each push
 is parsed like a reply, and the save shows at once as `ObjectAdded`,
 `ObjectUpdated`, or `ObjectRemoved`.
 
+A save can move an object to another channel. The state that the library holds
+then belongs to the old channel, and the push carries no new one. The library
+sets `state`, `updated_at` and the other live fields to None, and the next
+report for the object fills them. On `AmpioAdminClient`, an object with a raw
+channel takes the last value of its new channel instead, if that channel has one
+in this session (see [`raw-channel-bridge.md`](raw-channel-bridge.md)). The
+`ObjectUpdated` of the move carries the result. If the library finds the move in
+a refresh, for example after a reconnect, an object without a raw value takes
+its state from that refresh. The state is the `data/states` row of the object or
+a later live report.
+
 The M-SERV never pushes the module list. The admin client also subscribes to the
 retained `md5/devices` and `md5/params_devices` digests, and a digest that
 differs from its seed re-requests `config/devices`. The broker replays each

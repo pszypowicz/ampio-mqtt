@@ -758,6 +758,210 @@ def test_a_moved_leaf_returns_the_object_to_per_object_updates() -> None:
     assert store.objects[41].state == "0"
 
 
+def _wej_row(oid: int, funkcja: int) -> dict:
+    """One digital input row on the module at 0xCAFE."""
+    return {
+        "id": oid,
+        "typ_komponentu": "wej",
+        "interpretacja": funkcja,
+        "funkcja": funkcja,
+        "leafId": f"0_cafe_2_0_{funkcja - 1}",
+        "opis_menu": "In",
+    }
+
+
+_MOVES = [
+    pytest.param(
+        _flaga_row(70, 1), _flaga_row(70, 2), "state/f/2", "1", "1", id="flag"
+    ),
+    pytest.param(_wej_row(70, 1), _wej_row(70, 2), "state/i/2", "1", "1", id="input"),
+    pytest.param(
+        {**_wej_row(70, 1), "typ_komponentu": "przekaznik", "leafId": "0_cafe_257_2_0"},
+        {**_wej_row(70, 2), "typ_komponentu": "przekaznik", "leafId": "0_cafe_257_2_1"},
+        "state/o/2",
+        "1",
+        "1",
+        id="output",
+    ),
+    pytest.param(
+        {**_wej_row(70, 1), "typ_komponentu": "przekaznik", "leafId": "0_cafe_67_0_0"},
+        {**_wej_row(70, 2), "typ_komponentu": "przekaznik", "leafId": "0_cafe_67_0_1"},
+        "state/a/2",
+        "255",
+        "255",
+        id="open collector",
+    ),
+    pytest.param(
+        _ledww_row(70, 1),
+        _ledww_row(70, 4),
+        "b/63",
+        '{"d":[254,99,84,85]}',
+        str(84 | 85 << 8),
+        id="color temperature",
+    ),
+]
+
+
+@pytest.mark.parametrize("retained", [True, False])
+@pytest.mark.parametrize(("before", "after", "topic", "payload", "state"), _MOVES)
+def test_a_moved_object_takes_the_value_of_its_new_channel(
+    monkeypatch: pytest.MonkeyPatch,
+    before: dict,
+    after: dict,
+    topic: str,
+    payload: str,
+    state: str,
+    retained: bool,
+) -> None:
+    """The value keeps its receive time, and one event carries the change."""
+    store = _store()
+    _feed_catalogue(store, before)
+    _apply(store, STATES_TOPIC, _snapshot("9", 1_700_000_000_000, oid=70))
+    monkeypatch.setattr(time, "time", lambda: 100.0)
+    _apply(store, f"ampio/from/CAFE/{topic}", payload, retained=retained)
+    monkeypatch.setattr(time, "time", lambda: 200.0)
+    applied = _feed_catalogue(store, after)
+    assert [(obj.state, obj.updated_at) for obj in _updated(applied)] == [
+        (state, 100.0)
+    ]
+    # The new channel owns the object, so its per-object echo adds nothing.
+    assert _updated(_apply(store, f"ampio/fromDB/{USER}/ob/70/state", _push("9"))) == []
+
+
+@pytest.mark.parametrize("make_store", [_store, _app_store])
+def test_a_moved_object_without_a_known_value_holds_none(
+    make_store: Callable[[], AmpioStore],
+) -> None:
+    """The held seed belongs to the old channel, so no later catalogue push
+    brings it back. The next report for the object sets the state."""
+    store = make_store()
+    _feed_catalogue(store, _flaga_row(70, 1))
+    _apply(store, STATES_TOPIC, _snapshot("1", 1_700_000_000_000, oid=70))
+    applied = _feed_catalogue(store, _flaga_row(70, 2))
+    assert [(obj.state, obj.updated_at) for obj in _updated(applied)] == [(None, None)]
+    _feed_catalogue(store, {**_flaga_row(70, 2), "opis_menu": "renamed"})
+    assert store.objects[70].state is None
+    _apply(store, f"ampio/fromDB/{USER}/ob/70/state", _push("0", 1_600_000_000_000))
+    assert store.objects[70].state == "0"
+
+
+def test_a_moved_cover_drops_every_live_field_of_the_old_channel() -> None:
+    store = _store()
+    row = {"id": 70, "typ_komponentu": "roleta_lamelki", "leafId": "0_cafe_5_0_0"}
+    _feed_catalogue(store, row)
+    push = {"state": "40", "lammel": "30", "block": 3, "on": 1_700_000_000_000}
+    _apply(store, f"ampio/fromDB/{USER}/ob/70/state", json.dumps(push))
+    held = store.objects[70]
+    assert (held.state, held.lammel, held.block) == ("40", 30, 3)
+    _feed_catalogue(store, {**row, "leafId": "0_cafe_5_0_1"})
+    moved = store.objects[70]
+    assert (moved.state, moved.lammel, moved.block) == (None, None, None)
+
+
+@pytest.mark.parametrize("make_store", [_store, _app_store])
+@pytest.mark.parametrize("snapshot_first", [True, False])
+def test_an_object_moved_during_a_refresh_takes_the_new_snapshot(
+    make_store: Callable[[], AmpioStore], snapshot_first: bool
+) -> None:
+    store = make_store()
+    store.begin_refresh()
+    _feed_catalogue(store, _flaga_row(70, 1))
+    _apply(store, STATES_TOPIC, _snapshot("0", 1_800_000_000_000, oid=70))
+    store.begin_refresh()
+    steps = [
+        lambda: _apply(store, STATES_TOPIC, _snapshot("1", 1_700_000_000_000, oid=70)),
+        lambda: _feed_catalogue(store, _flaga_row(70, 2)),
+    ]
+    for step in steps if snapshot_first else reversed(steps):
+        step()
+    assert store.objects[70].state == "1"
+
+
+@pytest.mark.parametrize("make_store", [_store, _app_store])
+def test_a_push_during_a_refresh_outlives_the_move(
+    make_store: Callable[[], AmpioStore],
+) -> None:
+    """The save came before the refresh, so the push is for the new channel."""
+    store = make_store()
+    _feed_catalogue(store, _flaga_row(70, 1))
+    store.begin_refresh()
+    _apply(store, STATES_TOPIC, _snapshot("0", 1_700_000_000_000, oid=70))
+    _apply(store, f"ampio/fromDB/{USER}/ob/70/state", _push("1", 1_800_000_000_000))
+    _feed_catalogue(store, _flaga_row(70, 2))
+    assert store.objects[70].state == "1"
+    # The refresh is over, so the next move clears the value.
+    _feed_catalogue(store, _flaga_row(70, 3))
+    assert store.objects[70].state is None
+
+
+def test_a_push_during_a_refresh_outlives_a_raw_value_of_the_old_channel() -> None:
+    """The raw path owns the object until the catalogue brings the move."""
+    store = _store()
+    _feed_catalogue(store, _flaga_row(70, 1))
+    store.begin_refresh()
+    _apply(store, "ampio/from/CAFE/state/f/1", "0", retained=True)
+    _apply(store, STATES_TOPIC, _snapshot("0", 1_700_000_000_000, oid=70))
+    _apply(store, f"ampio/fromDB/{USER}/ob/70/state", _push("1", 1_800_000_000_000))
+    _apply(store, "ampio/from/CAFE/state/f/1", "0")
+    assert store.objects[70].state == "0"
+    _feed_catalogue(store, _flaga_row(70, 2))
+    assert store.objects[70].state == "1"
+
+
+def test_a_held_value_reaches_an_object_whose_number_alone_changed() -> None:
+    """The leaf stays, so this is no move, and the object owns a raw value."""
+    store = _store()
+    _feed_catalogue(store, _flaga_row(70, 1))
+    _apply(store, "ampio/from/CAFE/state/f/1", "1")
+    _apply(store, "ampio/from/CAFE/state/f/2", "0", retained=True)
+    _feed_catalogue(store, {**_flaga_row(70, 1), "funkcja": 2}, _flaga_row(71, 2))
+    assert [store.objects[oid].state for oid in (70, 71)] == ["0", "0"]
+
+
+def test_a_moved_raw_value_outlives_an_older_snapshot() -> None:
+    store = _store()
+    _feed_catalogue(store, _flaga_row(70, 1))
+    store.begin_refresh()
+    _apply(store, STATES_TOPIC, _snapshot("0", 1_700_000_000_000, oid=70))
+    _apply(store, "ampio/from/CAFE/state/f/2", "1")
+    _feed_catalogue(store, _flaga_row(70, 2))
+    _apply(store, "ampio/from/CAFE/state/f/2", "")
+    _feed_catalogue(store, {**_flaga_row(70, 2), "opis_menu": "renamed"})
+    assert store.objects[70].state == "1"
+
+
+def test_a_cleared_channel_keeps_the_value_and_frees_the_object() -> None:
+    """The broker sends an empty payload when a retained value is removed. It
+    carries no state and says nothing about the module."""
+    store = _panel_store()
+    _apply(store, "ampio/from/CAFE/state/f/32", "1", retained=True)
+    applied = _apply(store, "ampio/from/CAFE/state/f/32", "")
+    assert applied.events == []
+    assert store.objects[50].state == "1"
+    assert store.modules[7].last_seen is None
+    store.begin_refresh()
+    _apply(store, STATES_TOPIC, _snapshot("0", 1_700_000_000_000, oid=50))
+    assert store.objects[50].state == "0"
+
+
+def test_a_cleared_channel_keeps_its_value_over_an_older_seed() -> None:
+    store = _panel_store()
+    _apply(store, STATES_TOPIC, _snapshot("0", 1_700_000_000_000, oid=50))
+    _apply(store, "ampio/from/CAFE/state/f/32", "1")
+    _apply(store, "ampio/from/CAFE/state/f/32", "")
+    _feed_catalogue(store, {**_flaga_row(50, 32), "opis_menu": "renamed"})
+    assert store.objects[50].state == "1"
+
+
+def test_a_cleared_channel_gives_nothing_to_an_object_that_claims_it_later() -> None:
+    store = _store()
+    _apply(store, "ampio/from/CAFE/state/f/32", "1", retained=True)
+    _apply(store, "ampio/from/CAFE/state/f/32", "")
+    _feed_catalogue(store, _flaga_row(50, 32))
+    assert store.objects[50].state is None
+    assert 50 not in store._raw_owned
+
+
 def test_begin_refresh_lets_the_snapshot_resync_a_locally_stamped_value() -> None:
     """A raw edge is the one report with no stamp of its own, so its value
     carries this process's clock. A new request cycle proves the next
@@ -3194,6 +3398,15 @@ def test_a_retained_replay_does_not_speak_against_an_absence() -> None:
     store = _absent_module_store()
     _report(store, {101: 0})
     _apply(store, "ampio/from/B/b/4F", _HEALTH, retained=True)
+    for _ in range(11):
+        _report(store, {101: 0})
+    assert _states(store)[0xB] is False
+
+
+def test_a_cleared_channel_does_not_speak_against_an_absence() -> None:
+    store = _absent_module_store()
+    _report(store, {101: 0})
+    _apply(store, "ampio/from/B/state/f/1", "")
     for _ in range(11):
         _report(store, {101: 0})
     assert _states(store)[0xB] is False
