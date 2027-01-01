@@ -52,7 +52,7 @@ _CODES: Mapping[str, tuple[Severity, bool]] = {
 _RESTARTING = frozenset({"counter", "differentPrevState", "belowTime", "differentPrev"})
 # An event number from this one up fires an integration.
 INTEGRATION_EVENTS = 60000
-# The event that the M-SERV raises when a client asks it for a refresh.
+# The event that the M-SERV raises at a `states` request (docs/bus-events.md).
 REFRESH_EVENT = 254
 # The start of every leaf key in the CAN mac group.
 _CAN_LEAF = f"leaf_{CAN_GROUP}_"

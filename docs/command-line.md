@@ -172,6 +172,10 @@ The snapshot holds the integration secrets verbatim, so keep the file private.
 [designer-logic.md](designer-logic.md#the-snapshot) describes the snapshot
 format.
 
+The command changes no rule and sends no command to an object. But it asks for
+the state of every object when it connects, so the M-SERV raises
+[bus event 254](bus-events.md). A rule that hears this event runs.
+
 | Flag               | Default                                                                      | Meaning                                                            |
 | ------------------ | ---------------------------------------------------------------------------- | ------------------------------------------------------------------ |
 | `--host`           | `AMPIO_HOST`                                                                 | Broker host. The command also downloads the bundle from this host. |
@@ -261,6 +265,7 @@ ampio-mqtt logic check --graph graph.json --out findings.json
 
 `logic analyze` captures the Designer logic from the live M-SERV, decodes it and
 checks it in one run. It connects to the broker as the administrator account.
+Like `logic snapshot`, it makes the M-SERV raise [bus event 254](bus-events.md).
 The command does these steps in this order:
 
 1. It downloads the web bundle from the host and keeps a copy in the cache.
@@ -643,7 +648,7 @@ not listed.
 The list shows the last states that the M-SERV reported, so a module that
 restarted a moment ago can differ. If some objects of the installation cannot be
 read, the command says that they can be on this module. The command asks for the
-object list when it connects, so the M-SERV raises
+state of every object when it connects, so the M-SERV raises
 [bus event 254](bus-events.md).
 
 Without `--confirm`, the command does not send the restart message, and the exit
