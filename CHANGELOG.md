@@ -16,6 +16,18 @@ explicit beta posture above and is no longer the supported upgrade path.
 
 ### Fixed
 
+- **A canceled `connect()` no longer breaks the next one.** If a `connect()` on
+  a running client was canceled while the old session still closed, the next
+  `connect()` came up but read as disconnected. Messages arrived, and every
+  command failed with `AmpioConnectionError` until the next reconnect. The next
+  `connect()` or `disconnect()` now waits for the old connection loop to finish
+  (#382).
+- **A module that still sends no longer stays offline in `AmpioModule.online`.**
+  A module that 12 state messages in a row leave out read False, also if its
+  values kept arriving. If a live message arrives after the first of them, the
+  next state message now gives None, because the M-SERV gives no verdict on the
+  module. A module that sends rarely can still read False until then. An
+  explicit offline state from the M-SERV gives False as before (#383).
 - **A moved object no longer shows the state of its old channel.** If a Designer
   save moved an object to another channel, the object kept its old state until
   the next report. On `AmpioAdminClient`, an object that the library reads from

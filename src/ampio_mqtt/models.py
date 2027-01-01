@@ -683,8 +683,9 @@ class AmpioModule:
     temperature: float | None = None  # °C
     # Whether the module runs, from the M-SERV's `devices_status` message. True
     # means it reports the module as running. False means it reports the module
-    # as offline, or left it out of a run of messages. None means no verdict:
-    # no message decided one, the messages stopped, or the row is the M-SERV's
+    # as offline, or left it out of a run of messages while the module was
+    # silent. None means no verdict: no message decided one, the messages
+    # stopped, they leave out a module that sends, or the row is the M-SERV's
     # own or is outside CAN group 0.
     online: bool | None = None
 

@@ -43,10 +43,19 @@ from .models import (
 
 _LOGGER = logging.getLogger(__name__)
 
-# The state messages in a row that must leave a module out before it reads as
-# offline. A module that was dead when the M-SERV's daemon started is never
-# listed, so leaving it out is the only sign of it.
+# The state messages in a row that must leave a silent module out before it
+# reads as offline. A module that was dead when the M-SERV's daemon started is
+# never listed, so leaving it out is the only sign of it.
 ABSENT_MESSAGES: Final = 12
+
+
+@dataclass(slots=True)
+class _Absence:
+    """A run of state messages that leave one module out."""
+
+    messages: int = 0
+    # Whether the module sent a live message since the run began.
+    heard: bool = False
 
 
 def _on_can_bus(module: AmpioModule) -> bool:
@@ -738,8 +747,9 @@ class AdminStore(AmpioStore):
         # Each held value keeps the local time it arrived.
         self._pending_raw: dict[tuple[int, str, int], tuple[str, float]] = {}
         self._pending_diagnostics: dict[int, _protocol.ModuleDiagnostics] = {}
-        # The state messages in a row that left a module out, by factory mac.
-        self._absences: dict[int, int] = {}
+        # The current run of state messages that leave a module out, by
+        # factory mac.
+        self._absences: dict[int, _Absence] = {}
         # The last value of each raw channel in this session and the local
         # time it arrived, with or without an object, keyed as the index is.
         self._channels: dict[tuple[int, str, int], tuple[str, float]] = {}
@@ -903,11 +913,11 @@ class AdminStore(AmpioStore):
             module = self.modules.pop(mid)
             self._drop_module_datasets(module.mac)
             applied.events.append(ModuleRemoved(module))
-        # A count belongs to hardware on the bus. Hardware that leaves it starts
+        # A run belongs to hardware on the bus. Hardware that leaves it starts
         # from zero when it returns.
         on_bus = {m.mac_global for m in self.modules.values() if _on_can_bus(m)}
         self._absences = {
-            mac: count for mac, count in self._absences.items() if mac in on_bus
+            mac: run for mac, run in self._absences.items() if mac in on_bus
         }
         if changed or evicted:
             self._rebuild_indexes(applied)
@@ -923,7 +933,8 @@ class AdminStore(AmpioStore):
         A state other than running or offline keeps the last verdict. An absence
         counts only in a message that has a running CAN module. A message with
         none says nothing about the modules it leaves out, and it ends every
-        run of absences.
+        run of absences. A module that sent a live message during its run has
+        no verdict instead of an offline one.
         """
         rows = [(mid, m) for mid, m in self.modules.items() if _on_can_bus(m)]
         any_running = any(states.get(m.mac_global) == 0 for _, m in rows)
@@ -936,8 +947,9 @@ class AdminStore(AmpioStore):
             if state is None:
                 if not any_running:
                     continue
-                self._absences[mac] = self._absences.get(mac, 0) + 1
-                if self._absences[mac] >= ABSENT_MESSAGES:
+                run = self._absences.setdefault(mac, _Absence())
+                run.messages += 1
+                if run.messages >= ABSENT_MESSAGES:
                     verdicts[mac] = False
             else:
                 self._absences.pop(mac, None)
@@ -945,8 +957,11 @@ class AdminStore(AmpioStore):
                     verdicts[mac] = True
                 elif state == -1:
                     verdicts[mac] = False
+        heard = {mac for mac, run in self._absences.items() if run.heard}
         for mid, module in rows:
             online = verdicts.get(module.mac_global, module.online)
+            if online is False and module.mac_global in heard:
+                online = None
             if online != module.online:
                 module = replace(module, online=online)
                 self.modules[mid] = module
@@ -1038,15 +1053,14 @@ class AdminStore(AmpioStore):
             if retained:
                 self._pending_diagnostics[mac] = diagnostics
             return
-        previous = self.modules[mid]
-        module = replace(
-            previous,
+        self.modules[mid] = replace(
+            self.modules[mid],
             supply_voltage=diagnostics.supply_voltage,
             temperature=diagnostics.temperature,
-            last_seen=previous.last_seen if retained else time.time(),
         )
-        self.modules[mid] = module
-        applied.events.append(ModuleUpdated(module))
+        if not retained:
+            self._touch_module(mac)
+        applied.events.append(ModuleUpdated(self.modules[mid]))
 
     # --- helpers ----------------------------------------------------------
 
@@ -1085,11 +1099,17 @@ class AdminStore(AmpioStore):
         definition received "now". Snapshot and catalogue seeds do not touch
         this - they replay DB state that may be arbitrarily old, which says
         nothing about whether the module is alive. A mac the module list
-        does not carry touches nothing.
+        does not carry touches nothing. A run of absences that has begun
+        records the evidence too.
         """
         mid = self._module_id_by_mac.get(mac)
-        if mid is not None:
-            self.modules[mid] = replace(self.modules[mid], last_seen=time.time())
+        if mid is None:
+            return
+        module = self.modules[mid]
+        self.modules[mid] = replace(module, last_seen=time.time())
+        run = self._absences.get(module.mac_global)
+        if run is not None:
+            run.heard = True
 
     def _rebuild_indexes(self, applied: Applied) -> None:
         """Rebuild the raw routing: `(address.mac, prefix, funkcja)` to the

@@ -136,9 +136,10 @@ class Connection:
         self._fatal_message: str | None = None
         self._available = False
         self._stop = False
-        # Set by close() before it cancels the runner, so the teardown's
+        # Set by _shutdown() before it cancels the runner, so the teardown's
         # availability drop is recognizably consumer-initiated however the
-        # cancellation surfaces through aiomqtt's cleanup.
+        # cancellation surfaces through aiomqtt's cleanup. open() clears it
+        # once that runner has finished.
         self._closing = False
 
     @property
@@ -247,19 +248,26 @@ class Connection:
             await self._shutdown()
 
     async def _shutdown(self) -> None:
-        """Reap the runner; the lock-holding half of ``close()``."""
-        self._closing = True
+        """Reap the runner; the lock-holding half of ``close()``.
+
+        If a cancel lands here while the runner closes its session, the next
+        call waits for the same runner. It does not cancel the runner again,
+        because that would cut the close short.
+        """
+        already_closing, self._closing = self._closing, True
         self._stop = True
-        runner, self._runner = self._runner, None
+        runner = self._runner
         if runner is None:
             return
-        runner.cancel()
+        if not already_closing:
+            runner.cancel()
         # `asyncio.wait` leaves the runner's own cancellation on the finished
         # task instead of raising it here. `await runner` cannot tell that
         # apart from a second cancel landing on this task, and swallowing that
         # second cancel would let this return as if the reap had finished on
         # its own terms.
         await asyncio.wait([runner])
+        self._runner = None
 
     async def publish(self, topic: str, payload: bytes) -> None:
         """Publish at QoS 1, returning once the broker acknowledges it.

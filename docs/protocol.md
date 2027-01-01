@@ -199,6 +199,10 @@ give one mac two different states also refuse it.
 - A module that 12 messages in a row leave out gives False. Only a message that
   has a running CAN module counts. A valid message without one starts the count
   again.
+- A module that sends is not dead, although the messages leave it out. If a live
+  message moves its `last_seen` after the first of these messages, the 12 give
+  None. A False that it has already becomes None with the next message. This
+  holds until a message lists the module or the count starts again.
 - After 35 seconds without a valid message on a live connection, every verdict
   is None.
 - A reconnect keeps the verdicts. It starts the count of 12 and the 35 seconds

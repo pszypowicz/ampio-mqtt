@@ -3276,6 +3276,119 @@ def test_the_mserv_row_and_a_row_outside_can_stay_unknown() -> None:
     assert _states(store) == {1: None, 0xB: None, 0xA: True}
 
 
+_HEALTH = '{"d":[254,79,63,142],"m":11}'
+_LIVE = [
+    pytest.param("ampio/from/B/b/4F", _HEALTH, id="diagnostics"),
+    pytest.param("ampio/from/B/state/f/1", "1", id="raw edge"),
+    pytest.param(f"ampio/fromDB/{USER}/ob/10/state", _push("1"), id="object push"),
+]
+
+
+def _absent_module_store() -> AdminStore:
+    """Two modules and one flag object on 0xB, which the reports leave out."""
+    store = _store()
+    _apply(store, DEVICES_TOPIC, _devices(0xA, 0xB))
+    _feed_catalogue(store, _flaga_row(10, 1, mac=0xB))
+    return store
+
+
+@pytest.mark.parametrize(("topic", "payload"), _LIVE)
+def test_a_module_that_sends_does_not_read_offline(topic: str, payload: str) -> None:
+    store = _absent_module_store()
+    for _ in range(20):
+        _apply(store, topic, payload)
+        _report(store, {101: 0})
+    assert _states(store)[0xB] is None
+
+
+@pytest.mark.parametrize(("topic", "payload"), _LIVE)
+def test_one_live_message_speaks_for_the_whole_run(topic: str, payload: str) -> None:
+    store = _absent_module_store()
+    _report(store, {101: 0})
+    _apply(store, topic, payload)
+    for _ in range(60):
+        _report(store, {101: 0})
+    assert _states(store)[0xB] is None
+
+
+def test_a_live_message_lifts_an_absence_verdict() -> None:
+    store = _absent_module_store()
+    for _ in range(12):
+        _report(store, {101: 0})
+    assert _states(store)[0xB] is False
+    _apply(store, "ampio/from/B/b/4F", _HEALTH)
+    applied = _report(store, {101: 0})
+    assert _states(store)[0xB] is None
+    assert [(e.module.mac, e.module.online) for e in applied.events] == [(0xB, None)]
+
+
+def test_a_running_module_that_is_left_out_but_sends_loses_its_verdict() -> None:
+    store = _absent_module_store()
+    _report(store, {101: 0, 102: 0})
+    for _ in range(11):
+        _report(store, {101: 0})
+        _apply(store, "ampio/from/B/b/4F", _HEALTH)
+    assert _states(store)[0xB] is True
+    _report(store, {101: 0})
+    assert _states(store)[0xB] is None
+
+
+def test_a_message_before_the_first_absence_does_not_count() -> None:
+    store = _absent_module_store()
+    _apply(store, "ampio/from/B/b/4F", _HEALTH)
+    for _ in range(12):
+        _report(store, {101: 0})
+    assert _states(store)[0xB] is False
+
+
+def test_a_retained_replay_does_not_speak_against_an_absence() -> None:
+    store = _absent_module_store()
+    _report(store, {101: 0})
+    _apply(store, "ampio/from/B/b/4F", _HEALTH, retained=True)
+    for _ in range(11):
+        _report(store, {101: 0})
+    assert _states(store)[0xB] is False
+
+
+def test_a_cleared_channel_does_not_speak_against_an_absence() -> None:
+    store = _absent_module_store()
+    _report(store, {101: 0})
+    _apply(store, "ampio/from/B/state/f/1", "")
+    for _ in range(11):
+        _report(store, {101: 0})
+    assert _states(store)[0xB] is False
+
+
+def test_a_listed_module_needs_a_new_live_message_in_the_next_run() -> None:
+    store = _absent_module_store()
+    _report(store, {101: 0})
+    _apply(store, "ampio/from/B/b/4F", _HEALTH)
+    _report(store, {101: 0, 102: 0})
+    for _ in range(12):
+        _report(store, {101: 0})
+    assert _states(store)[0xB] is False
+
+
+def test_live_traffic_does_not_change_an_explicit_offline() -> None:
+    store = _absent_module_store()
+    for _ in range(3):
+        _report(store, {101: 0, 102: -1})
+        _apply(store, "ampio/from/B/b/4F", _HEALTH)
+    assert _report(store, {101: 0, 102: -1}).events == []
+    assert _states(store)[0xB] is False
+
+
+def test_live_traffic_lifts_an_offline_state_the_messages_stopped_giving() -> None:
+    """After a restart of the M-SERV's daemon, its last -1 is out of date."""
+    store = _absent_module_store()
+    _report(store, {101: 0, 102: -1})
+    _report(store, {101: 0})
+    assert _states(store)[0xB] is False
+    _apply(store, "ampio/from/B/b/4F", _HEALTH)
+    _report(store, {101: 0})
+    assert _states(store)[0xB] is None
+
+
 def test_a_module_list_keeps_online_for_the_same_hardware() -> None:
     store = _store()
     row = {"id": 7, "mac": 0xCAFE, "mac_global": 101}
