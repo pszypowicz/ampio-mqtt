@@ -56,6 +56,7 @@ from paho.mqtt.reasoncodes import ReasonCode
 
 from ampio_mqtt import (
     AccessTier,
+    AmpioAdminClient,
     AmpioClient,
     AmpioConnectionError,
     AmpioNotConfigured,
@@ -64,12 +65,14 @@ from ampio_mqtt import (
     AvailabilityChanged,
     ClientEvent,
     ConnectionDied,
+    ModuleUpdated,
     NotConfigured,
     ObjectAdded,
     ObjectRemoved,
     ObjectUpdated,
 )
 from ampio_mqtt._connection import _is_auth_error, _mqtt_client
+from ampio_mqtt._protocol import MODULE_STATES_TOPIC
 from ampio_mqtt.errors import AmpioAuthError
 
 # The retained raw state tree, hardcoded so the QoS split cannot recompute
@@ -1591,3 +1594,160 @@ def test_diagnostics_keys_follow_the_client_class() -> None:
     admin = set(make_admin_client(FakeBroker()).diagnostics_snapshot())
     assert "access_tier" not in base and "access_tier" not in admin
     assert admin - base == {"mac_collisions", "modules"}
+
+
+# --- module states ----------------------------------------------------------
+
+
+async def _client_with_two_modules(broker: FakeBroker) -> AmpioAdminClient:
+    client = make_admin_client(broker, reconnect_interval=0.001)
+    await client.connect(timeout=2.0, discovery_timeout=0.01)
+    broker.deliver(
+        ADMIN_DEVICES_TOPIC,
+        devices(
+            {"id": 1, "mac": 0xA, "mac_global": 101},
+            {"id": 2, "mac": 0xB, "mac_global": 102},
+        ),
+    )
+    await asyncio.sleep(0.01)
+    return client
+
+
+async def _report(broker: FakeBroker, states: dict[int, int]) -> None:
+    """Deliver one state message and let the client read it."""
+    params = [{"macProd": mac, "state": state} for mac, state in states.items()]
+    payload = {"jsonrpc": "2.0", "method": "devices_status", "params": params}
+    broker.deliver(MODULE_STATES_TOPIC, json.dumps(payload))
+    await asyncio.sleep(0.01)
+
+
+def _online(client: AmpioAdminClient) -> list[bool | None]:
+    return [client.modules[mid].online for mid in (1, 2)]
+
+
+@pytest.mark.virtual_clock
+async def test_silence_forgets_the_module_states() -> None:
+    broker = FakeBroker()
+    client = await _client_with_two_modules(broker)
+    try:
+        await _report(broker, {101: 0, 102: -1})
+        await asyncio.sleep(34)
+        assert _online(client) == [True, False]
+        await _report(broker, {101: 0, 102: -1})
+        await asyncio.sleep(34)
+        assert _online(client) == [True, False]
+        updates: list[ModuleUpdated] = []
+        client.subscribe(updates.append, of=ModuleUpdated)
+        await asyncio.sleep(2)
+        assert _online(client) == [None, None]
+        assert [(e.module.id, e.module.online) for e in updates] == [
+            (1, None),
+            (2, None),
+        ]
+    finally:
+        await client.disconnect()
+
+
+@pytest.mark.virtual_clock
+async def test_silence_restarts_the_absence_count() -> None:
+    broker = FakeBroker()
+    client = await _client_with_two_modules(broker)
+    try:
+        for _ in range(11):
+            await _report(broker, {101: 0})
+        await asyncio.sleep(36)
+        await _report(broker, {101: 0})
+        assert _online(client) == [True, None]
+    finally:
+        await client.disconnect()
+
+
+@pytest.mark.virtual_clock
+async def test_another_message_on_the_topic_does_not_hold_off_the_silence() -> None:
+    broker = FakeBroker()
+    client = await _client_with_two_modules(broker)
+    other = json.dumps({"jsonrpc": "2.0", "method": "device_info", "params": []})
+    try:
+        await _report(broker, {101: 0, 102: -1})
+        for _ in range(3):
+            await asyncio.sleep(10)
+            broker.deliver(MODULE_STATES_TOPIC, other)
+        await asyncio.sleep(6)
+        assert _online(client) == [None, None]
+    finally:
+        await client.disconnect()
+
+
+async def _reconnect(client: AmpioAdminClient, broker: FakeBroker) -> None:
+    seen: list[bool] = []
+    unsubscribe = client.subscribe(
+        lambda e: seen.append(e.available), of=AvailabilityChanged
+    )
+    broker.drop(aiomqtt.MqttError("dropped"))
+    await asyncio.sleep(1)
+    unsubscribe()
+    assert seen == [False, True]
+
+
+@pytest.mark.virtual_clock
+async def test_a_reconnect_keeps_the_states_and_restarts_the_counts() -> None:
+    broker = FakeBroker()
+    client = await _client_with_two_modules(broker)
+    try:
+        await _report(broker, {101: 0, 102: 0})
+        for _ in range(11):
+            await _report(broker, {101: 0})
+        assert _online(client) == [True, True]
+        await _reconnect(client, broker)
+        assert _online(client) == [True, True]
+        for _ in range(11):
+            await _report(broker, {101: 0})
+        assert _online(client) == [True, True]
+        await _report(broker, {101: 0})
+        assert _online(client) == [True, False]
+    finally:
+        await client.disconnect()
+
+
+@pytest.mark.virtual_clock
+async def test_a_reconnect_restarts_the_silence() -> None:
+    broker = FakeBroker()
+    client = await _client_with_two_modules(broker)
+    try:
+        await _report(broker, {101: 0, 102: -1})
+        await asyncio.sleep(30)
+        await _reconnect(client, broker)
+        await asyncio.sleep(30)
+        assert _online(client) == [True, False]
+        await asyncio.sleep(6)
+        assert _online(client) == [None, None]
+    finally:
+        await client.disconnect()
+
+
+@pytest.mark.virtual_clock
+async def test_disconnect_cancels_the_silence_timer() -> None:
+    broker = FakeBroker()
+    client = await _client_with_two_modules(broker)
+    await _report(broker, {101: 0, 102: -1})
+    await client.disconnect()
+    updates: list[ModuleUpdated] = []
+    client.subscribe(updates.append, of=ModuleUpdated)
+    await asyncio.sleep(60)
+    assert updates == []
+    assert _online(client) == [True, False]
+
+
+async def test_the_admin_client_alone_asks_for_the_module_states() -> None:
+    admin_broker = FakeBroker()
+    standard_broker = FakeBroker()
+    admin = make_admin_client(admin_broker)
+    standard = make_client(standard_broker)
+    await admin.connect(timeout=2.0, discovery_timeout=0.01)
+    await standard.connect(timeout=2.0, discovery_timeout=0.01)
+    try:
+        assert MODULE_STATES_TOPIC in admin_broker.subscribed
+        assert MODULE_STATES_TOPIC not in standard_broker.subscribed
+    finally:
+        await admin.disconnect()
+        await standard.disconnect()

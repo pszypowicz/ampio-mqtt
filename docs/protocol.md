@@ -161,6 +161,48 @@ client reads `md5/devices` and `md5/params_devices` as the signal to re-request
 the module list, which the M-SERV never pushes. The Designer-save push and the
 re-request rule are in [`discovery-flow.md`](discovery-flow.md).
 
+## Module state (`devices_status`)
+
+The M-SERV publishes the state of the bus modules on
+`rpc/v1/ctx/admin/response/com.ampio.mserv.rpc.mqtt.restricted`. The topic is
+admin-only. `AmpioAdminClient` subscribes to it and publishes nothing for it.
+
+A message arrives every 10 seconds, and the broker does not retain it. It is a
+JSON-RPC notification with the method `devices_status`. Its `params` list has
+one entry for each module. This is one real entry:
+
+```json
+{ "macProd": 48770, "taskCntr": 0, "state": -1 }
+```
+
+`macProd` is the factory mac of the module. `state` has three values:
+
+| `state` | Meaning                         |
+| ------- | ------------------------------- |
+| `0`     | the module runs                 |
+| `1`     | the module is in the bootloader |
+| `-1`    | the module is offline           |
+
+The M-SERV reports `-1` after 41 seconds of silence from a module. A module that
+is dead when the M-SERV's daemon starts is absent from the list. A save of rules
+shows `1` for about two seconds. An unplugged relay module read `-1` and stayed
+in the list. When it was plugged in again, it read `1`, and `0` ten seconds
+later.
+
+`AmpioModule.online` holds the verdict of the library:
+
+- `0` gives True and `-1` gives False. Any other value keeps the last verdict.
+- A module that 12 messages in a row leave out gives False. Only a message that
+  has a running CAN module counts.
+- After 35 seconds without a valid message, every verdict is None. A message
+  with another method does not count.
+- A reconnect keeps the verdicts. It starts the count of 12 and the 35 seconds
+  again.
+- The M-SERV's own row and a row outside CAN group 0 stay None.
+
+All of this comes from one M-SERV with `serverVersion` 1865. Another version can
+send nothing or another shape. If no message arrives, every verdict stays None.
+
 ## Live state
 
 | Topic                                  | Payload                           | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |

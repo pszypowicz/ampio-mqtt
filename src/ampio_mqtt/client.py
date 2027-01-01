@@ -1541,6 +1541,11 @@ class AmpioClient:
         return {name: future.result() for name, future in futures.items()}
 
 
+# Seconds without a valid module-state message before every ``online`` verdict
+# is dropped. The M-SERV sends one every 10 seconds.
+STATUS_SILENCE: Final = 35.0
+
+
 class AmpioAdminClient(AmpioClient):
     """The client for the reserved ``admin`` login.
 
@@ -1584,6 +1589,8 @@ class AmpioAdminClient(AmpioClient):
         # What the last resolve_records() pass covered. None until one runs.
         self._last_sweep: RecordSweep | None = None
         self._module_list_endpoint = ENDPOINT_BY_NAME["devices"]
+        # Runs out when the module-state messages stop.
+        self._status_silence: asyncio.TimerHandle | None = None
         super().__init__(
             host,
             AccessTier.ADMIN.value,
@@ -1613,6 +1620,7 @@ class AmpioAdminClient(AmpioClient):
             RAW_EVENT_WILDCARD,
             _protocol.DEVICE_API_LIST_TOPIC,
             _protocol.MODULE_DATA_WILDCARD,
+            _protocol.MODULE_STATES_TOPIC,
         ]
         # The retained raw state tree rides QoS 0 and everything else QoS 1;
         # the two constants in ``_connection`` carry the reasoning.
@@ -1652,13 +1660,44 @@ class AmpioAdminClient(AmpioClient):
         if isinstance(msg, _protocol.CatalogueDigest):
             self._note_digest(msg)
             return Applied()
+        if isinstance(msg, _protocol.ModuleStates):
+            self._arm_status_silence()
         return super()._apply_inbound(msg, retained)
 
     def _handle_availability(self, available: bool) -> None:
-        """Drop the channel values of the last session, then tell the listeners."""
+        """Start a session or end one, then tell the listeners.
+
+        A new session drops the channel values and the absence counts of the
+        last one, and starts the wait for the module-state messages. The
+        ``online`` verdicts stay.
+        """
         if available:
             self._store.forget_channels()
+            self._store.restart_absences()
+            self._arm_status_silence()
+        else:
+            self._cancel_status_silence()
         super()._handle_availability(available)
+
+    def _arm_status_silence(self) -> None:
+        """Start the silence timer again, while the broker connection is up.
+
+        A message fed in without a connection has no event loop to time it.
+        """
+        self._cancel_status_silence()
+        if self.available:
+            self._status_silence = asyncio.get_running_loop().call_later(
+                STATUS_SILENCE, self._forget_module_states
+            )
+
+    def _cancel_status_silence(self) -> None:
+        if self._status_silence is not None:
+            self._status_silence.cancel()
+            self._status_silence = None
+
+    def _forget_module_states(self) -> None:
+        for event in self._store.forget_online().events:
+            self._dispatch(event)
 
     async def _handle_connected(self) -> None:
         """Seed the digests anew, then run the base on-connect step.
@@ -1702,12 +1741,14 @@ class AmpioAdminClient(AmpioClient):
 
     async def disconnect(self) -> None:
         """Cancel the refresh task, then the module-list tasks, then close
-        through the base client."""
+        through the base client and cancel the silence timer."""
         # The refresh task goes first: a module-list cancellation awaited
         # while a refresh is ready lets that refresh publish once more.
         await self._cancel_refresh_task()
         await self._cancel_module_list_tasks()
         await super().disconnect()
+        # Last, because a message read while the session closes starts it again.
+        self._cancel_status_silence()
 
     @property
     def modules(self) -> Mapping[int, AmpioModule]:
@@ -1824,8 +1865,8 @@ class AmpioAdminClient(AmpioClient):
         - ``modules``: one row per known module, sorted by id, with the
           :class:`AmpioModule` fields ``id``, ``mac``, ``typ_urzadzenia``,
           ``model``, ``last_seen``, ``supply_voltage``, ``temperature``,
-          ``mac_group``, and ``parent``. The user-given module name stays
-          out.
+          ``mac_group``, ``parent``, and ``online``. The user-given module
+          name stays out.
 
         Both entries write the mac through :func:`format_mac`, as the
         string ``"0xCB8F"``. :attr:`AmpioModule.mac` keeps the integer.
@@ -1846,6 +1887,7 @@ class AmpioAdminClient(AmpioClient):
                 "temperature": module.temperature,
                 "mac_group": module.mac_group,
                 "parent": module.parent,
+                "online": module.online,
             }
             for module in sorted(self._store.modules.values(), key=lambda m: m.id)
         ]

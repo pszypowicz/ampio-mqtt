@@ -855,6 +855,7 @@ def test_diagnostics_snapshot_is_credential_free_and_complete() -> None:
         "temperature",
         "mac_group",
         "parent",
+        "online",
     }
     assert module_row["id"] == 7
     assert set(snap["connection"]) == {
@@ -918,6 +919,7 @@ def test_diagnostics_snapshot_module_rows_mirror_liveness() -> None:
         "temperature": module.temperature,
         "mac_group": 0,
         "parent": "",
+        "online": None,
     }
 
 

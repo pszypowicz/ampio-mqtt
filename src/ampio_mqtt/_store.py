@@ -923,6 +923,25 @@ class AdminStore(AmpioStore):
                 self.modules[mid] = module
                 applied.events.append(ModuleUpdated(module))
 
+    def forget_online(self) -> Applied:
+        """Set every ``online`` to None, because the state messages stopped.
+
+        The absence counts start again too, because a count takes messages in
+        a row.
+        """
+        applied = Applied()
+        self.restart_absences()
+        for mid, module in list(self.modules.items()):
+            if module.online is not None:
+                module = replace(module, online=None)
+                self.modules[mid] = module
+                applied.events.append(ModuleUpdated(module))
+        return applied
+
+    def restart_absences(self) -> None:
+        """Count the messages that leave a module out from zero again."""
+        self._absences.clear()
+
     def _apply_raw_channel(
         self,
         edge: _protocol.RawChannelEdge,
