@@ -42,7 +42,7 @@ from ampio_mqtt import (
     ObjectUpdated,
     _protocol,
 )
-from ampio_mqtt._protocol import ACCOUNT_PLACEHOLDER, REDACTED
+from ampio_mqtt._protocol import ACCOUNT_PLACEHOLDER, MODULE_STATES_TOPIC, REDACTED
 
 
 def _flaga(oid: int, funkcja: int) -> dict:
@@ -906,6 +906,8 @@ def test_diagnostics_snapshot_module_rows_mirror_liveness() -> None:
         '{"state": "1", "on": 1779565263813}',
     )
     feed(client, "ampio/from/CAFE/b/4F", '{"d":[254,79,63,142],"m":51966}')
+    states = '{"method":"devices_status","params":[{"macProd":1007,"state":-1}]}'
+    feed(client, MODULE_STATES_TOPIC, states)
     module = client.modules[7]
     assert module.last_seen is not None
     assert module.supply_voltage is not None
@@ -919,7 +921,7 @@ def test_diagnostics_snapshot_module_rows_mirror_liveness() -> None:
         "temperature": module.temperature,
         "mac_group": 0,
         "parent": "",
-        "online": None,
+        "online": False,
     }
 
 

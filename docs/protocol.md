@@ -189,13 +189,17 @@ shows `1` for about two seconds. An unplugged relay module read `-1` and stayed
 in the list. When it was plugged in again, it read `1`, and `0` ten seconds
 later.
 
+A message is valid if it has the method `devices_status` and every entry can be
+read. An entry that cannot be read refuses the whole message. Two entries that
+give one mac two different states also refuse it.
+
 `AmpioModule.online` holds the verdict of the library:
 
 - `0` gives True and `-1` gives False. Any other value keeps the last verdict.
 - A module that 12 messages in a row leave out gives False. Only a message that
-  has a running CAN module counts.
-- After 35 seconds without a valid message, every verdict is None. A message
-  with another method does not count.
+  has a running CAN module counts. A valid message without one starts the count
+  again.
+- After 35 seconds without a valid message, every verdict is None.
 - A reconnect keeps the verdicts. It starts the count of 12 and the 35 seconds
   again.
 - The M-SERV's own row and a row outside CAN group 0 stay None.

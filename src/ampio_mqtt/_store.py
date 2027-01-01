@@ -850,7 +850,16 @@ class AdminStore(AmpioStore):
         )
         admitted = [module for module in modules if len(rows_by_mac[module.mac]) == 1]
         changed = False
+        # ``online`` belongs to the hardware, so it follows the factory mac to
+        # whichever row carries it.
+        online = {
+            m.mac_global: m.online
+            for m in self.modules.values()
+            if _on_can_bus(m) and m.online is not None
+        }
         for module in admitted:
+            if _on_can_bus(module):
+                module = replace(module, online=online.get(module.mac_global))
             previous = self.modules.get(module.id)
             if previous is not None:
                 module = replace(
@@ -858,9 +867,6 @@ class AdminStore(AmpioStore):
                     last_seen=previous.last_seen,
                     supply_voltage=previous.supply_voltage,
                     temperature=previous.temperature,
-                    online=previous.online
-                    if previous.mac_global == module.mac_global and _on_can_bus(module)
-                    else None,
                 )
             self.modules[module.id] = module
             # A new module or a changed catalogue row is news, exactly as an
@@ -895,11 +901,14 @@ class AdminStore(AmpioStore):
         """Fold one state message into ``online``.
 
         A state other than running or offline keeps the last verdict. An absence
-        counts only in a message that has a running CAN module, so a message
-        with none says nothing about the modules it leaves out.
+        counts only in a message that has a running CAN module. A message with
+        none says nothing about the modules it leaves out, and it ends every
+        run of absences.
         """
         rows = [(mid, m) for mid, m in self.modules.items() if _on_can_bus(m)]
         any_running = any(states.get(m.mac_global) == 0 for _, m in rows)
+        if not any_running:
+            self.restart_absences()
         # By factory mac, so rows that share one count an absence once.
         verdicts: dict[int, bool] = {}
         for mac in {m.mac_global for _, m in rows}:

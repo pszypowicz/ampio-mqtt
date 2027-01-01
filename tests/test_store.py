@@ -3090,6 +3090,19 @@ def test_an_absence_needs_a_running_module() -> None:
     assert _states(store) == {0xA: False, 0xB: None}
 
 
+def test_a_message_with_no_running_module_restarts_the_absence_count() -> None:
+    store = _store()
+    _apply(store, DEVICES_TOPIC, _devices(0xA, 0xB))
+    for _ in range(11):
+        _report(store, {101: 0})
+    _report(store, {101: -1})
+    for _ in range(11):
+        _report(store, {101: 0})
+    assert _states(store)[0xB] is None
+    _report(store, {101: 0})
+    assert _states(store)[0xB] is False
+
+
 def test_a_bus_without_power_reads_offline_and_comes_back() -> None:
     store = _store()
     _apply(store, DEVICES_TOPIC, _devices(0xA, 0xB))
@@ -3121,6 +3134,15 @@ def test_a_module_list_keeps_online_for_the_same_hardware() -> None:
     assert _states(store) == {0xCAFE: False}
     _apply(store, DEVICES_TOPIC, devices({**row, "mac_global": 202}))
     assert _states(store) == {0xCAFE: None}
+
+
+def test_a_module_list_keeps_online_across_a_row_id_change() -> None:
+    store = _store()
+    row = {"id": 7, "mac": 0xCAFE, "mac_global": 101}
+    _apply(store, DEVICES_TOPIC, devices(row))
+    _report(store, {101: -1})
+    _apply(store, DEVICES_TOPIC, devices({**row, "id": 8}))
+    assert _states(store) == {0xCAFE: False}
 
 
 def test_a_module_that_leaves_the_can_group_reads_unknown() -> None:

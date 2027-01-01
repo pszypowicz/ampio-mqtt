@@ -1353,3 +1353,14 @@ def test_module_states_route_ok() -> None:
 )
 def test_module_states_route_malformed(payload: str) -> None:
     assert _route(STATES, payload) is None
+
+
+@pytest.mark.parametrize("states", [(0, -1), (-1, 0)])
+def test_module_states_refuse_two_states_for_one_mac(states: tuple[int, int]) -> None:
+    payload = _status(*({"macProd": 1, "state": state} for state in states))
+    assert _route(STATES, payload) is None
+
+
+def test_module_states_take_one_mac_twice_with_one_state() -> None:
+    entry = {"macProd": 1, "state": -1}
+    assert _route(STATES, _status(entry, entry)) == ModuleStates({1: -1})

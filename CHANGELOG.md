@@ -22,7 +22,7 @@ explicit beta posture above and is no longer the supported upgrade path.
   before the first message, and after 35 seconds without one. It is also so for
   the M-SERV's own row and for a row outside CAN group 0. Only
   `AmpioAdminClient` gets the value, and `diagnostics_snapshot()` shows it on
-  each module row.
+  each module row. Each change of `online` sends `ModuleUpdated`.
 
 ## 0.84.0
 

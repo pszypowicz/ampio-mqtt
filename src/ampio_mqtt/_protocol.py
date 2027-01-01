@@ -2032,7 +2032,7 @@ def parse_module_states(payload: str) -> ModuleStates | None:
     """The module states in a message, or None for any other message.
 
     One entry that cannot be read refuses the whole message, because a module
-    that is left out counts against it.
+    that is left out counts against it. Two states for one mac refuse it too.
     """
     try:
         data = json.loads(payload)
@@ -2051,7 +2051,8 @@ def parse_module_states(payload: str) -> ModuleStates | None:
         # A JSON boolean reads as an int too.
         if type(mac) is not int or type(state) is not int:
             return None
-        states[mac] = state
+        if states.setdefault(mac, state) != state:
+            return None
     return ModuleStates(states)
 
 

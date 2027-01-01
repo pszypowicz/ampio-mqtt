@@ -1626,6 +1626,68 @@ def _online(client: AmpioAdminClient) -> list[bool | None]:
 
 
 @pytest.mark.virtual_clock
+async def test_a_message_behind_an_overdue_timer_applies_after_the_silence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    broker = FakeBroker()
+    client = await _client_with_two_modules(broker)
+    try:
+        await _report(broker, {101: 0, 102: 0})
+        for _ in range(11):
+            await _report(broker, {101: 0})
+        updates: list[ModuleUpdated] = []
+        client.subscribe(updates.append, of=ModuleUpdated)
+        # The clock passes the deadline with no turn of the loop, as in a stall.
+        loop = asyncio.get_running_loop()
+        later = loop.time() + 36
+        monkeypatch.setattr(loop, "time", lambda: later)
+        payload = {
+            "method": "devices_status",
+            "params": [{"macProd": 101, "state": 0}],
+        }
+        feed(client, MODULE_STATES_TOPIC, json.dumps(payload))
+        monkeypatch.undo()
+        assert _online(client) == [True, None]
+        assert [(e.module.id, e.module.online) for e in updates] == [
+            (1, None),
+            (2, None),
+            (1, True),
+        ]
+    finally:
+        await client.disconnect()
+
+
+@pytest.mark.virtual_clock
+async def test_an_outage_keeps_the_module_states() -> None:
+    broker = FakeBroker()
+    client = await _client_with_two_modules(broker)
+    try:
+        await _report(broker, {101: 0, 102: -1})
+        broker.enter_delay = 60
+        broker.drop(aiomqtt.MqttError("dropped"))
+        await asyncio.sleep(40)
+        assert client.available is False
+        assert _online(client) == [True, False]
+    finally:
+        await client.disconnect()
+
+
+@pytest.mark.virtual_clock
+async def test_a_rejected_second_connect_cancels_the_silence_timer() -> None:
+    broker = FakeBroker()
+    client = await _client_with_two_modules(broker)
+    await _report(broker, {101: 0, 102: -1})
+    broker.enter_errors = [_auth_rejection()]
+    with pytest.raises(AmpioAuthError):
+        await client.connect(timeout=2.0, discovery_timeout=0.01)
+    updates: list[ModuleUpdated] = []
+    client.subscribe(updates.append, of=ModuleUpdated)
+    await asyncio.sleep(60)
+    assert updates == []
+    assert _online(client) == [True, False]
+
+
+@pytest.mark.virtual_clock
 async def test_silence_forgets_the_module_states() -> None:
     broker = FakeBroker()
     client = await _client_with_two_modules(broker)

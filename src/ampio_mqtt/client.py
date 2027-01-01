@@ -318,7 +318,8 @@ class AmpioClient:
         """Every filter the client needs on each (re)connect, with its QoS.
 
         The account's endpoint replies and its per-object pushes, all at
-        QoS 1. The admin client adds the digests and the raw tree.
+        QoS 1. The admin client adds the digests, the raw tree, the
+        ``device_api`` replies and the module states.
         """
         live = [
             *(response_topic(ep, self._username) for ep in self._endpoints),
@@ -1661,6 +1662,9 @@ class AmpioAdminClient(AmpioClient):
             self._note_digest(msg)
             return Applied()
         if isinstance(msg, _protocol.ModuleStates):
+            # A stalled event loop can hand over this message before the timer
+            # that ran out runs, and the silence comes first.
+            self._expire_status_silence()
             self._arm_status_silence()
         return super()._apply_inbound(msg, retained)
 
@@ -1689,6 +1693,13 @@ class AmpioAdminClient(AmpioClient):
             self._status_silence = asyncio.get_running_loop().call_later(
                 STATUS_SILENCE, self._forget_module_states
             )
+
+    def _expire_status_silence(self) -> None:
+        """Forget the module states now if the timer is past its deadline."""
+        timer = self._status_silence
+        if timer is not None and timer.when() <= asyncio.get_running_loop().time():
+            self._cancel_status_silence()
+            self._forget_module_states()
 
     def _cancel_status_silence(self) -> None:
         if self._status_silence is not None:
@@ -1738,6 +1749,17 @@ class AmpioAdminClient(AmpioClient):
         for task in tasks:
             with contextlib.suppress(asyncio.CancelledError):
                 await task
+
+    async def connect(
+        self, *, timeout: float = 15.0, discovery_timeout: float = 8.0
+    ) -> bool:
+        """Connect as :meth:`AmpioClient.connect` does."""
+        # A running session ends first, without an availability callback, so
+        # its silence timer goes here.
+        self._cancel_status_silence()
+        return await super().connect(
+            timeout=timeout, discovery_timeout=discovery_timeout
+        )
 
     async def disconnect(self) -> None:
         """Cancel the refresh task, then the module-list tasks, then close

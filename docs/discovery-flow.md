@@ -38,14 +38,15 @@ the `connect()` / `disconnect()` lifecycle that joins them.
    `AmpioAdminClient` adds the retained `md5/devices` and `md5/params_devices`
    digests (see below), the global raw-channel wildcards, and the
    `device_api/from/list` reply topic. It also adds `device_api/from/+/info`,
-   the module reads that `restart()` uses as its proof. Six raw state wildcards
-   ask for QoS 0: the `f`, `i`, `o` and `a` state trees and the two CCT
-   broadcasts. Every other filter asks for QoS 1. The retained replay then
-   arrives whole (see [`raw-channel-bridge.md`](raw-channel-bridge.md)). The
-   client class decides the set (see [`account-tiers.md`](account-tiers.md)), so
-   every filter must be granted. A SUBACK rejection lands in
-   `subscribe_failures` of the `connection` entry and warns, because it means a
-   broken broker or ACL. See [`protocol.md`](protocol.md) and
+   the module reads that `restart()` uses as its proof, and the module state
+   topic, which gives `AmpioModule.online`. Six raw state wildcards ask for QoS
+   0: the `f`, `i`, `o` and `a` state trees and the two CCT broadcasts. Every
+   other filter asks for QoS 1. The retained replay then arrives whole (see
+   [`raw-channel-bridge.md`](raw-channel-bridge.md)). The client class decides
+   the set (see [`account-tiers.md`](account-tiers.md)), so every filter must be
+   granted. A SUBACK rejection lands in `subscribe_failures` of the `connection`
+   entry and warns, because it means a broken broker or ACL. See
+   [`protocol.md`](protocol.md) and
    [`raw-channel-bridge.md`](raw-channel-bridge.md) for the topics.
 3. **Publish the tier's auto-discovery keywords** on the matching control
    surfaces:
@@ -274,14 +275,14 @@ install with such a row thus carries what a fix of the parse needs.
 
 The `modules` list holds one row per known module, sorted by id. Each row
 carries the module's `id`, `mac`, `typ_urzadzenia`, `model`, `last_seen`,
-`supply_voltage`, `temperature`, `mac_group`, and `parent`. The last two are the
-`macGroup` and `parent` columns of the module list, as served. A CAN module is
-in group 0. A bug report about a quiet module reads its `last_seen` from this
-list. The user-given module name stays out of the row. A module that sends no
-`b/4F` frame keeps `last_seen`, `supply_voltage`, and `temperature` empty after
-a connect. Its `last_seen` moves on the first push from one of its objects. The
-modules that send the frame are listed in
-[`raw-channel-bridge.md`](raw-channel-bridge.md).
+`supply_voltage`, `temperature`, `mac_group`, `parent`, and `online`.
+`mac_group` and `parent` are the `macGroup` and `parent` columns of the module
+list, as served. A CAN module is in group 0. A bug report about a quiet module
+reads its `last_seen` from this list. The user-given module name stays out of
+the row. A module that sends no `b/4F` frame keeps `last_seen`,
+`supply_voltage`, and `temperature` empty after a connect. Its `last_seen` moves
+on the first push from one of its objects. The modules that send the frame are
+listed in [`raw-channel-bridge.md`](raw-channel-bridge.md).
 
 The module list and the collision pairs write each mac as the string `0xCB8F`,
 which is what `format_mac()` returns. The report is read by a person, and
