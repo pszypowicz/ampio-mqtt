@@ -27,7 +27,7 @@ from typing import Any
 
 import logic_write_kit as kit
 import pytest
-from conftest import ADMIN_USER
+from conftest import ADMIN_USER, VirtualClockLoop
 from test_logic_writer import (
     FULL,
     GONE,
@@ -334,6 +334,8 @@ class _Live:
         store_catalogue(self.cache, kit.CATALOGUE)
         self.plan_file = tmp_path / "plan.json"
         self.backups = tmp_path / "back ups"
+        run_loop = functools.partial(asyncio.run, loop_factory=VirtualClockLoop)
+        monkeypatch.setattr(asyncio, "run", run_loop)
         monkeypatch.setattr(_logic_writer, "_PAGE_TIME", 0.0)
         for name in _VARIABLES:
             monkeypatch.delenv(name, raising=False)
@@ -1293,19 +1295,24 @@ def test_ctrl_c_during_a_write_reports_the_run_and_exits_6(
 def test_a_second_ctrl_c_during_a_write_still_reports_the_run(
     live: _Live, capsys: pytest.CaptureFixture[str], at_once: bool
 ) -> None:
+    loops: list[asyncio.AbstractEventLoop] = []
+
     def twice() -> None:
+        loops.append(asyncio.get_running_loop())
+        live.broker.silent.add("get_data")
+        loops[0].call_later(0.01, _interrupt)
         _interrupt()
         if at_once:
             _interrupt()
-        live.broker.silent.add("get_data")
-        asyncio.get_running_loop().call_later(0.01, _interrupt)
 
     live.timeout = 30.0
     live.broker.on[_RULES] = twice
     live.broker.silent.add(_RULES)
     assert live.apply(FULL, "--confirm", FULL.id) == 6
+    assert loops[0].time() < 30.0
     text = capsys.readouterr().err
-    assert text.startswith("logic apply: the run was ")
+    end = "interrupted" if at_once else "canceled"
+    assert text.startswith(f"logic apply: the run was {end}")
     assert "Module 0xC0DE: unknown. " in text
     assert _printed_command(text)[3] == str(live.saved[0])
 
