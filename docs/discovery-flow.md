@@ -202,12 +202,16 @@ Four classes separate whose fault a refusal is:
 
 ## What runs on demand, not automatically
 
-Five helpers are not part of the auto sequence, because the consumer decides
+Six helpers are not part of the auto sequence, because the consumer decides
 when - and whether - to call them:
 
 - **`fetch_rooms()`** - the `groups` + `group_devices` join. The HA integration
   calls it once at setup to seed `DeviceInfo.suggested_area`. A non-HA consumer
   can skip it.
+- **`fetch_groups()`** - the name of each group in the `groups` table. An
+  `AmpioScene` carries the id of its room in `group_id`, and this map gives the
+  name. `fetch_rooms()` leaves out a room without an object. A standard account
+  can get fewer groups than the administrator, so an id can be missing.
 - **`fetch_scenes()`** - the scene catalogue (`AmpioScene` rows), driven with
   `run_scene()` / `off_scene()` / `undo_scene()`. Same rationale: a consumer
   that exposes no scenes never pays for the fetch.

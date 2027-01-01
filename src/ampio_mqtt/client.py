@@ -911,6 +911,23 @@ class AmpioClient:
         )
         return _protocol.parse_rooms(replies["groups"], replies["group_devices"])
 
+    async def fetch_groups(self, timeout: float = 5.0) -> dict[int, str]:
+        """Return ``{group_id: name}`` for the room tree of the Ampio app.
+
+        :pyattr:`AmpioScene.group_id` is an id of this table. A group can
+        hold other groups, and a group without an object is listed too. A
+        standard account can get fewer groups than the administrator, so an
+        id can be missing.
+
+        Requires ``connect()`` to have completed. Raises ``AmpioConnectionError``
+        if the broker is not connected and ``AmpioTimeoutError`` if the
+        response does not arrive within ``timeout``.
+        """
+        replies = await self._fetch(
+            ("groups",), timeout, "Timed out fetching groups from Ampio broker"
+        )
+        return dict(cast("dict[int, str]", replies["groups"]))
+
     async def fetch_scenes(self, timeout: float = 5.0) -> list[AmpioScene]:
         """Return the scene catalogue defined in the Ampio app.
 
