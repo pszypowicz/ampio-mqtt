@@ -401,6 +401,47 @@ async def test_canceled_connect_stops_the_attempt_and_allows_a_fresh_connect() -
         await client.disconnect()
 
 
+@pytest.mark.virtual_clock
+async def test_a_connect_after_one_canceled_at_the_close_stays_connected() -> None:
+    """The session that follows is up, and the old one closes undisturbed."""
+    broker = FakeBroker()
+    broker.exit_delay = 0.05
+    client = make_client(broker)
+    await client.connect(timeout=2.0, discovery_timeout=0.01)
+    changes: list[AvailabilityChanged] = []
+    client.subscribe(changes.append, of=AvailabilityChanged)
+    try:
+        second = asyncio.create_task(client.connect(timeout=2.0))
+        await asyncio.sleep(0.01)  # the old session closes now
+        second.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await second
+        await client.connect(timeout=2.0, discovery_timeout=0.01)
+        await asyncio.sleep(1)
+        assert client.available is True
+        assert [change.available for change in changes] == [True]
+        await client.refresh()
+        assert broker.clean_exits == 1
+    finally:
+        await client.disconnect()
+
+
+@pytest.mark.virtual_clock
+async def test_a_disconnect_after_a_canceled_one_waits_for_the_close() -> None:
+    broker = FakeBroker()
+    broker.exit_delay = 0.05
+    client = make_client(broker)
+    await client.connect(timeout=2.0, discovery_timeout=0.01)
+    first = asyncio.create_task(client.disconnect())
+    await asyncio.sleep(0.01)
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    await client.disconnect()
+    assert broker.clean_exits == 1
+    assert client.available is False
+
+
 async def test_canceled_discovery_wait_stops_the_session_and_the_refresh() -> None:
     """Canceling connect() while discovery is filling stops the session and the
     periodic refresh, neither of which the caller still holds a handle on."""
