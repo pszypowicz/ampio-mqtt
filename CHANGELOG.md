@@ -12,6 +12,17 @@ The prior 1.x.x stream (`1.0.0` through `1.7.0`) was a development series cut
 while the HA integration was taking shape; it has been retired in favour of the
 explicit beta posture above and is no longer the supported upgrade path.
 
+## Unreleased
+
+### Fixed
+
+- **A canceled `connect()` no longer breaks the next one.** If a `connect()` on
+  a running client was canceled while the old session still closed, the next
+  `connect()` came up but read as disconnected. Messages arrived, and every
+  command failed with `AmpioConnectionError` until the next reconnect. The next
+  `connect()` or `disconnect()` now waits for the old connection loop to finish
+  (#382).
+
 ## 0.85.0
 
 This release tells if a bus module runs. A dead module keeps its last values on
