@@ -37,10 +37,10 @@ the message now says what differs. No API changes.
 
 - **A run that stops says what differs (#368).** The message read
   `holds other data`. It now names the rules, the links or the channel names.
-  For the channel names it also gives each channel and whether its text, its
-  location or its type differs, for example
+  For the channel names it also gives each channel that is missing, that is not
+  expected, or that has another text, location or type, for example
   `holds other channel names (flag slot 5: other text)`. The names themselves
-  stay out.
+  stay out. `logic restore` uses the same check and the same messages.
 
 ## 0.83.2
 
