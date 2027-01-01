@@ -4,7 +4,8 @@ Two orthogonal layers:
 
 - `parse_rooms()` in `ampio_mqtt._protocol` - pure join of the two M-SERV
   reply payloads.
-- `AmpioClient.fetch_rooms()` - the MQTT request/response orchestration.
+- `AmpioClient.fetch_rooms()` and `AmpioClient.fetch_groups()` - the MQTT
+  request/response orchestration.
   Exercised with the shared FakeBroker kit: replies are injected via
   `feed` and the broker-side publishes are read off the fake broker.
 """
@@ -332,3 +333,42 @@ async def test_fetch_timeout_bounds_the_publish_leg(
     with pytest.raises(AmpioTimeoutError):
         await client.fetch_rooms(timeout=0.1)
     assert asyncio.get_running_loop().time() - start < 0.35
+
+
+# --- AmpioClient.fetch_groups() --------------------------------------------
+
+
+async def test_fetch_groups_names_a_group_without_an_object(
+    connected: tuple[AmpioClient, FakeBroker],
+) -> None:
+    client, broker = connected
+    groups = _groups(
+        {"id": 4, "id_rodzica": -1, "opis_menu": "Parter"},
+        {"id": 8, "id_rodzica": 4, "opis_menu": "Salon"},
+    )
+    delivery = deliver_later(client, ("ampio/fromDB/u/data/groups", groups))
+    assert await client.fetch_groups(timeout=1.0) == {4: "Parter", 8: "Salon"}
+    await delivery
+    assert broker.published == [("ampio/control/u/data", b"groups")]
+
+
+async def test_fetch_groups_gives_each_caller_its_own_map(
+    connected: tuple[AmpioClient, FakeBroker],
+) -> None:
+    client, _ = connected
+    groups = _groups({"id": 8, "opis_menu": "Salon"})
+    delivery = deliver_later(client, ("ampio/fromDB/u/data/groups", groups))
+    first, second = await asyncio.gather(
+        client.fetch_groups(timeout=1.0), client.fetch_groups(timeout=1.0)
+    )
+    await delivery
+    first.clear()
+    assert second == {8: "Salon"}
+
+
+async def test_fetch_groups_times_out_without_a_reply(
+    connected: tuple[AmpioClient, FakeBroker],
+) -> None:
+    client, _ = connected
+    with pytest.raises(AmpioTimeoutError, match="groups"):
+        await client.fetch_groups(timeout=0.01)

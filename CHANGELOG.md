@@ -14,6 +14,13 @@ explicit beta posture above and is no longer the supported upgrade path.
 
 ## Unreleased
 
+### Added
+
+- **`fetch_groups()` gives the name of a scene's room (#293).**
+  `AmpioScene.group_id` is an id of the app's room tree, but no public call
+  turned it into a name. The new method returns `{group_id: name}` on both
+  account types.
+
 ### Changed
 
 - **Breaking: the library needs Python 3.14.2 or later.** Home Assistant 2026.3

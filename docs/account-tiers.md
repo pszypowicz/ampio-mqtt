@@ -37,7 +37,7 @@ row on either class: `AmpioObject.address.mac` carries the key (see
 | `objects`                                                                 | `data/devices`, `data/params_devices`, `data/states`, `ob/<id>/state` |
 | `server_info`                                                             | `data/info`                                                           |
 | `subscribe()`                                                             | the event stream                                                      |
-| `fetch_rooms()`, `fetch_scenes()`                                         | `data/groups`, `data/group_devices`, `data/scenes`                    |
+| `fetch_rooms()`, `fetch_groups()`, `fetch_scenes()`                       | `data/groups`, `data/group_devices`, `data/scenes`                    |
 | `command()`, `turn_on()`, `turn_off()`, `switch()`, `set_value()`         | `/api` on the `control` topic                                         |
 | `set_temperature()`, `set_heating_mode()`                                 | `/api`                                                                |
 | `set_colors()`, `set_ww()`, `set_ww_power()`, `set_ww_coldness()`         | `/api`                                                                |
