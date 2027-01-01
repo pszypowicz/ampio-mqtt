@@ -129,6 +129,10 @@ class FakeBroker:
     def __init__(self) -> None:
         self.enter_errors: list[BaseException | None] = []
         self.enter_delay: float = 0.0
+        # Seconds the broker takes to end a session.
+        self.exit_delay: float = 0.0
+        # Sessions that ended without a cancel cutting the close short.
+        self.clean_exits: int = 0
         # Raised from the message stream once queued messages are consumed,
         # simulating the broker dropping an established connection.
         self.stream_error: BaseException | None = None
@@ -172,6 +176,9 @@ class FakeBroker:
         return self
 
     async def __aexit__(self, *exc: object) -> bool:
+        if self.exit_delay:
+            await asyncio.sleep(self.exit_delay)
+        self.clean_exits += 1
         return False
 
     async def subscribe(

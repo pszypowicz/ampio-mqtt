@@ -3218,6 +3218,17 @@ def test_live_traffic_does_not_change_an_explicit_offline() -> None:
     assert _states(store)[0xB] is False
 
 
+def test_live_traffic_lifts_an_offline_state_the_messages_stopped_giving() -> None:
+    """After a restart of the M-SERV's daemon, its last -1 is out of date."""
+    store = _absent_module_store()
+    _report(store, {101: 0, 102: -1})
+    _report(store, {101: 0})
+    assert _states(store)[0xB] is False
+    _apply(store, "ampio/from/B/b/4F", _HEALTH)
+    _report(store, {101: 0})
+    assert _states(store)[0xB] is None
+
+
 def test_a_module_list_keeps_online_for_the_same_hardware() -> None:
     store = _store()
     row = {"id": 7, "mac": 0xCAFE, "mac_global": 101}
