@@ -878,27 +878,34 @@ def test_an_object_moved_during_a_refresh_takes_the_new_snapshot(
 
 
 @pytest.mark.parametrize("make_store", [_store, _app_store])
-@pytest.mark.parametrize("snapshot_first", [True, False])
 def test_a_push_during_a_refresh_outlives_the_move(
-    make_store: Callable[[], AmpioStore], snapshot_first: bool
+    make_store: Callable[[], AmpioStore],
 ) -> None:
     """The save came before the refresh, so the push is for the new channel."""
     store = make_store()
     _feed_catalogue(store, _flaga_row(70, 1))
     store.begin_refresh()
-    steps = [
-        lambda: _apply(store, STATES_TOPIC, _snapshot("0", 1_700_000_000_000, oid=70)),
-        lambda: _apply(
-            store, f"ampio/fromDB/{USER}/ob/70/state", _push("1", 1_800_000_000_000)
-        ),
-    ]
-    for step in steps if snapshot_first else reversed(steps):
-        step()
+    _apply(store, STATES_TOPIC, _snapshot("0", 1_700_000_000_000, oid=70))
+    _apply(store, f"ampio/fromDB/{USER}/ob/70/state", _push("1", 1_800_000_000_000))
     _feed_catalogue(store, _flaga_row(70, 2))
     assert store.objects[70].state == "1"
     # The refresh is over, so the next move clears the value.
     _feed_catalogue(store, _flaga_row(70, 3))
     assert store.objects[70].state is None
+
+
+def test_a_push_during_a_refresh_outlives_a_raw_value_of_the_old_channel() -> None:
+    """The raw path owns the object until the catalogue brings the move."""
+    store = _store()
+    _feed_catalogue(store, _flaga_row(70, 1))
+    store.begin_refresh()
+    _apply(store, "ampio/from/CAFE/state/f/1", "0", retained=True)
+    _apply(store, STATES_TOPIC, _snapshot("0", 1_700_000_000_000, oid=70))
+    _apply(store, f"ampio/fromDB/{USER}/ob/70/state", _push("1", 1_800_000_000_000))
+    _apply(store, "ampio/from/CAFE/state/f/1", "0")
+    assert store.objects[70].state == "0"
+    _feed_catalogue(store, _flaga_row(70, 2))
+    assert store.objects[70].state == "1"
 
 
 def test_a_held_value_reaches_an_object_whose_number_alone_changed() -> None:
@@ -911,16 +918,16 @@ def test_a_held_value_reaches_an_object_whose_number_alone_changed() -> None:
     assert [store.objects[oid].state for oid in (70, 71)] == ["0", "0"]
 
 
-def test_a_moved_value_from_before_the_refresh_yields_to_its_snapshot() -> None:
+def test_a_moved_raw_value_outlives_an_older_snapshot() -> None:
     store = _store()
     _feed_catalogue(store, _flaga_row(70, 1))
-    _apply(store, "ampio/from/CAFE/state/f/2", "1")
     store.begin_refresh()
-    _feed_catalogue(store, _flaga_row(70, 2))
-    assert store.objects[70].state == "1"
-    _apply(store, "ampio/from/CAFE/state/f/2", "")
     _apply(store, STATES_TOPIC, _snapshot("0", 1_700_000_000_000, oid=70))
-    assert store.objects[70].state == "0"
+    _apply(store, "ampio/from/CAFE/state/f/2", "1")
+    _feed_catalogue(store, _flaga_row(70, 2))
+    _apply(store, "ampio/from/CAFE/state/f/2", "")
+    _feed_catalogue(store, {**_flaga_row(70, 2), "opis_menu": "renamed"})
+    assert store.objects[70].state == "1"
 
 
 def test_a_cleared_channel_keeps_the_value_and_frees_the_object() -> None:

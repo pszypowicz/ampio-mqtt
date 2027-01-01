@@ -37,16 +37,16 @@ it within a second of the subscribe, and a catalogue reply is later. So the
 store holds a replayed value whose channel it cannot route yet. It keys the held
 value the way the index keys it. It folds the held values in as soon as the
 catalogue builds the routing. Because the replay arrives first, a bridged object
-whose channel the replay carries holds its value and its raw ownership when
-`connect()` returns True. The bridge is live from the first connect rather than
-from the first press. A **live** frame for a channel no object exposes replaces
-a replay held for that channel, so a held value is never older than the
-channel's latest frame. With no replay held, an object that the catalogue adds
-later does not get the live frame.
+whose channel the replay carries holds its value and its raw ownership when the
+first `connect()` of a client returns True. The bridge is live from the first
+connect rather than from the first press. A **live** frame for a channel no
+object exposes replaces a replay held for that channel, so a held value is never
+older than the channel's latest frame. With no replay held, an object that the
+catalogue adds later does not get the live frame.
 
 The admin store also keeps the last value of each raw channel of the session,
-with or without an object. If a Designer save moves an object to another
-channel, the object takes the last value of that channel and becomes raw-owned.
+with or without an object. If a Designer save moves an object to another channel
+that has a value, the object takes that value and becomes raw-owned.
 `AmpioAdminClient.unclaimed_channels(mac)` returns the `o` and `f` channels that
 route to no object, so a consumer can show an output or a flag that the app does
 not have. An object that the library reads from another topic, such as a dimmer,

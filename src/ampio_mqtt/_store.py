@@ -133,12 +133,9 @@ class AmpioStore:
         # never replaces a value an existing object holds.
         self._previous_seeds: set[int] = set()
         # Whether the object catalogue of the latest request is still to land.
-        # Until then a seed of that request can describe the channel a move
-        # takes an object to.
+        # Until then a seed of that request, or a live push, can describe the
+        # channel a move takes an object to.
         self._catalogue_due = False
-        # The ids a live push reported while that catalogue was due. Such a
-        # value describes the channel the catalogue gives the object.
-        self._pushed_while_due: set[int] = set()
         # Latest live push per id no catalogue has established. Only the
         # catalogues decide which objects exist, so a push that races ahead
         # of them waits here and surfaces with the catalogue row.
@@ -197,7 +194,6 @@ class AmpioStore:
         self._guarded.clear()
         self._previous_seeds = set(self._stan_by_id)
         self._catalogue_due = True
-        self._pushed_while_due.clear()
 
     def apply(self, msg: _protocol.Inbound, *, retained: bool = False) -> Applied:
         """Apply one typed message and report what it changed.
@@ -282,7 +278,6 @@ class AmpioStore:
             )
         self._catalogue = served
         self._catalogue_due = False
-        self._pushed_while_due.clear()
         # The reply is the whole catalogue this account holds, so a buffered
         # push for an id it does not list will never gain a row. The params
         # reply of the pair runs the door on the older held catalogue, which
@@ -534,8 +529,6 @@ class AmpioStore:
     def _move(self, obj: AmpioObject) -> AmpioObject:
         """Return a moved object without the live values of its old channel."""
         self._release_raw(obj.id)
-        if obj.id in self._pushed_while_due:
-            return obj
         self._local_stamped.discard(obj.id)
         return replace(
             obj, state=None, updated_at=None, lammel=None, block=None, thermostat=None
@@ -615,6 +608,17 @@ class AmpioStore:
         if obj is None:
             self._pending_state[update.id] = update
             return
+        if self._catalogue_due:
+            # If the catalogue moves the object, this report is for the new
+            # channel, so it takes the place of the snapshot row.
+            self._stan_by_id[update.id] = _protocol.StanJsonSeed(
+                state=update.state,
+                on_ms=update.on_ms,
+                lammel=update.lammel,
+                block=update.block,
+                thermostat=update.thermostat,
+            )
+            self._previous_seeds.discard(update.id)
         if self._raw_owns(update.id):
             # The raw path owns this object: the per-object echo repeats
             # what the raw edge delivered ~150 ms earlier, so it is
@@ -637,8 +641,6 @@ class AmpioStore:
         # bookkeeping a raw edge left behind no longer applies.
         self._local_stamped.discard(update.id)
         self._guarded.discard(update.id)
-        if self._catalogue_due:
-            self._pushed_while_due.add(update.id)
         self._touch_module(obj.address.mac)
         self._record(obj, applied)
 
@@ -1033,12 +1035,7 @@ class AdminStore(AmpioStore):
         obj = super()._move(obj)
         key = _channel_key(obj)
         held = None if key is None else self._channels.get(key)
-        if held is None:
-            return obj
-        obj = self._take_raw(obj, *held)
-        # The value can be older than the latest snapshot request.
-        self._guarded.discard(obj.id)
-        return obj
+        return obj if held is None else self._take_raw(obj, *held)
 
     def _clear_channel(self, edge: _protocol.RawChannelEdge) -> None:
         """Forget a channel whose retained value the broker dropped.
@@ -1184,7 +1181,7 @@ class AdminStore(AmpioStore):
             del self._pending_raw[key]
             for oid in index[key]:
                 obj = self.objects[oid]
-                if (obj.state, obj.updated_at) == (state, received_at):
+                if oid in self._raw_owned and obj.updated_at == received_at:
                     continue  # `_move` gave it this value
                 obj = self._take_raw(obj, state, received_at)
                 self.objects[oid] = obj
