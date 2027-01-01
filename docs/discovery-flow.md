@@ -129,15 +129,16 @@ waits for both replies of the pair, `data/devices` and `data/params_devices`,
 because the hidden bit rides the second. Then it decides in one order. A row
 with the hidden bit drops. Every remaining row must carry a leaf that parses
 into `AmpioObject.address`. A row the M-SERV creates itself, `detekcja` or
-`symulacja`, drops by its type before the door reads any leaf.
+`symulacja`, drops by its type before the door reads any leaf. An object group
+without a leaf drops there too (see [`visibility.md`](visibility.md)).
 
-A row with an empty leaf stays out of `objects`. The store records it, and
-`wait_for_initial_discovery()` raises `AmpioNotConfigured` with the `(id, name)`
-pairs in `leafless`. The other rows are served and the connection stays up.
-After connect, the same condition arrives as the `NotConfigured` event, and the
-row leaves through `ObjectRemoved`. The next catalogue push that restores the
-leaf produces `ObjectAdded`. `diagnostics_snapshot()` lists their ids under
-`leafless`.
+Any other row with an empty leaf stays out of `objects`. The store records it,
+and `wait_for_initial_discovery()` raises `AmpioNotConfigured` with the
+`(id, name)` pairs in `leafless`. The other rows are served and the connection
+stays up. After connect, the same condition arrives as the `NotConfigured`
+event, and the row leaves through `ObjectRemoved`. The next catalogue push that
+restores the leaf produces `ObjectAdded`. `diagnostics_snapshot()` lists their
+ids under `leafless`.
 
 A row whose leaf does not parse stays out of `objects` too. Its leaf has a shape
 that this library version cannot read, for example a first segment that is not

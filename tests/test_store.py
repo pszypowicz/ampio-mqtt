@@ -1823,6 +1823,42 @@ def test_a_push_for_a_system_row_is_pruned_by_the_next_catalogue() -> None:
     assert store._pending_state == {}
 
 
+# --- object groups -----------------------------------------------------------
+
+_GROUP = {
+    "id": 245,
+    "typ_komponentu": "custom",
+    "interpretacja": 1,
+    "funkcja": 1,
+    "leafId": "",
+    "type": "",
+    "opis_menu": "Group",
+}
+
+
+def test_an_object_group_is_left_out_and_not_reported() -> None:
+    """A group holds other objects and no output drives it, so its empty leaf
+    is no fault. A member is a row of its own and loads on its own."""
+    store = _store()
+    applied = _feed_catalogue(store, _flaga_row(246, 3), _GROUP)
+    assert list(store.objects) == [246]
+    assert store.leafless == ()
+    assert store.admission_failure() is None
+    assert _not_configured(applied) == []
+
+
+def test_an_empty_leaf_on_any_other_type_is_still_reported() -> None:
+    store = _store()
+    _feed_catalogue(store, _GROUP, {**_flaga_row(41, 3), "leafId": ""})
+    assert [oid for oid, _ in store.leafless] == [41]
+
+
+def test_a_custom_row_with_a_leaf_is_an_object() -> None:
+    store = _store()
+    _feed_catalogue(store, {**_GROUP, "leafId": "0_cafe_257_0_0"})
+    assert list(store.objects) == [245]
+
+
 # --- the app-sync data surface (standard accounts) --------------------------
 
 
