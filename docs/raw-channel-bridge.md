@@ -40,15 +40,22 @@ whose channel the replay carries holds its value and its raw ownership when
 `connect()` returns True. The bridge is live from the first connect rather than
 from the first press. A **live** frame for a channel no object exposes replaces
 a replay held for that channel, so a held value is never older than the
-channel's latest frame. With no replay held, the live frame drops.
+channel's latest frame. With no replay held, an object that the catalogue adds
+later does not get the live frame.
 
-The admin store also keeps the last value of each `o` and `f` channel of the
-session, with or without an object. `AmpioAdminClient.unclaimed_channels(mac)`
-returns the ones that route to no object, so a consumer can show an output or a
-flag that the app does not have. An object that the library reads from another
-topic, such as a dimmer, an open-collector output or a cover, does not claim the
-`o` channel. That channel can therefore be in the map although the output has an
-object.
+The admin store also keeps the last value of each raw channel of the session,
+with or without an object. If a Designer save moves an object to another
+channel, the object takes the last value of that channel and becomes raw-owned.
+`AmpioAdminClient.unclaimed_channels(mac)` returns the `o` and `f` channels that
+route to no object, so a consumer can show an output or a flag that the app does
+not have. An object that the library reads from another topic, such as a dimmer,
+an open-collector output or a cover, does not claim the `o` channel. That
+channel can therefore be in the map although the output has an object.
+
+The broker sends an empty payload when a retained channel value is removed. The
+payload carries no state, so the object keeps its value and returns to the
+per-object path. It is also no sign that the module is alive, so `last_seen`
+does not change.
 
 An input whose module publishes no raw state (the M-SERV's own virtual objects)
 never becomes raw-owned. It lives on the per-object path with snapshot resync,

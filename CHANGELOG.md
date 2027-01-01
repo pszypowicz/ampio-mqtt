@@ -12,6 +12,19 @@ The prior 1.x.x stream (`1.0.0` through `1.7.0`) was a development series cut
 while the HA integration was taking shape; it has been retired in favour of the
 explicit beta posture above and is no longer the supported upgrade path.
 
+## Unreleased
+
+### Fixed
+
+- **A moved object no longer shows the state of its old channel.** If a Designer
+  save moved an object to another channel, the object kept its old state until
+  the next report. On `AmpioAdminClient`, an object that the library reads from
+  the raw channels now takes the last value of its new channel. In all other
+  cases, its state is None until the next report (#379).
+- **An object no longer gets an empty state when the broker drops its channel.**
+  It keeps its value, and the next report or state snapshot can change it again
+  (#379).
+
 ## 0.85.0
 
 This release tells if a bus module runs. A dead module keeps its last values on

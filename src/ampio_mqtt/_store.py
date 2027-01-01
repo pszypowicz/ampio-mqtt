@@ -54,6 +54,16 @@ def _on_can_bus(module: AmpioModule) -> bool:
     return module.mac != MSERV_MAC and module.mac_group == 0
 
 
+def _channel_key(obj: AmpioObject) -> tuple[int, str, int] | None:
+    """The raw channel that feeds ``obj``, or None for a kind without one."""
+    prefix = input_channel_prefix(obj.typ_komponentu)
+    if prefix is None and obj.typ_komponentu == "przekaznik":
+        prefix = "a" if obj.address.sf_id == _protocol.OC_OUTPUT_SF else "o"
+    if prefix is None and obj.typ_komponentu == "ledww":
+        prefix = _protocol.CCT_PREFIX
+    return None if prefix is None else (obj.address.mac, prefix, obj.funkcja)
+
+
 @dataclass(slots=True)
 class Applied:
     """What one inbound message did to the store."""
@@ -113,6 +123,10 @@ class AmpioStore:
         # Such a seed still starts an object that holds no value yet, but it
         # never replaces a value an existing object holds.
         self._previous_seeds: set[int] = set()
+        # Whether the object catalogue of the latest request is still to land.
+        # Until then a seed of that request can describe the channel a move
+        # takes an object to.
+        self._catalogue_due = False
         # Latest live push per id no catalogue has established. Only the
         # catalogues decide which objects exist, so a push that races ahead
         # of them waits here and surfaces with the catalogue row.
@@ -170,6 +184,7 @@ class AmpioStore:
         """
         self._guarded.clear()
         self._previous_seeds = set(self._stan_by_id)
+        self._catalogue_due = True
 
     def apply(self, msg: _protocol.Inbound, *, retained: bool = False) -> Applied:
         """Apply one typed message and report what it changed.
@@ -253,6 +268,7 @@ class AmpioStore:
                 served, self._config_for(served, self._params_by_id), applied
             )
         self._catalogue = served
+        self._catalogue_due = False
         # The reply is the whole catalogue this account holds, so a buffered
         # push for an id it does not list will never gain a row. The params
         # reply of the pair runs the door on the older held catalogue, which
@@ -449,14 +465,13 @@ class AmpioStore:
         updates.update(config)
         updates["address"] = address
         updates["leaf_key"] = leaf_key
-        if moved:
-            # The raw form of the old channel says nothing about the new
-            # one, so the object reads per-object reports until the new
-            # channel reports, and the guard lifts because the held value
-            # belongs to another channel.
-            self._release_raw(meta.id)
         changed = any(getattr(obj, name) != value for name, value in updates.items())
         updated = replace(obj, **updates)
+        if moved:
+            updated = self._move(updated)
+            if meta.id in self._previous_seeds or not self._catalogue_due:
+                # The held seed describes the old channel.
+                self._stan_by_id.pop(meta.id, None)
         # The states snapshot is the one seed source on both tiers, so a
         # buffered snapshot value applies here and reply order never decides
         # whether an object starts with its state.
@@ -501,6 +516,14 @@ class AmpioStore:
         elif changed:
             self._record(updated, applied)
         return changed or created
+
+    def _move(self, obj: AmpioObject) -> AmpioObject:
+        """Return a moved object without the live values of its old channel."""
+        self._release_raw(obj.id)
+        self._local_stamped.discard(obj.id)
+        return replace(
+            obj, state=None, updated_at=None, lammel=None, block=None, thermostat=None
+        )
 
     def _report_params_coverage(self) -> None:
         """Name the admitted objects the params table carries no row for.
@@ -717,9 +740,9 @@ class AdminStore(AmpioStore):
         self._pending_diagnostics: dict[int, _protocol.ModuleDiagnostics] = {}
         # The state messages in a row that left a module out, by factory mac.
         self._absences: dict[int, int] = {}
-        # The last value of each on/off output (`o`) and flag (`f`) channel in
-        # this session, with or without an object, keyed as the index is.
-        self._channels: dict[tuple[int, str, int], str] = {}
+        # The last value of each raw channel in this session and the local
+        # time it arrived, with or without an object, keyed as the index is.
+        self._channels: dict[tuple[int, str, int], tuple[str, float]] = {}
         # The sweep datasets, by object id and by mac.
         # docs/description-records.md.
         self.records: dict[int, DesignerRecord] = {}
@@ -747,13 +770,10 @@ class AdminStore(AmpioStore):
         applied = Applied()
         match msg:
             case _protocol.RawChannelEdge() as edge:
-                if edge.prefix in ("o", "f"):
-                    key = (edge.mac, edge.prefix, edge.channel)
-                    if edge.state:
-                        self._channels[key] = edge.state
-                    else:  # a retained clear
-                        self._channels.pop(key, None)
-                self._apply_raw_channel(edge, applied, retained=retained)
+                if edge.state:
+                    self._apply_raw_channel(edge, applied, retained=retained)
+                else:
+                    self._clear_channel(edge)
             case _protocol.ColorTempFrame(edges=edges):
                 for edge in edges:
                     self._apply_raw_channel(edge, applied, retained=retained)
@@ -952,35 +972,56 @@ class AdminStore(AmpioStore):
         self._absences.clear()
 
     def _apply_raw_channel(
-        self,
-        edge: _protocol.RawChannelEdge,
-        applied: Applied,
-        *,
-        retained: bool,
-        received_at: float | None = None,
+        self, edge: _protocol.RawChannelEdge, applied: Applied, *, retained: bool
     ) -> None:
         key = (edge.mac, edge.prefix, edge.channel)
+        now = time.time()
+        self._channels[key] = (edge.state, now)
         ids = self._input_index.get(key)
         if ids is None:
             # A replay waits for the routing table. A live frame with no
             # route replaces a value held for its channel, so a held value
             # is never older than the channel's latest frame. With nothing
-            # held, the live frame drops.
+            # held, an object that the catalogue adds later does not get it.
             if retained or key in self._pending_raw:
-                self._pending_raw[key] = (edge.state, time.time())
+                self._pending_raw[key] = (edge.state, now)
             return
         # Two Designer views of one output share the module and the
         # channel, so one raw channel feeds every object on that channel.
         for oid in ids:
-            self._raw_owned.add(oid)
-            stamp = time.time() if received_at is None else received_at
-            obj = replace(self.objects[oid], state=edge.state, updated_at=stamp)
+            obj = self._take_raw(self.objects[oid], edge.state, now)
             self.objects[oid] = obj
-            self._local_stamped.add(oid)
-            self._guarded.add(oid)
             self._record(obj, applied)
         if not retained:
             self._touch_module(edge.mac)
+
+    def _take_raw(
+        self, obj: AmpioObject, state: str, received_at: float
+    ) -> AmpioObject:
+        """Return `obj` with the value of its raw channel, owned by the raw path."""
+        self._raw_owned.add(obj.id)
+        self._local_stamped.add(obj.id)
+        self._guarded.add(obj.id)
+        return replace(obj, state=state, updated_at=received_at)
+
+    def _move(self, obj: AmpioObject) -> AmpioObject:
+        """Give a moved object the last value of its new channel, if one is held."""
+        obj = super()._move(obj)
+        key = _channel_key(obj)
+        held = None if key is None else self._channels.get(key)
+        return obj if held is None else self._take_raw(obj, *held)
+
+    def _clear_channel(self, edge: _protocol.RawChannelEdge) -> None:
+        """Forget a channel whose retained value the broker dropped.
+
+        The empty payload carries no state, so each object on the channel keeps
+        its value and returns to per-object reports. The guard stays on, because
+        the value still belongs to the object's channel.
+        """
+        key = (edge.mac, edge.prefix, edge.channel)
+        self._channels.pop(key, None)
+        self._pending_raw.pop(key, None)
+        self._raw_owned.difference_update(self._input_index.get(key, ()))
 
     def _apply_diagnostics(
         self,
@@ -1026,8 +1067,10 @@ class AdminStore(AmpioStore):
         """The `o` and `f` channels on ``mac`` that route to no object."""
         return {
             (prefix, channel): state
-            for (owner, prefix, channel), state in self._channels.items()
-            if owner == mac and (owner, prefix, channel) not in self._input_index
+            for (owner, prefix, channel), (state, _) in self._channels.items()
+            if owner == mac
+            and prefix in ("o", "f")
+            and (owner, prefix, channel) not in self._input_index
         }
 
     def module_by_mac(self, mac: int) -> AmpioModule | None:
@@ -1055,15 +1098,9 @@ class AdminStore(AmpioStore):
         """
         index: dict[tuple[int, str, int], tuple[int, ...]] = {}
         for obj in self.objects.values():
-            prefix = input_channel_prefix(obj.typ_komponentu)
-            if prefix is None and obj.typ_komponentu == "przekaznik":
-                prefix = "a" if obj.address.sf_id == _protocol.OC_OUTPUT_SF else "o"
-            if prefix is None and obj.typ_komponentu == "ledww":
-                prefix = _protocol.CCT_PREFIX
-            if prefix is None:
-                continue
-            key = (obj.address.mac, prefix, obj.funkcja)
-            index[key] = (*index.get(key, ()), obj.id)
+            key = _channel_key(obj)
+            if key is not None:
+                index[key] = (*index.get(key, ()), obj.id)
         self._input_index = index
         self._module_id_by_mac = {
             module.mac: module.id for module in self.modules.values()
@@ -1077,8 +1114,8 @@ class AdminStore(AmpioStore):
         self._raw_owned.intersection_update(covered)
         # The guard stays set on an object the index stopped covering,
         # because its held value still belongs to its own channel and the
-        # next request cycle lifts it, while a moved leaf lifts the guard
-        # through `_release_raw`.
+        # next request cycle lifts it, while `_move` lifts the guard of a
+        # moved object.
         # A released object skipped the seed of the current request while
         # the raw path owned it, so that seed applies now, under the same
         # supersede rule as any other seed.
@@ -1106,15 +1143,12 @@ class AdminStore(AmpioStore):
             if key not in index:
                 continue
             del self._pending_raw[key]
-            mac, prefix, channel = key
-            self._apply_raw_channel(
-                _protocol.RawChannelEdge(
-                    mac=mac, prefix=prefix, channel=channel, state=state
-                ),
-                applied,
-                retained=True,
-                received_at=received_at,
-            )
+            for oid in index[key]:
+                if oid in self._raw_owned:
+                    continue  # `_move` gave it this value
+                obj = self._take_raw(self.objects[oid], state, received_at)
+                self.objects[oid] = obj
+                self._record(obj, applied)
         if index:
             # A rebuild drops what the fresh index still does not route. A
             # replay that lands after this rebuild waits for the next one,
