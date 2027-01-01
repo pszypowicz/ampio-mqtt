@@ -96,8 +96,9 @@ report for the object fills them. On `AmpioAdminClient`, an object with a raw
 channel takes the last value of its new channel instead, if that channel has one
 in this session (see [`raw-channel-bridge.md`](raw-channel-bridge.md)). The
 `ObjectUpdated` of the move carries the result. If the library finds the move in
-a refresh, for example after a reconnect, the `data/states` snapshot of that
-refresh gives the state.
+a refresh, for example after a reconnect, an object without a raw value takes
+its state from that refresh. The state is the `data/states` row of the object or
+a later live report.
 
 The M-SERV never pushes the module list. The admin client also subscribes to the
 retained `md5/devices` and `md5/params_devices` digests, and a digest that

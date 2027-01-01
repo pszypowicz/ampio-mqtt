@@ -481,9 +481,9 @@ class AmpioStore:
             if meta.id in self._previous_seeds or not self._catalogue_due:
                 # The held seed describes the old channel.
                 self._stan_by_id.pop(meta.id, None)
-        # The states snapshot is the one seed source on both tiers, so a
-        # buffered snapshot value applies here and reply order never decides
-        # whether an object starts with its state.
+        # A seed is a row of the states snapshot, or a live push that took its
+        # place. It applies here, so reply order never decides whether an
+        # object starts with its state.
         seed = self._stan_by_id.get(meta.id)
         if seed is not None and (created or meta.id not in self._previous_seeds):
             updated, seeded = self._apply_stan_json(updated, seed)
