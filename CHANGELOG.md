@@ -17,11 +17,16 @@ explicit beta posture above and is no longer the supported upgrade path.
 ### Fixed
 
 - **`logic apply` no longer stops after it names a new flag (#368).** A module
-  keeps its channel names grouped by class, so it gives a new flag name back
-  after its other flag names. The write has that name at the end of the list. On
-  a module with other names after those of its flags, the run took the new order
-  for other data and stopped with exit code `6` before it wrote a rule. The
-  check after a write no longer counts the order of the channels.
+  keeps its channel names grouped by class. If a flag has no entry yet, the
+  write has its name at the end of the list, and the module gives it back after
+  its other flag names. On a module with other names after those of its flags,
+  the run took the new order for other data and stopped with exit code `6`
+  before it wrote a rule. The check after a write no longer counts the order of
+  the channels.
+- **A run that stops reports each module that somebody else changed.** If two
+  other modules of a plan changed during a write and the second one no longer
+  answered, the report gave its state as `unchanged` or `written`. The state is
+  now `unknown`.
 
 ### Changed
 

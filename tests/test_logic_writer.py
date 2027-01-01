@@ -34,6 +34,7 @@ from logic_write_kit import (
     FLAG_NAME,
     FLAG_STATES,
     INPUT_NAME,
+    LIGHTS,
     OUTPUT_3,
     PANEL,
     RELAY,
@@ -57,6 +58,7 @@ from test_plan import (
     DELETE_0,
     DELETE_2,
     EDIT_1,
+    LIGHTS_ROW,
     add,
     b64,
     delete,
@@ -73,6 +75,7 @@ from test_plan import (
     send,
     stored_key,
     toggle,
+    with_device,
 )
 
 from ampio_mqtt import (
@@ -1712,6 +1715,27 @@ async def test_a_module_that_changed_during_the_run_and_is_silent_is_unknown(
     assert result.failure is not None
     assert result.failure.endswith(f"other rules for module 0x{second:X}")
     assert result.modules == {first: "written", second: "unknown"}
+
+
+async def test_each_module_that_the_list_shows_changed_and_is_silent_is_unknown() -> (
+    None
+):
+    made = plan(
+        EDIT_1,
+        add(on(BUTTON_4), send(9, BLIND)),
+        add(on(BUTTON_4), send(9, LIGHTS)),
+        on_=with_device(LIGHTS_ROW, typ=4, pcb=9),
+    )
+    broker = LogicBroker(with_device(LIGHTS_ROW, typ=4, pcb=9))
+
+    def save() -> None:
+        for mac in (BLIND, LIGHTS):
+            broker.change(mac, conditions=b64(container(pressed(5, 0))))
+            broker.mute.add(mac)
+
+    broker.on[_RULES] = save
+    result = await write(broker, made, timeout=0.05)
+    assert result.modules == {RELAY: "written", BLIND: "unknown", LIGHTS: "unknown"}
 
 
 @pytest.mark.parametrize("cancel", [True, False])

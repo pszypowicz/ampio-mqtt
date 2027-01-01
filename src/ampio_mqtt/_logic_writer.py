@@ -424,11 +424,14 @@ class LogicWriter:
             )
         others = {key: other.expected for key, other in run.items() if key != mac}
         device_list = await self._device_list() if others else {}
+        reasons = []
         for other, expected in others.items():
             wrong = _wrong_in(device_list, other, expected)
             if wrong is not None:
                 run[other].held = None  # it can hold what the list shows
-                raise AmpioError(f"after {name}, {wrong}")
+                reasons.append(wrong)
+        if reasons:
+            raise AmpioError(f"after {name}, {reasons[0]}")
 
     async def _read_after_stop(self, run: _Run) -> None:
         """The one read of a run that stops. It asks every module what it holds. One
