@@ -17,7 +17,8 @@ explicit beta posture above and is no longer the supported upgrade path.
 ### Changed
 
 - **Breaking: the library needs Python 3.14.2 or later.** Home Assistant 2026.3
-  and later need the same version. On an older Python, pip installs 0.83.3.
+  and later need the same version. On Python 3.13, 3.14.0 and 3.14.1, pip
+  installs 0.83.3.
 
 ## 0.83.3
 
