@@ -12,7 +12,14 @@ The prior 1.x.x stream (`1.0.0` through `1.7.0`) was a development series cut
 while the HA integration was taking shape; it has been retired in favour of the
 explicit beta posture above and is no longer the supported upgrade path.
 
-## Unreleased
+## 0.84.0
+
+This release needs Python 3.14.2 or later, as Home Assistant does. It also gives
+the name of the room that a scene is in. Before a module restarts, the command
+line now shows each on/off output and flag that is on, also one without an
+object in the app.
+
+Nothing else that worked in 0.83 breaks.
 
 ### Added
 
@@ -32,6 +39,17 @@ explicit beta posture above and is no longer the supported upgrade path.
 - **Breaking: the library needs Python 3.14.2 or later.** Home Assistant 2026.3
   and later need the same version. On Python 3.13, 3.14.0 and 3.14.1, pip
   installs 0.83.3.
+- **The docs name the request that raises bus event 254 (#350).** Of the read
+  requests that the library sends, only `states` raises it, and `connect()`
+  sends one. An enabled rule that hears the event can run then. The docs also
+  say which commands send that request.
+
+### Fixed
+
+- **A new object no longer gets a channel value from before an outage.** The
+  administrator client held the last value of a channel without an object. If
+  the broker dropped that value during an outage, an object that came to the
+  channel later still showed it.
 
 ## 0.83.3
 

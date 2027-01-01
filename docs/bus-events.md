@@ -40,8 +40,24 @@ of its bytes? No. Logic bound to an event matches the full 16-bit value. A rule
 bound to event 189 (`0x00BD`) does not fire for `0xBDBD` or `0xBD00`. This holds
 on the M-DOT firmware. Other firmware is unverified.
 
-**The M-SERV raises event 254 from its own MAC whenever a client asks for a
-discovery refresh**, so `connect()` normally produces one. It is not periodic. A
-purely passive listener sees no event 254. A consumer that only cares about
-panel presses must filter on the originating MAC, and must not treat every event
-as user intent.
+**The M-SERV raises event 254 from its own MAC when a client sends a `states`
+request**, on both account types. That is the empty message on
+`ampio/control/<user>/states`, which asks for the state of every object. These
+requests do not raise it:
+
+- `devices`, `params_devices`, `groups`, `group_devices` and `scenes` on the
+  `data` surface
+- `devices`, `locations`, `data`, `flag_conditions` and `scenes` on the `config`
+  surface
+- the `info` request
+- `device_api/to/list` and `device_api/to/<mac>/get_data`
+
+`connect()` and `refresh()` send one `states` request each. So does every
+reconnect, and every pass of `refresh_interval` while the broker is connected.
+`logic snapshot`, `logic analyze` and `module restart` call `connect()`, so they
+raise the event. `LogicWriter`, and with it `logic apply` and `logic restore`,
+sends no `states` request. A client that only listens does not cause the event.
+
+An enabled rule that hears event 254 can therefore run when such a client
+connects. A consumer that only cares about panel presses must filter on the
+originating MAC, and must not treat every event as user intent.

@@ -653,7 +653,7 @@ class _ChangePlanner(Planner):
             if number == REFRESH_EVENT:
                 raise PlanError(
                     f"{where} {number}, because the M-SERV raises it itself when a "
-                    "client asks for a refresh"
+                    "client asks for the object states"
                 )
             if number >= INTEGRATION_EVENTS and number not in integrated:
                 raise PlanError(

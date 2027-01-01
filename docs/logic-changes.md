@@ -438,7 +438,7 @@ one action cannot drive an output and a flag. Write two rules.
 An `event` action sends a number. Rules with an event trigger and integrations
 can hear it. The library refuses these numbers:
 
-- 254, because the M-SERV sends it when a client asks for a refresh.
+- 254, because the M-SERV sends it when a client asks for the object states.
 - 60000 and higher, unless an integration with an event trigger has that number.
 
 These checks apply to a new action. They also apply when an enabled rule changes
@@ -561,7 +561,8 @@ It reads like this:
 - `New finding` shows a warning of
   [`logic check`](designer-logic.md#the-findings) that the change causes.
 - `Connecting can start these rules` lists the rules that hear event 254. The
-  M-SERV sends this event when a client asks for a refresh.
+  M-SERV sends this event when a client asks for the object states. The client
+  of this library does that when it connects, but `logic apply` does not.
 - `Rules that cannot be read:` lists places whose rules the library cannot see.
   The check for paths to the alarm does not cover them.
 
