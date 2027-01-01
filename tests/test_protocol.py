@@ -1331,7 +1331,7 @@ def _status(*params: object, method: str = "devices_status") -> str:
 
 
 def test_module_states_route_ok() -> None:
-    """One message as M-SERV 1865 sends it, cut to two modules."""
+    """The message shape of M-SERV 1865, with two modules and one of them offline."""
     payload = _status(
         {"macProd": 48770, "taskCntr": 0, "state": -1},
         {"macProd": 47846, "taskCntr": 0, "state": 0},

@@ -12,17 +12,24 @@ The prior 1.x.x stream (`1.0.0` through `1.7.0`) was a development series cut
 while the HA integration was taking shape; it has been retired in favour of the
 explicit beta posture above and is no longer the supported upgrade path.
 
-## Unreleased
+## 0.85.0
+
+This release tells if a bus module runs. A dead module keeps its last values on
+the M-SERV, so until now a consumer showed them as current. The M-SERV reports a
+module that stopped answering within about a minute, and the administrator
+client passes that on.
+
+Nothing that worked in 0.84 breaks.
 
 ### Added
 
 - **`AmpioModule.online` tells if a module runs.** A consumer can mark the
   entities of a module unavailable while the value is False. The value is None
   when the library has no verdict, so do not read None as offline. This is so
-  before the first message, and after 35 seconds without one. It is also so for
-  the M-SERV's own row and for a row outside CAN group 0. Only
-  `AmpioAdminClient` gets the value, and `diagnostics_snapshot()` shows it on
-  each module row. Each change of `online` sends `ModuleUpdated`.
+  before the first message, and after 35 seconds without one on a live
+  connection. It is also so for the M-SERV's own row and for a row outside CAN
+  group 0. Only `AmpioAdminClient` gets the value, and `diagnostics_snapshot()`
+  shows it on each module row. Each change of `online` sends `ModuleUpdated`.
 
 ## 0.84.0
 

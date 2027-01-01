@@ -172,7 +172,7 @@ JSON-RPC notification with the method `devices_status`. Its `params` list has
 one entry for each module. This is one real entry:
 
 ```json
-{ "macProd": 48770, "taskCntr": 0, "state": -1 }
+{ "macProd": 48770, "taskCntr": 0, "state": 0 }
 ```
 
 `macProd` is the factory mac of the module. `state` has three values:
@@ -199,7 +199,8 @@ give one mac two different states also refuse it.
 - A module that 12 messages in a row leave out gives False. Only a message that
   has a running CAN module counts. A valid message without one starts the count
   again.
-- After 35 seconds without a valid message, every verdict is None.
+- After 35 seconds without a valid message on a live connection, every verdict
+  is None.
 - A reconnect keeps the verdicts. It starts the count of 12 and the 35 seconds
   again.
 - The M-SERV's own row and a row outside CAN group 0 stay None.

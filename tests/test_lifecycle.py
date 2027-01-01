@@ -1673,7 +1673,7 @@ async def test_an_outage_keeps_the_module_states() -> None:
 
 
 @pytest.mark.virtual_clock
-async def test_a_rejected_second_connect_cancels_the_silence_timer() -> None:
+async def test_a_rejected_second_connect_sends_no_late_module_update() -> None:
     broker = FakeBroker()
     client = await _client_with_two_modules(broker)
     await _report(broker, {101: 0, 102: -1})
