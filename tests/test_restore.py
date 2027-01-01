@@ -1123,7 +1123,7 @@ def undoes(live: LogicSnapshot, backup: str) -> bool:
     """Whether a restore of ``backup`` is not refused."""
     try:
         return bool(restore(live, backup))
-    except (CompileError, PlanError):
+    except CompileError, PlanError:
         return False
 
 
@@ -1218,7 +1218,7 @@ def test_no_new_rule_leads_to_the_alarm_in_the_model_of_the_modules() -> None:
         operations, flags = _some_operations(rng, module)
         try:
             made = plan(*operations, on_=start, flags=flags)
-        except (CompileError, PlanError):
+        except CompileError, PlanError:
             counts["plans refused"] += 1
             continue
         counts["plans"] += 1
@@ -1487,7 +1487,7 @@ def test_any_change_is_undone_whatever_happened_since() -> None:
         flags = [new_flag()] if NIGHT in _triggers(operations) else []
         try:
             made = plan(*operations, on_=start, flags=flags)
-        except (CompileError, PlanError):
+        except CompileError, PlanError:
             continue  # an edit without an effect, or two equal rules
         backup = backup_of(made, start)
         parts = ["descriptions", "links", "conditions", "names"]

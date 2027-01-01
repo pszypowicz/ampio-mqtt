@@ -569,7 +569,7 @@ async def _write(
     written = writer.apply(plan, catalogue, confirm=plan.id, save_backup=save_backup)
     try:
         run.result = await _fitting(command, written)
-    except (AmpioError, asyncio.CancelledError):
+    except AmpioError, asyncio.CancelledError:
         run.result = None  # the run ended before its first write
         raise
     if run.result.failure is None:

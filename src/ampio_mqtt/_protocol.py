@@ -251,7 +251,7 @@ def to_int(value: Any) -> int | None:
     """Int coercion, None on bad input."""
     try:
         return int(value)
-    except (TypeError, ValueError, OverflowError):
+    except TypeError, ValueError, OverflowError:
         return None
 
 
@@ -628,7 +628,7 @@ def _decode_descriptions(raw: object) -> tuple[OutputDescription, ...] | None:
         return None
     try:
         blob = base64.b64decode(raw, validate=True)
-    except (binascii.Error, ValueError):
+    except binascii.Error, ValueError:
         return None
     return parse_descriptions_blob(blob)
 
@@ -639,7 +639,7 @@ def _decode_blob(raw: object) -> bytes:
         return b""
     try:
         return base64.b64decode(raw, validate=True)
-    except (binascii.Error, ValueError):
+    except binascii.Error, ValueError:
         return b""
 
 
@@ -655,7 +655,7 @@ def parse_capability_blob(raw: object) -> dict[int, int]:
         return {}
     try:
         blob = base64.b64decode(raw, validate=True)
-    except (binascii.Error, ValueError):
+    except binascii.Error, ValueError:
         return {}
     if len(blob) % 2:
         return {}
@@ -673,7 +673,7 @@ def parse_device_list(payload: str) -> DeviceList | None:
     """
     try:
         data = json.loads(payload)
-    except (ValueError, TypeError, RecursionError):
+    except ValueError, TypeError, RecursionError:
         return None
     if not isinstance(data, dict) or not isinstance(data.get("devices"), list):
         return None
@@ -1094,7 +1094,7 @@ def _finite_float(raw: object) -> float | None:
         return None
     try:
         parsed = float(raw)
-    except (ValueError, OverflowError):
+    except ValueError, OverflowError:
         return None
     return parsed if math.isfinite(parsed) else None
 
@@ -1170,7 +1170,7 @@ def parse_diagnostics(payload: str) -> ModuleDiagnostics | None:
     """
     try:
         data = json.loads(payload)
-    except (ValueError, TypeError):
+    except ValueError, TypeError:
         return None
     if not isinstance(data, dict):
         return None
@@ -1207,7 +1207,7 @@ def parse_color_temp_frame(
         return None
     try:
         data = json.loads(payload)
-    except (ValueError, TypeError):
+    except ValueError, TypeError:
         return None
     if not isinstance(data, dict):
         return None
@@ -1850,7 +1850,7 @@ def parse_write_status(topic: str, payload: str) -> WriteStatus | None:
     try:
         mac = int(sender, 16)
         data = json.loads(payload)
-    except (ValueError, RecursionError):
+    except ValueError, RecursionError:
         return None
     if not isinstance(data, dict):
         return None

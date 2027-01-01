@@ -225,7 +225,7 @@ def parse_key(text: str) -> Key:
         prefix = bytes([2 + len(trigger) + len(action), 2 + len(trigger)])
         record = decode_record(prefix + trigger + action)
         entries = tuple(LinkEntry(link) for link in links)
-    except (ValueError, CodecError):
+    except ValueError, CodecError:
         raise Refusal(KEY) from None
     _check_data(record)
     return Key(record, entries)

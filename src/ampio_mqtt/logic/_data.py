@@ -73,7 +73,7 @@ def read_value(value: object) -> tuple[int | None, str | None, str | None]:
         return None, None, "the value is not base64 of UTF-8 text"
     try:
         body: Any = json.loads(text)
-    except (ValueError, RecursionError):
+    except ValueError, RecursionError:
         return None, None, "the value is not a JSON object"
     if not isinstance(body, dict):
         return None, None, "the value is not a JSON object"

@@ -781,7 +781,7 @@ class AmpioClient:
             # a second cancel from leaving the teardown half-done.
             await asyncio.shield(self.disconnect())
             raise
-        except (AmpioAuthError, AmpioConnectionError):
+        except AmpioAuthError, AmpioConnectionError:
             # The loop stopped for good, so the refresh task this run started
             # has nothing left to refresh.
             await self.disconnect()
