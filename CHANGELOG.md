@@ -33,8 +33,8 @@ explicit beta posture above and is no longer the supported upgrade path.
   the next report. On `AmpioAdminClient`, an object that the library reads from
   the raw channels now takes the last value of its new channel. In all other
   cases, its state is None until the next report. If the library finds the move
-  in a refresh, for example after a reconnect, the snapshot of that refresh
-  gives the state (#379).
+  in a refresh, for example after a reconnect, that refresh also gives the state
+  (#379).
 - **An object no longer gets an empty state when the broker drops its channel.**
   It keeps its value, and the next report or state snapshot can change it again.
   The same holds if the value was dropped while the connection was down (#379).
