@@ -326,7 +326,7 @@ index 0. The reason also names the column and the JSON type of the value. The
 value and the account name stay out, so the line is safe to post as it is:
 
 ```text
-Refused an Ampio reply on ampio/fromDB/<account>/data/params_devices: params_devices table row id 245: `url` is null, expected text
+Refused an Ampio reply on ampio/fromDB/<account>/data/params_devices: params_devices table row id 245: `url` is a number, expected text or null
 ```
 
 Nothing else changes: the refused reply latches no discovery signal, resolves no

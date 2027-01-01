@@ -12,6 +12,18 @@ The prior 1.x.x stream (`1.0.0` through `1.7.0`) was a development series cut
 while the HA integration was taking shape; it has been retired in favour of the
 explicit beta posture above and is no longer the supported upgrade path.
 
+## Unreleased
+
+### Fixed
+
+- **A null `url` on a `params_devices` row no longer refuses the reply.** An
+  object group in Designer has no unit field, so the M-SERV sends `url: null`.
+  One such row refused the whole `data/params_devices` table. Discovery never
+  finished, and every Ampio entity stayed unavailable. A null `url` now reads as
+  empty, the same way a null `leafId` does. A value that is neither text nor
+  null still refuses the reply. Ordinary objects with no unit still carry a
+  single space.
+
 ## 0.83.1
 
 This release makes the log line about a refused reply say which row caused it.

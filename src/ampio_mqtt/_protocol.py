@@ -276,6 +276,21 @@ def _nullable_text_column(row: Mapping[str, Any], column: str) -> str:
     return value if isinstance(value, str) else ""
 
 
+def _null_or_text_column(row: Mapping[str, Any], column: str) -> str:
+    """One served text column; null reads as empty.
+
+    A value that is neither a string nor null refuses the reply. Serves
+    ``url``: Designer writes a single space for "without unit", and an
+    object group carries null because the editor offers no unit field.
+    """
+    value = _column(row, column)
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    raise _unexpected(f"`{column}`", value, "text or null")
+
+
 def _leaf_column(row: Mapping[str, Any]) -> str:
     """The `leafId` column: the string as is, "" for a null value.
 
@@ -397,7 +412,8 @@ class ParamsEntry:
     # `czas` column as served, in 10 ms ticks; `AmpioObject.pulse_ms` reads
     # it on the kinds a timed write pulses.
     czas: int
-    # Designer's "Unit" column, verbatim. `AmpioObject.unit` reads it.
+    # Designer's "Unit" column, verbatim. Null reads as empty: an object
+    # group has no unit field. `AmpioObject.unit` reads it.
     url: str
 
 
@@ -406,7 +422,7 @@ def _params_row(row: Mapping[str, Any]) -> tuple[int, ParamsEntry]:
     return _int_column(row, "id"), ParamsEntry(
         params=_int_column(row, "params"),
         czas=_int_column(row, "czas"),
-        url=_text_column(row, "url"),
+        url=_null_or_text_column(row, "url"),
     )
 
 
@@ -414,7 +430,8 @@ def parse_params_devices(data: Mapping[str, Any]) -> dict[int, ParamsEntry]:
     """Parse a `data/params_devices` payload into per-object config facts.
 
     Every row must carry `params`, `czas`, and `url`, and a row without one
-    raises :class:`AmpioProtocolError`.
+    raises :class:`AmpioProtocolError`. A null ``url`` reads as empty: an
+    object group has no unit field in Designer.
     """
     return dict(_parse_rows(data, _PARAMS_TABLE, _params_row))
 

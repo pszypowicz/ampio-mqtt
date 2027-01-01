@@ -228,11 +228,13 @@ def test_parse_params_devices_refuses_a_column_that_is_not_an_integer(
 @pytest.mark.parametrize(
     ("row", "reason"),
     [
-        (_params_row(id=245, url=None), "row id 245: `url` is null, expected text"),
-        (_params_row(id="245", url=7), "row id 245: `url` is a number, expected text"),
-        (_params_row(url=True), "row id 5: `url` is a boolean, expected text"),
-        (_params_row(url=[]), "row id 5: `url` is an array, expected text"),
-        (_params_row(url={}), "row id 5: `url` is an object, expected text"),
+        (
+            _params_row(id="245", url=7),
+            "row id 245: `url` is a number, expected text or null",
+        ),
+        (_params_row(url=True), "row id 5: `url` is a boolean, expected text or null"),
+        (_params_row(url=[]), "row id 5: `url` is an array, expected text or null"),
+        (_params_row(url={}), "row id 5: `url` is an object, expected text or null"),
         (_params_row(czas=""), "row id 5: `czas` is empty text, expected an integer"),
         (_params_row(czas="x"), "row id 5: `czas` is text, expected an integer"),
         ({"id": 5, "params": 0, "czas": 0}, "row id 5: `url` is missing"),
@@ -343,11 +345,6 @@ def test_a_refused_snapshot_blob_names_its_row(blob: str, reason: str) -> None:
     assert str(caught.value) == f"states snapshot row id 41: {reason}"
 
 
-def test_parse_params_devices_refuses_a_url_that_is_not_text() -> None:
-    with pytest.raises(AmpioProtocolError, match="url"):
-        parse_params_devices(json.loads(_rows(_params_row(url=7))))
-
-
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [
@@ -380,9 +377,10 @@ def test_parse_params_devices_czas(raw: object, expected: int) -> None:
         ("V", "V"),
         ("", ""),  # the live shape: no unit configured
         (" ", " "),  # Designer's "without unit" sentinel
+        (None, ""),  # an object group: Designer offers no unit field
     ],
 )
-def test_parse_params_devices_url(url: str, expected: str) -> None:
+def test_parse_params_devices_url(url: object, expected: str) -> None:
     table = parse_params_devices(json.loads(_rows(_params_row(url=url))))
     assert table[5].url == expected
 
