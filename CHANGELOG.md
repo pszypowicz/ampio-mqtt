@@ -12,7 +12,12 @@ The prior 1.x.x stream (`1.0.0` through `1.7.0`) was a development series cut
 while the HA integration was taking shape; it has been retired in favour of the
 explicit beta posture above and is no longer the supported upgrade path.
 
-## Unreleased
+## 0.83.3
+
+This release lets `ampio-mqtt logic apply` finish a change that names new flags.
+Before, the run could stop with exit code `6` after it wrote the names and
+before it wrote a rule. If a module really holds something else after a write,
+the message now says what differs. No API changes.
 
 ### Fixed
 
@@ -23,10 +28,10 @@ explicit beta posture above and is no longer the supported upgrade path.
   the run took the new order for other data and stopped with exit code `6`
   before it wrote a rule. The check after a write no longer counts the order of
   the channels.
-- **A run that stops reports each module that somebody else changed.** If two
-  other modules of a plan changed during a write and the second one no longer
-  answered, the report gave its state as `unchanged` or `written`. The state is
-  now `unknown`.
+- **A run that stops reports each module that somebody else changed (#371).** If
+  two other modules of a plan changed during a write and the second one no
+  longer answered, the report gave its state as `unchanged` or `written`. The
+  state is now `unknown`.
 
 ### Changed
 
