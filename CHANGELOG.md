@@ -39,9 +39,17 @@ Nothing else that worked in 0.83 breaks.
 - **Breaking: the library needs Python 3.14.2 or later.** Home Assistant 2026.3
   and later need the same version. On Python 3.13, 3.14.0 and 3.14.1, pip
   installs 0.83.3.
-- **The docs name the request that raises bus event 254 (#350).** Only the
-  `states` request does, and `connect()` sends one. A rule that hears the event
-  runs then. The docs also say which commands send that request.
+- **The docs name the request that raises bus event 254 (#350).** Of the read
+  requests that the library sends, only `states` raises it, and `connect()`
+  sends one. An enabled rule that hears the event can run then. The docs also
+  say which commands send that request.
+
+### Fixed
+
+- **A new object no longer gets a channel value from before an outage.** The
+  administrator client held the last value of a channel without an object. If
+  the broker dropped that value during an outage, an object that came to the
+  channel later still showed it.
 
 ## 0.83.3
 

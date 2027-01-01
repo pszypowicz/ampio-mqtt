@@ -52,12 +52,12 @@ requests do not raise it:
 - the `info` request
 - `device_api/to/list` and `device_api/to/<mac>/get_data`
 
-`connect()` and `refresh()` send one `states` request each, and so does every
-reconnect and every pass of `refresh_interval`. `logic snapshot`,
-`logic analyze` and `module restart` call `connect()`, so they raise the event.
-`LogicWriter`, and with it `logic apply` and `logic restore`, sends no `states`
-request. A client that only listens does not cause the event.
+`connect()` and `refresh()` send one `states` request each. So does every
+reconnect, and every pass of `refresh_interval` while the broker is connected.
+`logic snapshot`, `logic analyze` and `module restart` call `connect()`, so they
+raise the event. `LogicWriter`, and with it `logic apply` and `logic restore`,
+sends no `states` request. A client that only listens does not cause the event.
 
-A rule that hears event 254 therefore runs when such a client connects. A
-consumer that only cares about panel presses must filter on the originating MAC,
-and must not treat every event as user intent.
+An enabled rule that hears event 254 can therefore run when such a client
+connects. A consumer that only cares about panel presses must filter on the
+originating MAC, and must not treat every event as user intent.

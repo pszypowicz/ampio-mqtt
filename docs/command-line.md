@@ -174,7 +174,7 @@ format.
 
 The command changes no rule and sends no command to an object. But it asks for
 the state of every object when it connects, so the M-SERV raises
-[bus event 254](bus-events.md). A rule that hears this event runs.
+[bus event 254](bus-events.md). An enabled rule that hears this event can run.
 
 | Flag               | Default                                                                      | Meaning                                                            |
 | ------------------ | ---------------------------------------------------------------------------- | ------------------------------------------------------------------ |
@@ -637,13 +637,14 @@ covers. It restarts the module only when you give `--confirm`. `--module` takes
 the factory mac, as `logic leaves --module` does. For `module restart`, the `0x`
 is optional.
 
-An output or a flag without a known state is in the list `State not known`. An
-entry such as `output 3 (channel only)` is the channel of an on/off output or
-flag. The library reads no object from that channel. The object can be missing
-in the app, hidden or of another type, such as a dimmer. The number is the one
-in the sentences of `logic plan`. Covers, dimmed outputs and analog flags that
-are hidden, have no object in the app or have a type unknown to this library are
-not listed.
+An output or a flag with an object but without a known state is in the list
+`State not known`. An entry such as `output 3 (channel only)` is the channel of
+an on/off output or flag. The library reads no object from that channel. The
+object can be missing in the app, hidden or of another type, such as a dimmer.
+The number is the one in the sentences of `logic plan`. The broker must hold a
+state of the channel, or the list does not show it. Covers, dimmed outputs and
+analog flags that are hidden, have no object in the app or have a type unknown
+to this library are not listed.
 
 The list shows the last states that the M-SERV reported, so a module that
 restarted a moment ago can differ. If some objects of the installation cannot be
