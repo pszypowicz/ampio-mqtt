@@ -1654,15 +1654,20 @@ class AmpioAdminClient(AmpioClient):
             return Applied()
         return super()._apply_inbound(msg, retained)
 
+    def _handle_availability(self, available: bool) -> None:
+        """Drop the channel values of the last session, then tell the listeners."""
+        if available:
+            self._store.forget_channels()
+        super()._handle_availability(available)
+
     async def _handle_connected(self) -> None:
-        """Seed the digests and the channels anew, then run the base step.
+        """Seed the digests anew, then run the base on-connect step.
 
         The broker replays every retained digest after the subscribe, and
         the refresh fetches the catalogues anyway, so the replay must seed
         rather than count as a change against the previous session's value.
         """
         self._digests.clear()
-        self._store.forget_channels()
         await super()._handle_connected()
 
     def _note_digest(self, digest: _protocol.CatalogueDigest) -> None:
@@ -1753,8 +1758,8 @@ class AmpioAdminClient(AmpioClient):
         a dimmer, an open-collector output or a cover, does not claim the
         ``"o"`` channel. docs/raw-channel-bridge.md.
 
-        After a connect or a reconnect the map fills as the broker replays the
-        retained channels.
+        A connect or a reconnect empties the map, and it fills again as the
+        broker replays the retained channels.
         """
         return self._store.unclaimed_channels(mac)
 

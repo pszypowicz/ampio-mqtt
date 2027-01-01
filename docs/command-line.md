@@ -632,13 +632,13 @@ covers. It restarts the module only when you give `--confirm`. `--module` takes
 the factory mac, as `logic leaves --module` does. For `module restart`, the `0x`
 is optional.
 
-An object without a known state is in the list `State not known`. An entry such
-as `output 3 (channel only)` is the channel of an on/off output or flag. The
-library reads no object from that channel. The object can be missing in the app,
-hidden or of another type, such as a dimmer. The number is the one in the
-sentences of `logic plan`. Covers, dimmed outputs and analog flags that are
-hidden, have no object in the app or have a type unknown to this library are not
-listed.
+An output or a flag without a known state is in the list `State not known`. An
+entry such as `output 3 (channel only)` is the channel of an on/off output or
+flag. The library reads no object from that channel. The object can be missing
+in the app, hidden or of another type, such as a dimmer. The number is the one
+in the sentences of `logic plan`. Covers, dimmed outputs and analog flags that
+are hidden, have no object in the app or have a type unknown to this library are
+not listed.
 
 The list shows the last states that the M-SERV reported, so a module that
 restarted a moment ago can differ. If some objects of the installation cannot be

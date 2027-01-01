@@ -189,8 +189,8 @@ async def _restart(
                 _RESTART, f"module {format_mac(args.module)}: {reason}", EXIT_REFUSED
             )
         unread = refused is not None and bool(refused.leafless or refused.unrecognized)
-        # The broker replays the retained channels before the M-SERV answers the
-        # requests of connect(), so they are here already.
+        # The broker replays the retained channels at the subscribe, so they come
+        # before the replies that connect() waits for.
         channels = client.unclaimed_channels(module.mac)
         text = _describe(module, client.objects.values(), channels, unread=unread)
         if not args.confirm:

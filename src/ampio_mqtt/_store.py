@@ -936,6 +936,7 @@ class AdminStore(AmpioStore):
     def forget_channels(self) -> None:
         """Drop the channel values, because a new session replays all of them."""
         self._channels.clear()
+        self._pending_raw.clear()
 
     def unclaimed_channels(self, mac: int) -> dict[tuple[str, int], str]:
         """The `o` and `f` channels on ``mac`` that route to no object."""
