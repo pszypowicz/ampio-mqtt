@@ -22,6 +22,12 @@ explicit beta posture above and is no longer the supported upgrade path.
   command failed with `AmpioConnectionError` until the next reconnect. The next
   `connect()` or `disconnect()` now waits for the old connection loop to finish
   (#382).
+- **A module that still sends no longer stays offline in `AmpioModule.online`.**
+  A module that 12 state messages in a row leave out read False, also if its
+  values kept arriving. If a live message arrives after the first of them, the
+  next state message now gives None, because the M-SERV gives no verdict on the
+  module. A module that sends rarely can still read False until then. An
+  explicit offline state from the M-SERV gives False as before (#383).
 
 ## 0.85.0
 
