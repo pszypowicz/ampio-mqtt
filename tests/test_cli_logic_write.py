@@ -27,7 +27,7 @@ from typing import Any
 
 import logic_write_kit as kit
 import pytest
-from conftest import ADMIN_USER
+from conftest import ADMIN_USER, VirtualClockLoop
 from test_logic_writer import (
     FULL,
     GONE,
@@ -334,6 +334,8 @@ class _Live:
         store_catalogue(self.cache, kit.CATALOGUE)
         self.plan_file = tmp_path / "plan.json"
         self.backups = tmp_path / "back ups"
+        run_loop = functools.partial(asyncio.run, loop_factory=VirtualClockLoop)
+        monkeypatch.setattr(asyncio, "run", run_loop)
         monkeypatch.setattr(_logic_writer, "_PAGE_TIME", 0.0)
         for name in _VARIABLES:
             monkeypatch.delenv(name, raising=False)
