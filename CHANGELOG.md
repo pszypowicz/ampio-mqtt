@@ -12,7 +12,12 @@ The prior 1.x.x stream (`1.0.0` through `1.7.0`) was a development series cut
 while the HA integration was taking shape; it has been retired in favour of the
 explicit beta posture above and is no longer the supported upgrade path.
 
-## Unreleased
+## 0.85.1
+
+This release corrects values that a consumer could take as current. A client
+could read as disconnected on a working connection, a module that still sends
+could read as offline, and a moved object could show the state of its old
+channel. No API changes.
 
 ### Fixed
 
