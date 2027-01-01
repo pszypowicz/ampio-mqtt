@@ -502,7 +502,9 @@ If a write fails, the command stops with exit code `6`. It does not try again,
 and it does not undo a write. It only asks each module of the plan once more
 what it holds. Then it prints this report on standard error:
 
-- The reason.
+- The reason. If a module does not hold what was written, the reason names the
+  rules, the links or the channel names. For the channel names, it also gives
+  each channel that differs, without its name.
 - The state of each module of the plan.
 - The path of the backup.
 - The `logic restore` command that undoes the run. The command writes nothing

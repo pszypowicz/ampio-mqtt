@@ -31,14 +31,18 @@ from logic_write_kit import (
     BUTTON_4,
     CATALOGUE,
     DATA_ROWS,
+    FLAG_NAME,
     FLAG_STATES,
+    INPUT_NAME,
     OUTPUT_3,
     PANEL,
     RELAY,
     RELAY_CONDITIONS,
+    RELAY_DESCRIPTIONS,
     RELAY_LINKS,
     RELAY_RULES,
     SEND_EVENT,
+    channel_name,
     container,
     data_row,
     link_entry,
@@ -47,6 +51,7 @@ from logic_write_kit import (
 from paho.mqtt.packettypes import PacketTypes
 from paho.mqtt.reasoncodes import ReasonCode
 from test_plan import (
+    ADD_NIGHT,
     ADD_TOGGLE,
     BLIND_ROW,
     DELETE_0,
@@ -138,6 +143,17 @@ def reads(*macs: int, sent: Sequence[int] = ()) -> list[tuple[str, str]]:
 
 
 # --- a server that takes writes -------------------------------------------------
+
+
+def grouped(names: bytes) -> bytes:
+    """A description list as a module gives it back: the entries of each class
+    together, in the order in which the classes first come."""
+    classes: dict[bytes, list[bytes]] = {}
+    while names:
+        length = int.from_bytes(names[:2], "little")
+        classes.setdefault(names[2:4], []).append(names[:length])
+        names = names[length:]
+    return b"".join(entry for entries in classes.values() for entry in entries)
 
 
 class LogicBroker(FakeBroker):
@@ -239,6 +255,8 @@ class LogicBroker(FakeBroker):
             # A module stores its rules without the byte that ends them.
             assert raw[-1:] == b"\xff"
             raw = raw[:-1]
+        if operation == _NAMES:
+            raw = grouped(raw)
         self.modules[mac][_FIELDS[operation]] = b64(raw)
 
     def read(self, mac: int) -> None:
@@ -382,6 +400,9 @@ FULL = plan(
     ),
     flags=[new_flag()],
 )
+# The names of a module that has some after those of its flags.
+_DAY = channel_name(FLAG_NAME, 0, "Day")
+NAMES = _DAY + channel_name(INPUT_NAME, 0, "Door") + RELAY_DESCRIPTIONS
 TWO_MODULES = plan(EDIT_1, add(on(BUTTON_4), send(9, BLIND)))
 RENAME = plan(edit(ref(0), description="Porch"))
 GONE = aiomqtt.MqttError("gone")
@@ -643,16 +664,26 @@ async def test_a_module_that_was_never_read_back_must_answer(
     assert broker.requests == [_ASK, _LIST, ask(BLIND)]
 
 
-@pytest.mark.parametrize("field", _FIELDS.values())
+@pytest.mark.parametrize(
+    ("field", "what"),
+    [
+        ("conditions", "rules"),
+        ("linkedConditions", "links"),
+        (
+            "descriptions",
+            r"channel names \(the descriptions field is not whole frames\)",
+        ),
+    ],
+)
 async def test_a_list_that_does_not_show_what_a_module_answered_is_refused(
-    field: str,
+    field: str, what: str
 ) -> None:
     broker = LogicBroker()
     broker.stale = True
     broker.modules[BLIND][field] = b64(container(pressed(5, 0)))
     async with writer(broker) as session:
         await session.snapshot(refresh=[RELAY])
-        with pytest.raises(AmpioProtocolError, match="other data for module 0xB11D"):
+        with pytest.raises(AmpioProtocolError, match=f"other {what} for module 0xB11D"):
             await session.snapshot(refresh=[RELAY, BLIND])
 
 
@@ -1054,6 +1085,25 @@ async def test_a_new_flag_goes_first_then_the_links_the_rules_and_the_names() ->
         (RELAY, _RULES, module.after.conditions + b"\xff"),
     ]
     assert broker.published_qos == [1] * len(broker.published)
+
+
+@pytest.mark.parametrize("more", [(), (add(on(BUTTON_4), send(9, BLIND)),)])
+async def test_a_module_gives_its_names_back_in_an_order_of_its_own(
+    more: Sequence[dict[str, Any]],
+) -> None:
+    """Before #368, a module with names after those of its flags stopped the run."""
+    taken = snapshot(relay_descriptions=NAMES)
+    dusk = add(on({"flag": "dusk"}), toggle(OUTPUT_3))
+    flags = [new_flag(), new_flag("Dusk", flag_id="dusk")]
+    made = plan(ADD_NIGHT, dusk, *more, on_=taken, flags=flags)
+    broker = LogicBroker(snapshot(relay_descriptions=NAMES))
+    result = await write(broker, made)
+    new = channel_name(FLAG_NAME, 1, "Night") + channel_name(FLAG_NAME, 2, "Dusk")
+    assert broker.written[0] == (RELAY, _NAMES, NAMES + new)
+    held = base64.b64decode(broker.modules[RELAY]["descriptions"])
+    assert held == _DAY + new + NAMES.removeprefix(_DAY)
+    assert result.failure is None
+    assert set(result.modules.values()) == {"written"}
 
 
 async def test_the_written_module_is_asked_itself_and_the_list_shows_the_other() -> (
@@ -1464,6 +1514,10 @@ def _good_status_not_stored_then_mute(broker: LogicBroker) -> None:
     )
 
 
+def _good_status_flag_not_stored(broker: LogicBroker) -> None:
+    broker.refusing.add(_NAMES)
+
+
 def _good_status_links_not_stored(broker: LogicBroker) -> None:
     broker.refusing.add(_LINKS)
 
@@ -1489,6 +1543,7 @@ def _bad_answer_after_rules(broker: LogicBroker) -> None:
     broker.on[_RULES] = lambda: broker.modules[RELAY].update(linkedConditions=7)
 
 
+_NO_FLAG = r"holds other channel names \(flag slot 1: missing\)"
 _ALL = [_NAMES, _LINKS, _RULES]
 _TWO = [_NAMES, _LINKS]
 _NO_ANSWER = r"got no answer within 0.1 s"
@@ -1507,9 +1562,10 @@ _CAN_FINISH = r"\. Module 0xC0DE can still finish its last write, .*"
         (_silent_not_stored, "unknown", _NO_ANSWER + _CAN_FINISH, _ALL, 1),
         (_silent_but_stored, "written", _NO_ANSWER, _ALL, 1),
         (_only_progress, "written", _NO_ANSWER, _ALL, 1),
-        (_good_status_not_stored, "different", "holds other data", _ALL, 2),
-        (_good_status_not_stored_then_mute, "unknown", "holds other data", _ALL, 2),
-        (_good_status_links_not_stored, "different", "holds other data", _TWO, 2),
+        (_good_status_not_stored, "different", "holds other rules", _ALL, 2),
+        (_good_status_not_stored_then_mute, "unknown", "holds other rules", _ALL, 2),
+        (_good_status_flag_not_stored, "unchanged", _NO_FLAG, [_NAMES], 2),
+        (_good_status_links_not_stored, "different", "holds other links", _TWO, 2),
         (_lost_after_links, "unknown", _LOST + _CAN_FINISH, _ALL, 0),
         (_lost_in_read_back_of_links, "unknown", _LOST, _TWO, 1),
         (_no_answer_after_links, "unknown", _NO_ANSWER, _TWO, 2),
@@ -1548,7 +1604,7 @@ async def test_rules_that_only_the_device_list_shows_are_not_written() -> None:
     result = await write(broker, made)
     assert result.modules == {RELAY: "unchanged"}
     assert result.failure is not None
-    assert "holds other data" in result.failure
+    assert "holds other rules" in result.failure
     # The list showed the new rules when the module was asked after the write.
     assert shown[2] == b64(made.modules[0].after.conditions + b"\xff")
 
@@ -1631,7 +1687,7 @@ async def test_a_module_that_only_the_device_list_shows_changed_is_asked_itself(
     assert result.modules == {RELAY: "written", BLIND: "unchanged"}
     assert result.failure == (
         "after the write of the rules of module 0xC0DE, the device list shows other "
-        "data for module 0xB11D"
+        "rules for module 0xB11D"
     )
     assert broker.requests[-3:] == [_LIST, _ASK, ask(BLIND)]
 
@@ -1654,7 +1710,7 @@ async def test_a_module_that_changed_during_the_run_and_is_silent_is_unknown(
         broker.on[_RULES] = save
     result = await write(broker, TWO_MODULES, timeout=0.05)
     assert result.failure is not None
-    assert result.failure.endswith(f"other data for module 0x{second:X}")
+    assert result.failure.endswith(f"other rules for module 0x{second:X}")
     assert result.modules == {first: "written", second: "unknown"}
 
 

@@ -77,6 +77,11 @@ A cleared entry stays in the record. Designer rewrites the frame in place with
 `outLoc` 16383, `outType` 0, and the placeholder description `.`. The frame
 count never changes. The library reads all three sentinel values as absent.
 
+A module keeps the frames of one class together. If a write puts a new frame at
+the end, a read gives it back after the other frames of its class. So a read can
+give the frames in another order than the write, with the same content. The
+order of the classes differs from module to module.
+
 `descType` is the description class the frame belongs to (the Designer web
 bundle's enum):
 

@@ -166,6 +166,9 @@ module has its old rules and some unused links. It has one write open at a time.
 After each module write, it waits for the last status and then asks the module
 with `get_data` what it holds. The device list cannot show this, because it is a
 [copy of what was sent](protocol.md#module-description-records-device_api). It
+compares the names of the channels without their order, because a module gives
+them back in
+[an order of its own](description-records.md#the-list-requestreply-pair). It
 does not start to write while a Designer page is open. It saves the rule names
 after the modules. It does not send `refresh`, because that makes the M-SERV
 publish the data of every account again.

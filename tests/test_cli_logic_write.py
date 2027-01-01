@@ -310,7 +310,7 @@ _ERROR = '{"p":100,"s":-1}'
 _VARIABLES = (HOST_ENV, PORT_ENV, PASSWORD_ENV)
 _SECRET = "a-secret-password"
 _NOTHING = "Nothing was written."
-_WRONG_LIST = "after the read of the modules, the device list shows other data for module 0xC0DE\n"
+_WRONG_LIST = "after the read of the modules, the device list shows other rules for module 0xC0DE\n"
 _NO_ANSWER = "the read of module 0xC0DE got no answer within 0.05 s\n"
 _TAKEN = datetime.fromtimestamp(NOW / 1000, UTC)
 
